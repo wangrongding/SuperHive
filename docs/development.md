@@ -236,7 +236,7 @@ hive --version
 --name NAME            唯一 Agent 名称
 --token TOKEN          网页显示的 join token（也可用环境变量 HIVE_AGENT_TOKEN）
 --provider NAME        codex、claude、copilot、opencode、omp、openclaw、gemini、agy、grok、
-                       qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、bee 或 echo
+                       qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、zcode、bee 或 echo
 --access MODE          read-only、workspace 或 full
 --persona TEXT         注入 Agent instructions 的角色说明
 --cwd PATH             workspace/full 的工作目录（read-only 默认使用该 Agent 专属的空目录）
@@ -246,7 +246,7 @@ hive --version
 --model NAME           Provider 使用的可选模型（OpenCode 为 provider/model 格式）
 --codex PATH / --claude PATH / --copilot PATH / --openclaw PATH / --opencode PATH / --omp PATH
 --gemini PATH / --agy PATH / --grok PATH / --qoder PATH / --qodercn PATH / --kimi PATH / --dsh PATH
---qwen PATH / --codebuddy PATH / --kiro PATH
+--qwen PATH / --codebuddy PATH / --kiro PATH / --zcode PATH
                        各 Provider CLI 的命令
 --codex-transport MODE auto 或 app-server（两者相同）；旧的 mcp 已移除：Codex 0.154 起没有
                        mcp-server 子命令，Hive 要求 Codex ≥ 0.105.0

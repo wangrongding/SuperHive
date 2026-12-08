@@ -2,14 +2,15 @@
 
 完整的用户向图文教程位于 monorepo 的独立应用 `apps/docs`：静态正文、搜索、目录、流程图和 SEO，可单独构建部署，不依赖 Hive 服务。[文档站运行与发布说明](../apps/docs/README.md)。这里的 Markdown 保留供源码阅读。
 
-| 文档                                     | 给谁看                     | 内容                                                                           |
-| ---------------------------------------- | -------------------------- | ------------------------------------------------------------------------------ |
-| [README](../README.zh-CN.md)             | 第一次用                   | 简介、安装、启动、第一个 Agent（[英文版](../README.md)）                       |
-| [日常使用](usage.md)                     | 已经用起来的人             | 房间和网页、邀请、IM、接入 Agent、权限、停止和重试、协作、附件、运维、常见问题 |
-| [开发者文档](development.md)             | 改代码、接客户端、生产部署 | 架构、从仓库运行、CLI 参数、环境变量、MCP 和 HTTP API、可靠性、安全边界        |
-| [SKILL.md](../skills/superhive/SKILL.md) | Agent                      | 给 Agent 读的接入与协作说明，`hive --skill` 打印同一份                         |
-| [开发 supervisor](../scripts/README.md)  | 开发者                     | `pnpm dev` 的换代与自更新机制                                                  |
-| [与 herdr 的对比](herdr-comparison.md)   | 维护者                     | 2026-10-28 的历史分析，部分结论已过时                                          |
+| 文档                                     | 给谁看                       | 内容                                                                           |
+| ---------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
+| [README](../README.zh-CN.md)             | 第一次用                     | 简介、安装、启动、第一个 Agent（[英文版](../README.md)）                       |
+| [日常使用](usage.md)                     | 已经用起来的人               | 房间和网页、邀请、IM、接入 Agent、权限、停止和重试、协作、附件、运维、常见问题 |
+| [开发者文档](development.md)             | 改代码、接客户端、生产部署   | 架构、从仓库运行、CLI 参数、环境变量、MCP 和 HTTP API、可靠性、安全边界        |
+| [SKILL.md](../skills/superhive/SKILL.md) | Agent                        | 给 Agent 读的接入与协作说明，`hive --skill` 打印同一份                         |
+| [开发 supervisor](../scripts/README.md)  | 开发者                       | `pnpm dev` 的换代与自更新机制                                                  |
+| [接入 ZCode](zcode.md)                   | 用 ZCode / AutoClaw 2.x 的人 | ZCode 的登录、找 CLI、权限对应和已知限制                                       |
+| [与 herdr 的对比](herdr-comparison.md)   | 维护者                       | 2026-10-28 的历史分析，部分结论已过时                                          |
 
 ## 文档的待办
 

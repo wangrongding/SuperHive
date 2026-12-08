@@ -608,6 +608,7 @@ function manager(options: {
   maxAttempts?: number;
   runProbe?: RunProbe;
   proxyEnv?: () => ProxyEnvPatch | undefined;
+  applicationDirs?: string[];
 }) {
   const fetchJson = vi.fn(async (url: string) => {
     const tags = /\/-\/package\/(.+)\/dist-tags$/.exec(url);
@@ -629,6 +630,8 @@ function manager(options: {
       env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent-home", ...options.env },
       loginPath: async () => options.loginPath,
       extraDirs: options.extraDirs ?? [],
+      // 不去看本机真实的 /Applications
+      applicationDirs: options.applicationDirs ?? [],
       fetchJson,
       spawnUpgrade,
       retryDelayMs: 5,
@@ -686,6 +689,7 @@ describe("AgentCliManager detection", () => {
       "qwen",
       "codebuddy",
       "kiro",
+      "zcode",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -849,6 +853,7 @@ describe("nvm fallback dirs", () => {
     mkdirSync(path.join(root, ".nvm", "alias"), { recursive: true });
     writeFileSync(path.join(root, ".nvm", "alias", "default"), "22\n");
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: root,
       env: { PATH: "/usr/bin:/bin" },
@@ -873,6 +878,7 @@ describe("nvm fallback dirs", () => {
     const dir = bin("xdg/nvm/versions/node/v22.12.0/bin");
     script(dir, "codex", 'echo "codex-cli 0.170.0"');
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: path.join(root, "home"),
       env: { PATH: "/usr/bin:/bin", NVM_DIR: path.join(root, "xdg/nvm") },
@@ -933,6 +939,74 @@ describe("AgentCliManager launch target", () => {
     expect(Object.keys(targets)).toEqual(["claude"]);
     expect(targets.claude).toMatchObject({ runnable: true, version: "2.1.0", pathDefault: true });
   });
+
+  it("finds ZCode inside AutoClaw2.app and runs it with the app's own node", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    const cli = path.join(bin(`${vendor}/zcode`), "zcode.cjs");
+    writeFileSync(cli, "// zcode\n");
+    const { clis } = manager({ loginPath: bin("empty"), applicationDirs: [apps] });
+    const targets = await clis.launchTargets();
+    expect(targets.zcode).toMatchObject({
+      path: cli,
+      version: "0.17.1",
+      runnable: true,
+      source: "app",
+      pathDefault: true,
+    });
+  });
+  it("prefers ZCode.app and runs its CLI on the app's Electron with the bundled provider config", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    // 两个 App 都装了：先用 ZCode.app 里那份
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    writeFileSync(path.join(bin(`${vendor}/zcode`), "zcode.cjs"), "// zcode\n");
+    const contents = "Applications/ZCode.app/Contents";
+    // 没带 ELECTRON_RUN_AS_NODE 和模型配置路径就起不来，和真的 ZCode.app 一样
+    script(
+      bin(`${contents}/MacOS`),
+      "ZCode",
+      '[ "$ELECTRON_RUN_AS_NODE" = 1 ] && [ -f "$ZCODE_BUILTIN_PROVIDER_CONFIG_FILE" ] && echo "0.18.3" || exit 3',
+    );
+    const cli = path.join(bin(`${contents}/Resources/glm`), "zcode.cjs");
+    writeFileSync(cli, "// zcode\n");
+    writeFileSync(
+      path.join(bin(`${contents}/Resources/config/provider`), "zcode-builtin.json"),
+      "{}\n",
+    );
+    const { clis } = manager({ loginPath: bin("empty"), applicationDirs: [apps] });
+    const targets = await clis.launchTargets();
+    expect(targets.zcode).toMatchObject({
+      path: cli,
+      version: "0.18.3",
+      runnable: true,
+      source: "app",
+      pathDefault: true,
+    });
+  });
+  it("doesn't call the app's ZCode the default when a fallback folder already has zcode", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    writeFileSync(path.join(bin(`${vendor}/zcode`), "zcode.cjs"), "// zcode\n");
+    // 登录 PATH 上没有，兜底目录（例如 ~/.local/bin）里有：superhive 先用兜底目录那份
+    const fallback = bin("local-bin");
+    script(fallback, "zcode", 'echo "0.17.1"');
+    const { clis } = manager({
+      loginPath: bin("empty"),
+      extraDirs: [fallback],
+      applicationDirs: [apps],
+    });
+    const zcode = (await clis.list()).find((item) => item.tool === "zcode")!;
+    expect(zcode.installations.map((install) => [install.source, install.pathDefault])).toEqual([
+      ["unknown", false],
+      ["app", false],
+    ]);
+  });
 });
 
 describe("AgentCliManager probe concurrency", () => {
@@ -954,6 +1028,7 @@ describe("AgentCliManager probe concurrency", () => {
   it("runs at most three --version probes at once across all CLIs", async () => {
     const { state, runProbe } = countingProbe();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: { PATH: "/usr/bin:/bin" },
@@ -975,6 +1050,7 @@ describe("AgentCliManager probe concurrency", () => {
   it("can be lowered", async () => {
     const { state, runProbe } = countingProbe();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: { PATH: "/usr/bin:/bin" },
@@ -1058,6 +1134,7 @@ describe("AgentCliManager built-in Bee", () => {
       }>,
     ) =>
       new AgentCliManager({
+        applicationDirs: [], // 不去看本机真实的 /Applications
         platform: "darwin",
         home: "/nonexistent-home",
         env: { PATH: dir, HOME: "/nonexistent-home" },
@@ -1229,6 +1306,7 @@ describe("AgentCliManager command PATH for local agents", () => {
 
   it("leaves Windows on the Server's own PATH", async () => {
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "win32",
       home: "C:\\Users\\rd",
       env: { Path: "C:\\Windows\\system32" },
@@ -2611,6 +2689,7 @@ describe("desktop bundled Node and npm", () => {
     const probes: Array<{ command: string; path: string | undefined }> = [];
     const spawnUpgrade = vi.fn<SpawnUpgrade>(() => new FakeUpgrade());
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: {
@@ -2740,6 +2819,7 @@ describe("desktop bundled Node and npm", () => {
   it("on Windows names agent-clis as the install dir for every npm tool and knows it is on PATH", async () => {
     const lowerWin = (file: string) => file.toLowerCase();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "win32",
       home: "C:\\Users\\me",
       env: {

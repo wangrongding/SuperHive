@@ -51,6 +51,8 @@ import { agentCliVersionGap } from "./cli-min-versions.js";
 import { CliVersionGate, cliTooOldMessage, isGatedCli } from "./cli-version-gate.js";
 import { createOpenCodeResponder } from "./opencode-client.js";
 import { OpenClawResponder } from "./openclaw-client.js";
+import { ZCodeResponder } from "./zcode-client.js";
+import { resolveAppCli } from "./app-cli.js";
 import {
   hiveMcpUrl,
   openClawHiveMcpBatch,
@@ -106,7 +108,7 @@ SuperHive Agent
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
   --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、
-                    qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro 或 bee
+                    qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、zcode 或 bee
                     （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
@@ -141,6 +143,7 @@ SuperHive Agent
   --qwen PATH       Qwen Code 命令（默认 qwen）
   --codebuddy PATH  CodeBuddy Code 命令（默认 codebuddy）
   --kiro PATH       Kiro CLI 命令（默认 kiro-cli）
+  --zcode PATH      ZCode 命令（默认 zcode；不在 PATH 上时用 ZCode.app 或 AutoClaw2.app 里自带的）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -151,6 +154,22 @@ Hive 在没有公网地址的电脑上（家里、公司内网）、这台机器
                     打印一行接入串，贴进 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」；
                     不用 --server、--room、--token。详见 hive join --listen --help
 `;
+
+/**
+ * CliVersionGate 每轮起 --version 的方式：和启动时的检查、真正拉起 CLI 用同一套命令、参数和变量。
+ * 用 App 自带的 node 跑 App 里的 ZCode 时，命令是 node、脚本路径在参数里，漏了参数就成了查 node 的版本
+ */
+export function versionGateLaunch(launch: {
+  command: string;
+  args: string[];
+  env: Record<string, string> | undefined;
+}): { command: string; commandArgs?: string[]; commandEnv?: Record<string, string> } {
+  return {
+    command: launch.command,
+    ...(launch.args.length > 0 ? { commandArgs: launch.args } : {}),
+    ...(launch.env ? { commandEnv: launch.env } : {}),
+  };
+}
 
 /**
  * 由本机 Hive Server 拉起时，Server 若被强制结束（kill -9、崩溃）不会通知子进程。
@@ -262,6 +281,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       qwen: { type: "string", default: "qwen" },
       codebuddy: { type: "string", default: "codebuddy" },
       kiro: { type: "string", default: "kiro-cli" },
+      zcode: { type: "string", default: "zcode" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
       "renamed-from": { type: "string", multiple: true },
@@ -313,12 +333,13 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "qwen",
     "codebuddy",
     "kiro",
+    "zcode",
     "bee",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、bee。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、zcode、bee。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -370,6 +391,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: "通用协作 Agent",
     codebuddy: "通用协作 Agent",
     kiro: "通用协作 Agent",
+    zcode: "通用协作 Agent",
     bee: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
@@ -391,6 +413,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: parsed.values.qwen,
     codebuddy: parsed.values.codebuddy,
     kiro: parsed.values.kiro,
+    zcode: parsed.values.zcode,
     // 内置的 Bee，在本进程里跑，没有命令
     bee: "",
     echo: "echo",
@@ -412,10 +435,16 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: "Qwen Code",
     codebuddy: "CodeBuddy",
     kiro: "Kiro",
+    zcode: "ZCode",
     bee: "Bee",
     echo: "Echo",
   };
   const command = commands[provider];
+  // ZCode 装在 ZCode.app / AutoClaw2.app 里、不在 PATH 上：没指定命令时用 App 自带的运行时跑 App 里的脚本
+  const appCli = provider === "zcode" ? resolveAppCli("zcode", command) : undefined;
+  const launchCommand = appCli?.command ?? command;
+  const launchArgs = appCli?.args ?? [];
+  const appCliEnv = appCli?.env;
 
   let startupVersion: string | undefined;
   if (provider === "bee") {
@@ -425,11 +454,17 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     if (!piEntry()) throw new Error(BEE_MISSING);
     adoptLegacyBeeHome();
   } else if (provider !== "echo") {
-    const probe = commandFor(command, ["--version"]);
-    const check = spawnSync(probe.command, probe.args, { encoding: "utf8", windowsHide: true });
+    const probe = commandFor(launchCommand, [...launchArgs, "--version"]);
+    const check = spawnSync(probe.command, probe.args, {
+      encoding: "utf8",
+      windowsHide: true,
+      ...(appCliEnv ? { env: { ...process.env, ...appCliEnv } } : {}),
+    });
     if (check.error && (check.error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new Error(
-        `找不到 ${providerLabels[provider]} 命令 “${command}”。请先安装 CLI 并完成登录或配置。`,
+        provider === "zcode" && command === "zcode"
+          ? zcodeMissing()
+          : `找不到 ${providerLabels[provider]} 命令 “${command}”。请先安装 CLI 并完成登录或配置。`,
       );
     }
     if (check.status !== 0)
@@ -476,7 +511,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     return new CliVersionGate(responder, {
       provider,
       label: providerLabels[provider],
-      command,
+      ...versionGateLaunch({ command: launchCommand, args: launchArgs, env: appCliEnv }),
       cwd,
       ...(startupVersion !== undefined ? { initial: startupVersion } : {}),
     });
@@ -602,6 +637,14 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           hive,
           access,
           ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "zcode":
+        return new ZCodeResponder({
+          command: launchCommand,
+          commandArgs: launchArgs,
+          ...(appCliEnv ? { commandEnv: appCliEnv } : {}),
+          cwd,
+          access,
         });
       case "kiro":
         return createKiroResponder({
@@ -943,6 +986,24 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       "[hive] Bee 的工作区档：edit/write 只能改工作目录里的文件（越界的交人批），bash 不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
     );
   }
+  if (appCli?.app) {
+    console.log(`[hive] ZCode：用 ${appCli.app} 里自带的 CLI`);
+  }
+  if (provider === "zcode") {
+    console.warn(
+      `[hive] ZCode 每轮起一个 zcode -p 进程，--access ${access} 映射为 ZCode 的 --mode（read-only→plan、workspace→edit、full→yolo）；当前不注入 Hive MCP，hive_* 工具不可用，回复由 Bridge 代发。`,
+    );
+    if (access === "workspace") {
+      console.warn(
+        "[hive] ZCode 的工作区档（edit）：写文件不限于工作目录，后台运行时 Bash 一律被拒（没有审批通道）。需要跑命令请用 full，需要目录隔离请改用 codex 或 claude。",
+      );
+    }
+    if (parsed.values.model) {
+      console.warn(
+        "[hive] ZCode CLI 没有 --model 参数，--model 会被忽略；模型请在 ZCode 里设置（ZCode 桌面端，或 zcode 终端界面里的 /model）。",
+      );
+    }
+  }
   if (provider === "openclaw") {
     console.warn(
       `[hive] OpenClaw 的工具和文件权限由其 Agent/Gateway 配置控制；--access ${access} 仅声明期望档位，请确认 sandbox 与 exec policy 与之匹配。`,
@@ -1054,4 +1115,11 @@ async function startInBackground(input: {
 function backgroundWaitMs(): number {
   const value = Number.parseInt(process.env.HIVE_BACKGROUND_WAIT_MS ?? "", 10);
   return Number.isInteger(value) && value >= 0 ? value : 30_000;
+}
+
+/** 默认命令 zcode 找不到时的说明：PATH 上没有，App 里也没有（只在 macOS 上去 App 里找） */
+function zcodeMissing(platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin"
+    ? "找不到 ZCode：PATH 上没有 zcode，/Applications 和 ~/Applications 里也没有 ZCode.app 或 AutoClaw2.app。请先安装 ZCode 桌面端，或用 --zcode 指定命令。"
+    : "找不到 ZCode：PATH 上没有 zcode。Hive 只在 macOS 上到 ZCode.app / AutoClaw2.app 里找；在这台电脑上请用 --zcode 指定命令。";
 }

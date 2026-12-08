@@ -60,6 +60,7 @@ const CLI_TOOLS: readonly string[] = [
   "qwen",
   "codebuddy",
   "kiro",
+  "zcode",
 ];
 
 /** provider 对应的可升级 CLI；echo 这类内置的没有 */

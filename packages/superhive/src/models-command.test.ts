@@ -291,6 +291,12 @@ describe("listModels", () => {
     expect(listAcp).toHaveBeenLastCalledWith("qwen", "qwen");
   });
 
+  it("returns no models for ZCode, whose model is set in ZCode itself", async () => {
+    const run = vi.fn(async () => "");
+    expect(await listModels({ provider: "zcode", run })).toMatchObject({ models: [] });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("reads Kiro models from kiro-cli chat --list-models without opening a session", async () => {
     const run = vi.fn(async () =>
       JSON.stringify({

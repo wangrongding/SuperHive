@@ -30,6 +30,7 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 | Qwen Code        | `qwen`            | 安装 qwen，在 qwen 里 /auth 配服务商   | 阿里的终端 Agent，任一服务商的 key 都行  |
 | CodeBuddy        | `codebuddy`       | 安装 codebuddy，在里面 /login          | 腾讯的终端 Agent，CodeBuddy 账号         |
 | Kiro CLI         | `kiro`            | 安装 kiro-cli，运行 kiro-cli login     | AWS 的终端 Agent，Kiro 账号              |
+| ZCode            | `zcode`           | 装 ZCode 桌面端并登录                  | ZCode 桌面端或 AutoClaw 2.x 内置（Mac）  |
 | Echo（命令接入） | `echo`            | 不需要模型 CLI                         | 验证网络、身份和消息链路，不执行智能任务 |
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
@@ -134,6 +135,17 @@ Kiro CLI（AWS，命令 `kiro-cli`）通过 ACP（`kiro-cli acp --agent-engine v
 - **会话**：Agent 重启后接着原来的会话。
 - **在终端里接着会话**：`kiro-cli chat --resume-id <会话 ID>`（终端里用的是你自己的默认 agent 和权限规则）。
 - **模型**：`hive models --provider kiro` 用 `kiro-cli chat --list-models` 读出可选模型（没登录时读不到），网页上的模型选择用这份列表。
+
+### ZCode：ZCode 桌面端（或 AutoClaw 2.x）内置，用 ZCode 的登录
+
+ZCode 是 ZCode 桌面端和智谱 AutoClaw 2.x 桌面端里都带的 CLI，两个 App 都没把它放进 PATH。每轮起一个 `zcode -p … --json` 进程，实测 0.18.3（ZCode.app 4.1.2 带的）和 0.17.1（AutoClaw 2.7.0 带的），最低要 0.17.1。
+
+- **安装**：不用另装。PATH 上没有 `zcode` 时，Hive 在 macOS 上到 App 里找（`/Applications` 或 `~/Applications`）：先找 `ZCode.app`，用 App 的 Electron 程序当 node、指明它内置的模型配置来跑；没有再找 `AutoClaw2.app`，用它自带的 node 跑。「Agent 运行时」里来源标「桌面端内置」，随桌面端升级。
+- **登录**：命令行里的 ZCode 读的是 `~/.zcode`，和 ZCode 桌面端共用，**不认 AutoClaw2 的登录**。在 ZCode 桌面端里登录、选好模型就行；只装了 AutoClaw2 的，在终端运行一次 `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login bigmodel`（海外账号用 `zai`），授权后去掉 `login bigmodel` 再运行一次打开终端界面，`/model` 选模型。没登录时房间里写明是登录问题。
+- **权限**：只读用 ZCode 的 `plan`（只放行只读工具），工作区用 `edit`（写文件**不限于工作目录**，命令一律被拒），完全访问用 `yolo`。
+- **Hive 工具**：暂不接入，读白板、附件、委派这些用不了，成员栏标「工具未连上」，回复由 Hive 代发。
+- **在终端里接着会话**：`ELECTRON_RUN_AS_NODE=1 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json /Applications/ZCode.app/Contents/MacOS/ZCode /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume <会话 ID>`。
+- **模型**：在 ZCode 里设置，网页上不出模型设置。更多见仓库里的 `docs/zcode.md`。
 
 ## 从网页手动完成三步接入
 
@@ -325,7 +337,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
 
 - **内置的 Bee**：排在最前面，写「内置」，随 Hive 安装和升级，没有「升级」「安装」按钮；还没配 key 时卡片直接展开配置。
 - **已安装的 Agent CLI**：列出每个 CLI 的版本、最新版、安装位置和安装方式。点「升级」或「安装」会先显示要执行的完整命令，确认后才运行。不同 CLI 可以同时升级，最多同时跑 3 个，多的排队；同一个 CLI 同一时间只跑一个。命令连续 3 分钟没有任何输出就算卡住，会被停掉；超过 15 分钟没结束也会停掉。失败的那一项可以展开完整输出，也可以单独「再试一次」。
-- **版本太旧**：比 Hive 能接的最低版本还旧的 CLI（目前 Codex 0.105.0、Kimi Code 2.5.0、Qwen Code 0.16.0、CodeBuddy 2.121.0、Kiro CLI 3.1.0），卡片上写明「X 的版本是 a，需要 b 或更新」，即使查到的最新版就是装着的这版也给「升级」；接入向导里它排在「版本太旧」一组，不能选，升级好就能选。已经在跑的这类 Agent 每一轮先看一眼版本，太旧就在房间里说明怎么升级，不会以看不懂的协议错误失败；升级后下一轮就能用，不用重启。
+- **版本太旧**：比 Hive 能接的最低版本还旧的 CLI（目前 Codex 0.105.0、Kimi Code 2.5.0、Qwen Code 0.16.0、CodeBuddy 2.121.0、Kiro CLI 3.1.0、ZCode 0.17.1），卡片上写明「X 的版本是 a，需要 b 或更新」，即使查到的最新版就是装着的这版也给「升级」；接入向导里它排在「版本太旧」一组，不能选，升级好就能选。已经在跑的这类 Agent 每一轮先看一眼版本，太旧就在房间里说明怎么升级，不会以看不懂的协议错误失败；升级后下一轮就能用，不用重启。
 - **升级到哪一处**：按这个 CLI 是怎么装的来定，Mac 和 Windows 都一样。官方安装器装的用它自带的升级命令；npm（包括 nvm）装的用同一处的 npm 装回原处；Homebrew、pnpm、bun、Volta 装的用对应的包管理器。认不出是怎么装的就不执行，只给一条可以复制到终端里运行的命令。Windows 上 CLI 正在运行时文件会被占用，因此升级失败时会提示先停掉用它的 Agent、关掉开着它的终端，再试一次。
 - **怎么找到 CLI**：Mac、Linux 上按登录 shell 的 PATH 找，再看常见的安装目录（nvm 先看 default 版本，其余按版本从新到旧）。接入向导、拉起本机 Agent、把 Agent 带进别人的房间都用这同一份结果，这里显示装了，接入时就找得到。找到了命令、运行 `--version` 却失败的标「跑不起来」，写明路径和原因，可以「重新安装」；安装命令跑完了、装上的那份却跑不起来，也算安装失败。环境里有 `ANTHROPIC_API_KEY`、运行时配置里又没填 key 时，Claude Code 的卡片上提示会按 API key 计费。
 - **跑着不会换版本**：Hive 拉起 Kimi Code、Grok Build、agy、CodeBuddy、Kiro CLI 时关掉它们自己的自动更新，升级都走这里的「升级」，任务做到一半不会被换掉 CLI；你在环境里自己设过这些开关的，照你设的来。在 Claude Code、Codex 的终端里启动 Hive 时，那个会话的环境变量（`CLAUDECODE`、`CODEX_THREAD_ID` 等）不会带给 Hive 拉起的 Agent。

@@ -47,6 +47,7 @@ const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
       "qwen",
       "codebuddy",
       "kiro",
+      "zcode",
       "openclaw",
     ] as const
   ).map((provider) => {
@@ -191,10 +192,10 @@ describe("agent setup step 1: providers", () => {
     // 第三方 CLI：装了的 14 个，标出个数；没有 Bee，也没有没装的
     const clis = screen.getByRole("group", { name: "第三方 CLI" });
     const cliRadios = within(clis).getAllByRole("radio");
-    expect(cliRadios).toHaveLength(14);
+    expect(cliRadios).toHaveLength(15);
     expect(cliRadios.some((radio) => radio.dataset.provider === "bee")).toBe(false);
     expect(cliRadios.some((radio) => radio.dataset.provider === "grok")).toBe(false);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
     expect(clis.textContent).toContain("已经装好");
 
     // 未安装：不是单选项，个数也标出来
@@ -215,12 +216,13 @@ describe("agent setup step 1: providers", () => {
     fireEvent.keyDown(bee, { key: "ArrowDown" });
     expect(chosenLog).toEqual(["bee", "codex"]);
     expect((document.activeElement as HTMLElement).dataset.provider).toBe("codex");
-    // 往回绕：Bee 的上一个是第三方的最后一个装了的 Kiro CLI（没装的 OpenClaw 跳过）
+    // 往回绕：Bee 的上一个是第三方的最后一个装了的 ZCode（没装的 OpenClaw 跳过）
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
-    expect(chosenLog.at(-1)).toBe("kiro");
-    expect((document.activeElement as HTMLElement).dataset.provider).toBe("kiro");
+    expect(chosenLog.at(-1)).toBe("zcode");
+    expect((document.activeElement as HTMLElement).dataset.provider).toBe("zcode");
     // 再往上：没装的 DeepSeek Harness 跳过，到 Kimi Code
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
@@ -265,7 +267,7 @@ describe("agent setup step 1: providers", () => {
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     // 内置的 Bee 排第一、恒为已装
-    expect(radios).toHaveLength(16);
+    expect(radios).toHaveLength(17);
     expect(radios[0]!.textContent).toContain("Bee");
     expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
     // 默认停在第一个装了的上，没有选中任何一个
@@ -307,8 +309,8 @@ describe("agent setup step 1: providers", () => {
     expect(await hoverTooltip(reason)).toContain("Consider adding one of the following versions");
     expect(card.textContent).toContain("跑不起来");
     // 装了的都算在「第三方 CLI」的个数里：14 个能选 + 1 个跑不起来
-    expect(within(clis).getAllByRole("radio")).toHaveLength(14);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
+    expect(within(clis).getAllByRole("radio")).toHaveLength(15);
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("16");
     // 不在「未安装」里，也不给「安装」
     const missing = screen.getByRole("group", { name: "未安装" });
     expect(missing.querySelector('[data-provider="codex"]')).toBeNull();
@@ -331,7 +333,7 @@ describe("agent setup step 1: providers", () => {
     // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(15);
+    expect(radios).toHaveLength(16);
     expect(radios.some((radio) => radio.textContent?.includes("Bee"))).toBe(false);
     expect(bee.compareDocumentPosition(radios[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(radios[0]!.getAttribute("tabindex")).toBe("0");
@@ -365,6 +367,7 @@ describe("agent setup step 1: providers", () => {
         "qwen",
         "codebuddy",
         "kiro",
+        "zcode",
         "openclaw",
       ],
       bee: {
@@ -392,15 +395,13 @@ describe("agent setup step 1: providers", () => {
     fireEvent.keyDown(group, { key: "ArrowRight" });
     expect(chosenLog).toEqual(["codex", "copilot"]);
     expect(document.activeElement?.textContent).toContain("Copilot CLI");
-    // 从第一个（内置的 Bee）往回绕到最后一个装了的 Kiro CLI，不会落到 OpenClaw
+    // 从第一个（内置的 Bee）往回绕到最后一个装了的 ZCode，不会落到 OpenClaw
     fireEvent.click(radios[0]!);
     fireEvent.keyDown(group, { key: "ArrowLeft" });
-    expect(chosenLog.at(-1)).toBe("kiro");
-    expect(
-      within(group)
-        .getByRole("radio", { name: /Kiro CLI/ })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    expect(chosenLog.at(-1)).toBe("zcode");
+    expect(within(group).getByRole("radio", { name: /ZCode/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 
   it("installs after confirming the exact command, shows progress, then selects the CLI", async () => {
@@ -561,9 +562,9 @@ describe("agent setup step 1: providers", () => {
     expect(where("openclaw")).toEqual([missing]);
     // 能选的只有装了、跑得起来、版本也够新的：16 个里去掉没装、跑不起来、太旧的各 1 个
     const radios = within(clis).getAllByRole("radio");
-    expect(radios).toHaveLength(13);
+    expect(radios).toHaveLength(14);
     expect(radios.map((radio) => radio.dataset.provider)).not.toContain("kimi");
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
     await within(missing).findByRole("button", { name: "安装 OpenClaw" });
   });
 
@@ -580,6 +581,8 @@ describe("agent setup dialog step 1", () => {
     provider: SelectableAgentProvider;
     chosen: boolean;
     providers?: LocalProviderInfo[];
+    step?: 1 | 2;
+    access?: "read-only" | "workspace" | "full";
   }) {
     const openRuntimeSettings = vi.fn();
     const local = {
@@ -600,13 +603,13 @@ describe("agent setup dialog step 1", () => {
     const noop = () => undefined;
     render(
       <AgentSetupDialog
-        agentAccess="full"
+        agentAccess={options.access ?? "full"}
         agentConnected={false}
         agentDialogCloseRef={{ current: null }}
         agentDialogRef={{ current: null }}
         agentProvider={options.provider}
         agentProviderChosen={options.chosen}
-        agentStep={1}
+        agentStep={options.step ?? 1}
         agentStepHeadingRef={{ current: null }}
         base="http://127.0.0.1:8787"
         chooseAgentAccess={noop}
@@ -680,6 +683,19 @@ describe("agent setup dialog step 1", () => {
     await screen.findByRole("button", { name: "安装 OpenClaw" });
   });
 
+  it("warns on step 2 that ZCode's workspace level refuses commands and doesn't confine writes", () => {
+    const warning = /ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒/;
+    renderDialog({ provider: "zcode", chosen: true, step: 2, access: "workspace" });
+    expect(screen.getByText(warning)).toBeTruthy();
+    cleanup();
+    // 别的档、别家的工作区档都不说
+    renderDialog({ provider: "zcode", chosen: true, step: 2, access: "full" });
+    expect(screen.queryByText(warning)).toBeNull();
+    cleanup();
+    renderDialog({ provider: "claude", chosen: true, step: 2, access: "workspace" });
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
   it("says Claude Code will bill the API key in the environment once it's picked", async () => {
     const withKey = providersWithout("openclaw").map((item) =>
       item.provider === "claude" ? { ...item, apiKeyEnv: "ANTHROPIC_API_KEY" } : item,
@@ -711,6 +727,7 @@ describe("agent setup dialog step 1", () => {
     ["qwen", /Qwen Code/, /输入 \/auth 选一个服务商.*OPENAI_API_KEY/],
     ["codebuddy", /CodeBuddy/, /输入 \/login 登录 CodeBuddy 账号.*CODEBUDDY_API_KEY/],
     ["kiro", /Kiro CLI/, /kiro-cli login.*KIRO_API_KEY/],
+    ["zcode", /ZCode/, /不认 AutoClaw2 的登录/],
   ] as const)(
     "lists %s with its own logo and says how to log in once picked",
     async (provider, label, hint) => {

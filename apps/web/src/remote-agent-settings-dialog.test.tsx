@@ -80,6 +80,13 @@ describe("hive join 接进来的 Agent 的设置", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("ZCode：模型在 ZCode 里设，这里不出模型和思考强度的设置", async () => {
+    setup({ ...online, provider: "zcode" });
+    expect(await screen.findByText(/ZCode 的模型在 ZCode 里设置/)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "思考强度" })).toBeNull();
+  });
+
   it("旧版 Bridge：写明先到它所在的电脑上更新，设置不能点", async () => {
     const { local } = setup({ ...online, supported: false });
     expect(

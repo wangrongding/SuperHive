@@ -228,7 +228,14 @@ export function RemoteAgentSettingsDialog({
               <code className="local-agent-notice-command">npx superhive agents start {name}</code>
             </p>
           )}
-          {state && (
+          {state && provider === "zcode" && (
+            <p className="agent-mcp-hint">
+              {t(
+                "ZCode 的模型在 ZCode 里设置（ZCode 桌面端，或 zcode 终端界面里的 /model），这里改不了。",
+              )}
+            </p>
+          )}
+          {state && provider !== "zcode" && (
             <section className="agent-model" aria-labelledby="remote-agent-model-title">
               <h3 id="remote-agent-model-title">
                 {effortSupported ? t("模型与思考强度") : t("模型")}

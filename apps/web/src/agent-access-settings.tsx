@@ -160,6 +160,13 @@ export function AgentAccessSettings({
           )}
         </p>
       )}
+      {agent.provider === "zcode" && access === "workspace" && (
+        <p className="openclaw-access-note">
+          {t(
+            "ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒；需要跑命令请选完全访问，需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。",
+          )}
+        </p>
+      )}
       <div className="agent-access-footer">
         <small className="agent-save-status" role="status" aria-live="polite">
           {status}

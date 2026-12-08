@@ -69,15 +69,18 @@ const RUNTIME_VENDORS: Partial<Record<string, ModelVendor>> = {
   kimi: "moonshot",
   dsh: "deepseek",
   qwen: "qwen",
+  zcode: "zhipu",
 };
 
 /**
- * 没有单独图标的运行时用哪个图标：Qoder 国内版（qodercn）和国际版同一个标识，DeepSeek Harness（dsh）用 DeepSeek 的标识。
+ * 没有单独图标的运行时用哪个图标：Qoder 国内版（qodercn）和国际版同一个标识，DeepSeek Harness（dsh）用 DeepSeek 的标识，
+ * ZCode（zcode，智谱 AutoClaw 2.x 内置）用智谱的标识。
  * 其余运行时的图标就是和 provider 同名的那个（不在内置图标里的返回 undefined，界面写「AI」）
  */
 const RUNTIME_AVATAR_ALIASES: Partial<Record<string, AgentAvatar>> = {
   qodercn: "qoder",
   dsh: "deepseek",
+  zcode: "zhipu",
 };
 
 export function runtimeAvatar(provider: string | null | undefined): AgentAvatar | undefined {

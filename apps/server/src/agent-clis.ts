@@ -49,6 +49,8 @@ type ToolSpec = {
   builtin?: true;
   /** 命令名和工具 ID 不一样时写上（Qoder 国际版的命令是 qodercli） */
   command?: string;
+  /** 装在桌面 App 里的（zcode 在 ZCode.app / AutoClaw2.app 里）：PATH 上没有时到 App 里找（见 findAppCli），随 App 升级、不给一键安装和升级 */
+  app?: string;
 };
 
 export const TOOLS: Record<AgentCliTool, ToolSpec> = {
@@ -122,7 +124,85 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   },
   // Kiro CLI 不在 npm 上：官方脚本装单个原生程序到 ~/.local/bin/kiro-cli，`kiro-cli update` 自升级
   kiro: { name: "Kiro CLI", officialUpdate: "update", prefersOfficial: true, command: "kiro-cli" },
+  // ZCode：ZCode 桌面端和智谱 AutoClaw 2.x 桌面端都内置一份，不放进 PATH（见 ZCODE_APPS）
+  zcode: { name: "ZCode", app: "ZCode" },
 };
+
+/** 桌面 App 里的 CLI：用 App 自带的运行时跑脚本；env 是起进程时要叠加的变量 */
+export type AppCli = { node: string; script: string; app: string; env?: Record<string, string> };
+
+// ZCODE_APPS begin：packages/superhive 的 app-cli.ts 和 apps/server 的 agent-clis.ts 各一份，逐字一致，由 app-cli.test.ts 核对
+/**
+ * 内置 ZCode 的 App，按顺序找（相对 App 根目录的路径）：
+ * - ZCode.app：ZCode 桌面端，登录和模型设置就是命令行读的那份（~/.zcode）。没带单独的 node，用 App 的 Electron
+ *   程序加 ELECTRON_RUN_AS_NODE=1 跑（ZCode 自己也这样跑）；内置的模型配置不在 CLI 默认找的位置，用
+ *   ZCODE_BUILTIN_PROVIDER_CONFIG_FILE 指过去
+ * - AutoClaw2.app：智谱 AutoClaw 2.x 桌面端，自带 node，CLI 自己找得到模型配置；登录仍是 ZCode 的（~/.zcode）
+ */
+export const ZCODE_APPS: readonly {
+  name: string;
+  node: readonly string[];
+  script: readonly string[];
+  runAsNode?: true;
+  providerConfig?: readonly string[];
+}[] = [
+  {
+    name: "ZCode.app",
+    node: ["Contents", "MacOS", "ZCode"],
+    script: ["Contents", "Resources", "glm", "zcode.cjs"],
+    runAsNode: true,
+    providerConfig: ["Contents", "Resources", "config", "provider", "zcode-builtin.json"],
+  },
+  {
+    name: "AutoClaw2.app",
+    node: ["Contents", "Resources", "app", "vendor", "node", "bin", "node"],
+    script: ["Contents", "Resources", "app", "vendor", "zcode", "zcode.cjs"],
+  },
+];
+// ZCODE_APPS end
+
+/**
+ * 在 App 里找 ZCode（只认 macOS），和 superhive 的 app-cli.ts 同一套顺序：先 ZCode.app、再 AutoClaw2.app，
+ * 每个都找 /Applications 和 ~/Applications。要的文件缺一个就跳过这个 App
+ */
+export function findAppCli(
+  tool: AgentCliTool,
+  context: {
+    home: string;
+    platform: NodeJS.Platform;
+    /** 放 App 的目录；默认 /Applications 和 ~/Applications */
+    applicationDirs?: string[] | undefined;
+    isExecutable: (file: string) => boolean;
+  },
+): AppCli | undefined {
+  if (tool !== "zcode" || context.platform !== "darwin") return undefined;
+  const p = path.posix;
+  const roots = context.applicationDirs ?? ["/Applications", p.join(context.home, "Applications")];
+  for (const layout of ZCODE_APPS) {
+    for (const root of roots) {
+      const app = p.join(root, layout.name);
+      const node = p.join(app, ...layout.node);
+      const script = p.join(app, ...layout.script);
+      const config = layout.providerConfig ? p.join(app, ...layout.providerConfig) : undefined;
+      if (!context.isExecutable(node) || !isRegularFile(script)) continue;
+      if (config && !isRegularFile(config)) continue;
+      const env: Record<string, string> = {
+        ...(layout.runAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        ...(config ? { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config } : {}),
+      };
+      return { node, script, app, ...(Object.keys(env).length > 0 ? { env } : {}) };
+    }
+  }
+  return undefined;
+}
+
+function isRegularFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /** 在 PATH 上找的命令名 */
 export function toolCommand(tool: AgentCliTool): string {
@@ -887,8 +967,11 @@ export function planUpdate(
   install: PlanInstall,
   context: PlanContext,
 ): AgentCliUpdatePlan {
-  if (context.platform === "win32") return planWindowsUpdate(tool, install, context);
   const spec = TOOLS[tool];
+  if (spec.app) {
+    return manual(serverText("agentCli.manual.appBundled", { tool: spec.name, app: spec.app }));
+  }
+  if (context.platform === "win32") return planWindowsUpdate(tool, install, context);
   const bin = install.path;
   const real = install.realPath;
   const unknown = () =>
@@ -992,6 +1075,9 @@ export type InstallContext = {
  */
 export function planInstall(tool: AgentCliTool, context: InstallContext): AgentCliUpdatePlan {
   const spec = TOOLS[tool];
+  if (spec.app) {
+    return manual(serverText("agentCli.manual.installApp", { tool: spec.name, app: spec.app }));
+  }
   if (context.platform === "win32") {
     const command =
       context.bundled && tool !== "omp" ? windowsNpmInstall(context.bundled, spec) : undefined;
@@ -1373,6 +1459,8 @@ export type AgentCliManagerOptions = {
   spawnUpgrade?: SpawnUpgrade;
   isExecutable?: (file: string) => boolean;
   realpath?: (file: string) => string;
+  /** 找桌面 App 里的 CLI（zcode）用：放 App 的目录，默认 /Applications 和 ~/Applications */
+  applicationDirs?: string[];
   /** 读小文件（nvm 的 alias/default 等）；读不到返回 undefined */
   readFile?: (file: string) => string | undefined;
   now?: () => number;
@@ -1737,7 +1825,54 @@ export class AgentCliManager {
         this.probeInstall(tool, candidate.file, candidate.real, probePath, candidate.pathDefault),
       ),
     );
+    const appCli = TOOLS[tool].app
+      ? findAppCli(tool, {
+          home: this.home,
+          platform: this.platform,
+          applicationDirs: this.options.applicationDirs,
+          isExecutable: this.isExecutable,
+        })
+      : undefined;
+    if (appCli && !seen.has(appCli.script)) {
+      // superhive 只在 PATH（含兜底目录）上一处都没有时才用 App 里这份（见 superhive 的 app-cli.ts）
+      installations.push(await this.probeAppCli(appCli, probePath, candidates.length === 0));
+    }
     return { installations, primary: installations.find((install) => install.pathDefault) };
+  }
+
+  /** App 里的 CLI：用 App 自带的 node 跑脚本的 --version */
+  private async probeAppCli(
+    appCli: AppCli,
+    probePath: string,
+    pathDefault: boolean,
+  ): Promise<AgentCliInstallation> {
+    const env = this.withProxy({
+      ...withPath(this.env, probePath, this.platform),
+      NO_COLOR: "1",
+      ...appCli.env,
+    });
+    const result = await this.probe(appCli.node, [appCli.script, "--version"], {
+      env,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+    const runnable = result.code === 0 && !result.failedToRun;
+    const version = runnable ? (VERSION_RE.exec(output)?.[0] ?? null) : null;
+    const error = runnable
+      ? undefined
+      : result.failedToRun === "timeout"
+        ? `--version timed out (${PROBE_TIMEOUT_MS / 1000}s)`
+        : tailLines(output, PROBE_ERROR_LINES) ||
+          (result.failedToRun ?? `exit code ${String(result.code)}`);
+    return {
+      path: appCli.script,
+      realPath: appCli.script,
+      version,
+      runnable,
+      ...(error ? { error } : {}),
+      source: "app",
+      pathDefault,
+    };
   }
 
   private detectAll(refresh: boolean): Promise<Record<AgentCliTool, Detected>> {

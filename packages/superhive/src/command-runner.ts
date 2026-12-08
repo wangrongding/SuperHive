@@ -11,6 +11,8 @@ export type CommandRunner = (
     cwd: string;
     input?: string;
     signal?: AbortSignal;
+    /** 叠加在当前环境上的变量（例如关掉运行时自己的遥测）；不支持的 runner 忽略 */
+    env?: Record<string, string>;
     onStdout?: (chunk: string) => void;
     /**
      * 写完 input 后不关闭标准输入，把它交给调用方：可以中途再写（引导），由调用方决定何时 end()。
@@ -41,7 +43,7 @@ export const defaultCommandRunner: CommandRunner = (command, args, options) =>
       {
         cwd: options.cwd,
         // 不带拉起 Hive 的那个 Claude Code / Codex 会话的印记
-        env: independentProcessEnv(),
+        env: independentProcessEnv(options.env),
         windowsHide: true,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,

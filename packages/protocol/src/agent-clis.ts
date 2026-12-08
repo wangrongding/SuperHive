@@ -22,6 +22,7 @@ export const agentCliToolSchema = z.enum([
   "qwen",
   "codebuddy",
   "kiro",
+  "zcode",
   "bee",
 ]);
 
@@ -39,6 +40,8 @@ export const agentCliSourceSchema = z.enum([
   "pnpm",
   "npm",
   "native",
+  /** 装在桌面 App 里（zcode 在 AutoClaw2.app 里），随 App 升级 */
+  "app",
   "unknown",
 ]);
 

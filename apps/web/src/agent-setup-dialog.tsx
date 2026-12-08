@@ -63,6 +63,10 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
       return t(
         "Kiro CLI 要先登录：在这台电脑的终端运行一次 kiro-cli login（Builder ID、Google 或 GitHub 都行）；也可以在启动 Hive 的环境里设 KIRO_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
       );
+    case "zcode":
+      return t(
+        "ZCode 要单独登录（不认 AutoClaw2 的登录）：在 ZCode 桌面端登录，或按接入指南里的命令登录，再选好模型。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具。",
+      );
     case "gemini":
       return t(
         "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",
@@ -333,6 +337,13 @@ export function AgentSetupDialog({
                 <p className="openclaw-access-note">
                   {t(
                     "omp 不会把文件写入限制在当前目录内；需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。",
+                  )}
+                </p>
+              )}
+              {agentProvider === "zcode" && agentAccess === "workspace" && (
+                <p className="openclaw-access-note">
+                  {t(
+                    "ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒；需要跑命令请选完全访问，需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。",
                   )}
                 </p>
               )}

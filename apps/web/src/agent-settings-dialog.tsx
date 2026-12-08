@@ -544,61 +544,72 @@ export function AgentSettingsDialog({
             }}
           />
           <AgentAccessSettings agent={agent} local={local} roomWorkspace={roomWorkspace} />
-          <section className="agent-model" aria-labelledby="agent-model-title">
-            <h3 id="agent-model-title">{effortSupported ? t("模型与思考强度") : t("模型")}</h3>
-            <div className={effortSupported ? "agent-settings-fields" : "agent-settings-field"}>
-              <div className="agent-settings-field">
-                {effortSupported && <h4>{t("模型")}</h4>}
-                <ModelPicker
-                  aria-label={t("模型")}
-                  data={models}
-                  value={model}
-                  allowDefault
-                  disabled={!local.canManage}
-                  onChange={setModel}
-                  onCommit={(next) => {
-                    // 新模型不支持原来那档（例如 gemini 没有 max）就一起降到它支持的档，不留一个跑不起来的组合
-                    const fitted = fitEffort(models, next, effort);
-                    if (fitted !== effort) setEffort(fitted);
-                    saveModel(next, fitted);
-                  }}
-                  onRefresh={() => void loadModels(true)}
-                />
-                <CurrentModelNote lastModel={lastModel} selected={model} models={models} />
-              </div>
-              {effortSupported && (
+          {agent.provider === "zcode" ? (
+            <section className="agent-model" aria-labelledby="agent-model-title">
+              <h3 id="agent-model-title">{t("模型")}</h3>
+              <p className="agent-mcp-hint">
+                {t(
+                  "ZCode 的模型在 ZCode 里设置（ZCode 桌面端，或 zcode 终端界面里的 /model），这里改不了。",
+                )}
+              </p>
+            </section>
+          ) : (
+            <section className="agent-model" aria-labelledby="agent-model-title">
+              <h3 id="agent-model-title">{effortSupported ? t("模型与思考强度") : t("模型")}</h3>
+              <div className={effortSupported ? "agent-settings-fields" : "agent-settings-field"}>
                 <div className="agent-settings-field">
-                  <h4>{t("思考强度")}</h4>
-                  <EffortPicker
+                  {effortSupported && <h4>{t("模型")}</h4>}
+                  <ModelPicker
+                    aria-label={t("模型")}
                     data={models}
-                    model={model}
-                    value={effort}
-                    reported={lastModel}
+                    value={model}
+                    allowDefault
                     disabled={!local.canManage}
-                    onChange={(next) => {
-                      setEffort(next);
-                      saveModel(model, next);
+                    onChange={setModel}
+                    onCommit={(next) => {
+                      // 新模型不支持原来那档（例如 gemini 没有 max）就一起降到它支持的档，不留一个跑不起来的组合
+                      const fitted = fitEffort(models, next, effort);
+                      if (fitted !== effort) setEffort(fitted);
+                      saveModel(next, fitted);
                     }}
+                    onRefresh={() => void loadModels(true)}
                   />
+                  <CurrentModelNote lastModel={lastModel} selected={model} models={models} />
                 </div>
-              )}
-            </div>
-            <SaveStatus
-              state={modelSave.state}
-              hint={
-                agent.settingsPendingRestart
-                  ? t("这个 Agent 是在支持此设置之前启动的，改了以后需要重启一次才会生效。")
-                  : t(
-                      "选了就保存，从下一次回复开始生效，不用重启。失败的任务也可以点「换个模型重试」只换这一次。",
-                    )
-              }
-              savedHint={
-                agent.settingsPendingRestart
-                  ? t("需要重启一次才会生效。")
-                  : t("从下一次回复开始生效，不用重启。")
-              }
-            />
-          </section>
+                {effortSupported && (
+                  <div className="agent-settings-field">
+                    <h4>{t("思考强度")}</h4>
+                    <EffortPicker
+                      data={models}
+                      model={model}
+                      value={effort}
+                      reported={lastModel}
+                      disabled={!local.canManage}
+                      onChange={(next) => {
+                        setEffort(next);
+                        saveModel(model, next);
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+              <SaveStatus
+                state={modelSave.state}
+                hint={
+                  agent.settingsPendingRestart
+                    ? t("这个 Agent 是在支持此设置之前启动的，改了以后需要重启一次才会生效。")
+                    : t(
+                        "选了就保存，从下一次回复开始生效，不用重启。失败的任务也可以点「换个模型重试」只换这一次。",
+                      )
+                }
+                savedHint={
+                  agent.settingsPendingRestart
+                    ? t("需要重启一次才会生效。")
+                    : t("从下一次回复开始生效，不用重启。")
+                }
+              />
+            </section>
+          )}
           {agent.provider === "claude" && (
             <ClaudeContextSettings
               agent={agent}

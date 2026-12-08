@@ -1,5 +1,46 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { watchSupervisor } from "./run.js";
+import { CliVersionGate } from "./cli-version-gate.js";
+import { AgentNonRetryableError } from "./responder.js";
+import { versionGateLaunch, watchSupervisor } from "./run.js";
+
+describe("versionGateLaunch", () => {
+  it("leaves out empty args and env for a CLI on PATH", () => {
+    expect(versionGateLaunch({ command: "kiro-cli", args: [], env: undefined })).toEqual({
+      command: "kiro-cli",
+    });
+  });
+
+  it("checks the version of the App's ZCode script, not of the node that runs it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "hive-gate-"));
+    try {
+      // 模拟 App 里的 zcode.cjs：要带上脚本路径和 App 那份要的变量，才报得出它自己的版本
+      const script = path.join(dir, "zcode.cjs");
+      await writeFile(
+        script,
+        'if (process.argv.includes("--version")) console.log(process.env.HIVE_APP_CLI === "1" ? "0.1.0" : "unknown");\n',
+      );
+      const current = { reply: async () => ({ text: "ok" }), close: async () => undefined };
+      const gate = new CliVersionGate(current, {
+        provider: "zcode",
+        label: "ZCode",
+        ...versionGateLaunch({
+          command: process.execPath,
+          args: [script],
+          env: { HIVE_APP_CLI: "1" },
+        }),
+        cwd: dir,
+      });
+      const refused = gate.reply({ instructions: "", prompt: "hi" });
+      await expect(refused).rejects.toBeInstanceOf(AgentNonRetryableError);
+      await expect(refused).rejects.toThrow("ZCode 的版本是 0.1.0");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("watchSupervisor", () => {
   afterEach(() => vi.useRealTimers());

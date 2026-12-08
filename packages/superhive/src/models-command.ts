@@ -39,7 +39,7 @@ import { noSelfUpdateEnv } from "./cli-self-update.js";
 const usage = `
 用法：
   hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|qoder|qodercn|kimi|dsh|
-                         qwen|codebuddy|kiro|bee
+                         qwen|codebuddy|kiro|zcode|bee
               [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
@@ -50,7 +50,7 @@ openclaw 用 openclaw models list --json，gemini、agy、copilot、qoder、qode
 （kimi、dsh 顺带读当前模型能选的思考强度；dsh 的模型写成 服务商/模型；qwen 去掉服务商后缀），
 kiro 用 kiro-cli chat --list-models --format json，codebuddy 读 codebuddy --help 里 --model 列出的模型
 （copilot 的 auto 在最前；没登录 GitHub、ACP 起不来或超时就给常用选项并说明原因），grok 经 ACP 握手读它给的模型和
-每个模型能选的思考强度（不开会话）；
+每个模型能选的思考强度（不开会话）；zcode 没有选模型的参数（模型在 ZCode 里设），列表为空；
 claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目录，项目配置会盖过全局配置）请求 /v1/models，
 只列具体模型（opusplan 在最后）；用账号登录（没有 key）或拉取失败时给出常用别名。网页上都能手填。
 bee（内置）用随包的模型表：默认服务商的在前，再列其它配好 key 的服务商，写成 服务商/模型；
@@ -75,6 +75,7 @@ export type ModelProvider =
   | "qwen"
   | "codebuddy"
   | "kiro"
+  | "zcode"
   | "bee";
 
 export type ModelEntry = {
@@ -150,6 +151,8 @@ const PRESETS: Partial<Record<ModelProvider, ModelEntry[]>> = {
     CLAUDE_OPUSPLAN,
   ],
   copilot: [{ id: "auto", label: "Auto（Copilot 自动选）" }],
+  // ZCode CLI 没有 --model：模型在 ZCode 里设，这里不给能选的项
+  zcode: [],
 };
 
 /**
@@ -1178,6 +1181,7 @@ const PROVIDERS: readonly ModelProvider[] = [
   "qwen",
   "codebuddy",
   "kiro",
+  "zcode",
   "bee",
 ];
 

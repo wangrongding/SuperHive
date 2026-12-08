@@ -53,6 +53,7 @@ const SOURCE_LABELS: Record<AgentCliSource, string> = {
   pnpm: "pnpm",
   npm: "npm",
   native: "官方安装器",
+  app: "桌面端内置",
   unknown: "来源不明",
 };
 
@@ -75,10 +76,13 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
   qwen: "Qwen Code",
   codebuddy: "CodeBuddy Code",
   kiro: "Kiro CLI",
+  zcode: "ZCode",
 };
 
 const sourceLabel = (source: AgentCliSource) =>
-  source === "native" || source === "unknown" ? t(SOURCE_LABELS[source]) : SOURCE_LABELS[source];
+  source === "native" || source === "app" || source === "unknown"
+    ? t(SOURCE_LABELS[source])
+    : SOURCE_LABELS[source];
 
 const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);

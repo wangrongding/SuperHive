@@ -46,6 +46,13 @@ describe("resumeCommand", () => {
     expect(resumeCommand({ provider: "kiro", sessionId: "7a8b9c0d-2222", cwd: "/r" })).toBe(
       "cd /r && kiro-cli chat --resume-id 7a8b9c0d-2222",
     );
+    // ZCode 不在 PATH 上：跑 ZCode.app 里的 CLI（Electron 程序当 node、指明内置模型配置）；只在 macOS 上
+    expect(resumeCommand({ provider: "zcode", sessionId: "sess_39319590-5365", cwd: "/r" })).toBe(
+      "cd /r && ELECTRON_RUN_AS_NODE=1 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json /Applications/ZCode.app/Contents/MacOS/ZCode /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume sess_39319590-5365",
+    );
+    expect(
+      resumeCommand({ provider: "zcode", sessionId: "sess_1", cwd: "C:\\r", platform: "win32" }),
+    ).toBeUndefined();
     // dsh 没有能接着会话的终端界面
     expect(
       resumeCommand({ provider: "dsh", sessionId: "08775853-621f", cwd: "/r" }),

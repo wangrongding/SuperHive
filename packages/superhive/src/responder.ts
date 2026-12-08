@@ -23,6 +23,7 @@ export type AgentProvider =
   | "qwen"
   | "codebuddy"
   | "kiro"
+  | "zcode"
   | "bee"
   | "echo";
 export type AgentAccessMode = "read-only" | "workspace" | "full";

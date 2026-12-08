@@ -402,6 +402,27 @@ describe("AgentBridge", () => {
     expect(input.instructions).toContain(`你当前的工作目录：${directory}（只读`);
   });
 
+  it.each([
+    ["zcode", false],
+    ["claude", true],
+  ] as const)("%s 的规则：只有接得上 Hive 工具的才提 hive_* 工具", async (provider, hasTools) => {
+    bridge = new AgentBridge(
+      { ...identity, persona: "p", provider, token: "t", tuning: { batchWindowMs: 20 } },
+      store,
+      responder,
+      () => undefined,
+      (_options, handlers) => {
+        room.handlers = handlers;
+        return room as unknown as RoomClient;
+      },
+    );
+    await bridge.start();
+    await room.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+    const input = await completePromptTurn();
+    expect(input.instructions.includes("你可以使用 Hive MCP 工具")).toBe(hasTools);
+    expect(input.instructions.includes("你没有 Hive 工具")).toBe(!hasTools);
+  });
+
   it("被房主暂停：只记一次日志、不离开房间，恢复加入后再记一次", async () => {
     const logs: string[] = [];
     const onArchived = vi.fn();

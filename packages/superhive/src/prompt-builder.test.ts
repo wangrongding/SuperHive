@@ -262,6 +262,18 @@ describe("buildDeveloperInstructions", () => {
     ).toContain(expected);
   });
 
+  it("接不上 Hive 工具的运行时（ZCode）规则里不提 hive_* 工具，review 改成在回复里 @", () => {
+    const base = { agentName: "agent-a", persona: "协作 Agent", serverRules: "server rules" };
+    const withTools = buildDeveloperInstructions(base);
+    expect(withTools).toContain("hive_room_read");
+    const without = buildDeveloperInstructions({ ...base, hiveTools: false, leadAgent: "lead" });
+    expect(without).not.toMatch(/hive_[a-z_]+/);
+    expect(without).toContain("你没有 Hive 工具");
+    expect(without).toContain("<hive-attachments>");
+    expect(without).toContain("@ lead 请它 review");
+    expect(without).toContain("server rules");
+  });
+
   it("每轮规则写明本房间工作区和当前工作目录：只读档也写，退回原目录时写明原因", () => {
     const base = { agentName: "agent-a", persona: "协作 Agent", serverRules: "server rules" };
     const readOnly = buildDeveloperInstructions({

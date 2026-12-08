@@ -2688,6 +2688,8 @@ export class AgentBridge {
       ...(this.options.access ? { access: this.options.access } : {}),
       ...(this.options.cwd ? { workspace: this.workspaceInfo(this.options.cwd) } : {}),
       ...(this.roomLeadAgent ? { leadAgent: this.roomLeadAgent } : {}),
+      // ZCode 不注入 Hive MCP：规则里不提 hive_* 工具
+      ...(this.options.provider === "zcode" ? { hiveTools: false } : {}),
     });
   }
 

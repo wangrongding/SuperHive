@@ -594,6 +594,52 @@ describe("AgentSettingsDialog", () => {
     expect(screen.queryByRole("combobox", { name: "思考强度" })).toBeNull();
   });
 
+  it("doesn't offer model settings for ZCode, whose model is set in ZCode itself", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "zcode" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/ZCode 的模型在 ZCode 里设置/)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "思考强度" })).toBeNull();
+  });
+
+  it("warns that ZCode's workspace level refuses commands, only while workspace is picked", () => {
+    const warning = /ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒/;
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "zcode", access: "workspace" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText(warning)).toBeTruthy();
+    const radios = within(screen.getByRole("radiogroup", { name: "权限" })).getAllByRole("radio");
+    fireEvent.click(radios[2]!);
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
   it("shows the model the last turn in this room actually used, even on the runtime default", async () => {
     render(
       <AgentSettingsDialog

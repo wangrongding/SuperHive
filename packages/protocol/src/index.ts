@@ -2190,6 +2190,7 @@ export const localAgentProviderSchema = z.enum([
   "qwen",
   "codebuddy",
   "kiro",
+  "zcode",
   "bee",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);

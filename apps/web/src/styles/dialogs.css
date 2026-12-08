@@ -555,6 +555,7 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 /* 要人留意的（比如会按 API key 计费）：同样的框，字用警示色 */

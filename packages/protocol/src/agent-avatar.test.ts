@@ -120,11 +120,15 @@ describe("autoAgentAvatar", () => {
     // CodeBuddy、Kiro 没有自家模型：跑谁家的就显示谁家
     expect(autoAgentAvatar("claude-sonnet-4.5", "kiro")).toBe("anthropic");
     expect(autoAgentAvatar("glm-4.6", "codebuddy")).toBe("zhipu");
+    // ZCode 跑智谱自家的 GLM 不换图标
+    expect(autoAgentAvatar("glm-5.3", "zcode")).toBeUndefined();
   });
 
   it("没有自己图标的运行时用别名，其余用同名的图标", () => {
     expect(runtimeAvatar("qodercn")).toBe("qoder");
     expect(runtimeAvatar("dsh")).toBe("deepseek");
+    // ZCode 是智谱的：用智谱的图标
+    expect(runtimeAvatar("zcode")).toBe("zhipu");
     expect(runtimeAvatar("qoder")).toBe("qoder");
     expect(runtimeAvatar("kimi")).toBe("kimi");
     expect(runtimeAvatar("qwen")).toBe("qwen");

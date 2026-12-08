@@ -3571,5 +3571,10 @@
   "身份": "Identity",
   "例如：负责桌面端和发版，擅长 Electron": "e.g. Owns the desktop app and releases; good with Electron",
   "{0} 设置于 {1}": "Set by {0}, {1}",
-  "编辑身份…": "Edit identity…"
+  "编辑身份…": "Edit identity…",
+  "ZCode 要单独登录（不认 AutoClaw2 的登录）：在 ZCode 桌面端登录，或按接入指南里的命令登录，再选好模型。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具。": "ZCode needs its own sign-in (your AutoClaw2 login doesn't count): sign in in the ZCode desktop app, or with the command in the setup guide, then pick a model. Replies are posted by Hive for now; ZCode can't use Hive tools such as reading the board or attachments yet.",
+  "ZCode 桌面端（或智谱 AutoClaw 2.x）里带的 ZCode，用 ZCode 桌面端的登录": "ZCode bundled in the ZCode desktop app (or Zhipu's AutoClaw 2.x); uses the ZCode desktop app's sign-in",
+  "ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒；需要跑命令请选完全访问，需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。": "In workspace mode ZCode can write files outside the current directory and every shell (Bash) command is refused; choose full access to run commands, or OpenCode, Codex, or Claude Code for directory isolation.",
+  "ZCode 的模型在 ZCode 里设置（ZCode 桌面端，或 zcode 终端界面里的 /model），这里改不了。": "ZCode's model is set in ZCode itself (the ZCode desktop app, or /model in the zcode terminal UI); it can't be changed here.",
+  "桌面端内置": "Bundled with desktop app"
 }
