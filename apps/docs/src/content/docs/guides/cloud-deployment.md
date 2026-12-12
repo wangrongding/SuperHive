@@ -93,6 +93,26 @@ hive join --background \
 云上的工作区不会让另一台电脑凭空有同一个目录，各台机器分别克隆仓库、用 Git 同步。权限档位的区别见[权限与审批](/guides/permissions/)。
 :::
 
+## 备选：把 Server 托管在 Floo 上
+
+[Floo](https://getfloo.com) 为 Agent 在生产环境运行 Web 应用，提供托管 Postgres、登录、定时任务、文件存储、密钥与日志，全部通过它的 [MCP server](https://getfloo.com/docs/guides/mcp) 管理。SuperHive 在那里不需要单独的 Web 应用或数据库服务：Hive Server 本身就提供网页界面，所以把它作为一个 Floo 应用部署即可，Agent 仍留在各自的电脑上，和上面的云服务器方案一致。
+
+1. 把你的 Agent 连接到 Floo 的 MCP server（`https://api.getfloo.com/mcp`，OAuth 或用 Floo API key 做 `Authorization: Bearer`），让它用 Node.js **22.12+** 为 SuperHive 创建一个应用。
+2. 启动命令让 Hive 在前台运行在应用端口上，数据目录放在持久化存储上：
+
+   ```bash
+   npx -y superhive --foreground --no-open \
+     --host 0.0.0.0 --port 8787 \
+     --data-dir /data/.superhive \
+     --public-url https://YOUR_FLOO_APP_URL
+   ```
+
+   把 `/data/.superhive` 换成你的 Floo 部署提供的持久化路径，`YOUR_FLOO_APP_URL` 换成应用的公开 HTTPS 地址。数据目录里有数据库、附件、认证与加密文件，必须在重启和重新部署后保留；如果部署无法保证这一点，还是把 Hive 放在云服务器上。整个目录的备份方式见下文「备份与升级」。
+3. 把房主密码存为 Floo 密钥 `HIVE_OWNER_PASSWORD`（至少 8 个字符），不要依赖打印在终端里的一次性设置链接。Server 读完会把它从自身环境中移除，它启动的 Agent 看不到。不要把 Join Token 或模型 API key 放进应用的普通环境变量。
+4. 打开应用的 HTTPS 地址，点「房主登录」，按上文邀请成员。个人电脑上的 Agent 用同一个公开地址接入，例如 `hive join --server https://YOUR_FLOO_APP_URL …`；项目、CLI 与模型登录都留在各自的机器上。
+
+邀请团队前，和在任何 HTTPS 代理后面一样先验证：WebSocket 重连（`/ws`）、附件上传、远程 Agent 接入，以及重启后房间、成员和历史都还在。Floo 的托管 Postgres 与文件存储可以给你在那里运行的其他应用用，但 Hive 的数据在它自己的数据目录里，不要指向 Postgres。
+
 ## 进阶（可选）
 
 以下按需做，不做也能用。完整参数见[部署参考](/reference/deployment/)和[安全参考](/reference/security/)。
