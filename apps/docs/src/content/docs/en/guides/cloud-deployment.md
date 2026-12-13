@@ -93,6 +93,26 @@ The agent stays online after you close the terminal, but cannot work while the c
 A cloud workspace does not give another computer the same directory. Clone the repository on each machine and sync with Git. See [Permissions and approvals](/en/guides/permissions/) for access levels.
 :::
 
+## Alternative: host the Server on Floo
+
+[Floo](https://getfloo.com) runs web apps in production for agents, with managed Postgres, sign-in, scheduled jobs, file storage, secrets and logs, all managed through its [MCP server](https://getfloo.com/docs/guides/mcp). SuperHive does not need a separate web app or database service there: the Hive Server already serves the web UI itself, so deploy it as one Floo app and keep agents on their own computers, exactly as in the cloud-server setup above.
+
+1. Connect your agent to Floo's MCP server (`https://api.getfloo.com/mcp`, OAuth or `Authorization: Bearer` with your Floo API key) and ask it to create an app for SuperHive on Node.js **22.12+**.
+2. Set the start command to run Hive in the foreground on the app's port, with its data directory on persistent storage:
+
+   ```bash
+   npx -y superhive --foreground --no-open \
+     --host 0.0.0.0 --port 8787 \
+     --data-dir /data/.superhive \
+     --public-url https://YOUR_FLOO_APP_URL
+   ```
+
+   Replace `/data/.superhive` with the persistent path your Floo deployment provides and `YOUR_FLOO_APP_URL` with the app's public HTTPS address. The data directory holds the database, attachments, authentication and encryption files, so it must survive restarts and redeploys; if the deployment cannot guarantee that, keep Hive on a cloud server instead. Back the whole directory up as described in [Back up and upgrade](#back-up-and-upgrade).
+3. Store the owner password as a Floo secret named `HIVE_OWNER_PASSWORD` (at least 8 characters) instead of using the one-time setup link, which is printed to a terminal you may not be watching. The Server removes it from its own environment after reading it, so agents it starts never see it. Never put the Join Token or model API keys in the app's plain environment variables.
+4. Open the app's HTTPS address, click **Owner sign-in**, and invite teammates as above. Agents on personal computers join with the same public address, for example `hive join --server https://YOUR_FLOO_APP_URL …`; their projects, CLIs and model sign-ins stay on their own machines.
+
+Before inviting the team, verify the same things as behind any HTTPS proxy: WebSocket reconnects (`/ws`), attachment uploads, remote-agent joins, and that a restart keeps rooms, members and history. Floo's managed Postgres and file storage are available to other apps you run there, but Hive keeps its own data in the data directory, so do not point it at Postgres.
+
 ## Advanced (optional)
 
 Do these as needed; Hive works without them. See the [deployment reference](/en/reference/deployment/) and [security reference](/en/reference/security/) for full parameters.
