@@ -2,6 +2,7 @@
 // 把 pi（@earendil-works/pi-coding-agent）官方预打包的 dist/bundle 拷进 dist/vendor/pi，随 superhive 一起发布，
 // 内置的 Agent「Bee」跑在它上面。
 // 不装 pi 的 npm 依赖树（130 个包、解包 168MB）：bundle 已经把它们打在里面，按需分块加载。
+// 例外是运行时按路径 resolve 的文件（codemode 的 quickjs.wasm），拷到 dist/vendor/pi/node_modules 下，见 vendor-pi-runtime-files.mjs。
 // 同时写 LICENSE（pi 本身，MIT）和 THIRD_PARTY_NOTICES.md（bundle 里打进去的各个包的许可证原文），
 // 因为 bundle 压缩时去掉了这些包的版权注释。
 import {
@@ -16,6 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { vendorRuntimeResolvedFiles } from "./vendor-pi-runtime-files.mjs";
 
 const pkgRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const target = path.join(pkgRoot, "dist", "vendor", "pi");
@@ -70,6 +72,8 @@ cpSync(bundleDir, path.join(target, "dist", "bundle"), {
   recursive: true,
   filter: (source) => !source.endsWith(".map"),
 });
+// bundle 在运行时按路径 resolve 的 .wasm 等不在 bundle 里，跟着拷到 node_modules 下，否则 codemode 启动就 MODULE_NOT_FOUND
+const runtimeFiles = vendorRuntimeResolvedFiles({ piDir, target, findPackage });
 // bundle 按 package.json 认自己的名字、版本和配置目录名；type: module 让 .js 按 ESM 加载
 writeFileSync(
   path.join(target, "package.json"),
@@ -170,3 +174,7 @@ writeFileSync(
 console.log(
   `[vendor-pi] ${piPkg.name}@${piPkg.version} → dist/vendor/pi（${entries.length} 个依赖的许可证写进 THIRD_PARTY_NOTICES.md）`,
 );
+for (const { package: name, version, files } of runtimeFiles)
+  console.log(
+    `[vendor-pi] 运行时按路径 resolve 的文件：${name}@${version} → dist/vendor/pi/node_modules/${name}（${files.join("、")}）`,
+  );

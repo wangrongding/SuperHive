@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { packageName, vendorExternalSpecs } from "./vendor-bundle-externals.mjs";
 
 const pkgRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const distDir = path.join(pkgRoot, "dist");
@@ -22,12 +23,7 @@ async function collectJsFiles(dir) {
   return out;
 }
 
-/** 取裸导入的包名：@scope/name 取前两段，其余取第一段（子路径导入归并到包） */
-function packageName(specifier) {
-  const segments = specifier.split("/");
-  return specifier.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0];
-}
-
+// 取裸导入的包名的逻辑在 vendor-bundle-externals.mjs（和 bundle 的扫描共用）
 const importPattern = /(?:from\s*|import\s*\(?\s*|require\s*\(\s*)["']([^"']+)["']/g;
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 
@@ -49,6 +45,12 @@ const VENDOR_OPTIONAL = new Set([
   "bufferutil",
   "utf-8-validate",
 ]);
+// bundle 里只在发布态走不到的分支才 resolve 的包：typebox 只在加载扩展的 {alias: getAliases()} 分支里解析，
+// 该分支只在 usesEmbeddedModules 为 false（源码运行）时选中；发布的 bundle 是 isBundledNode，走 virtual modules 分支
+const VENDOR_UNREACHED = new Set(["typebox"]);
+// bundle 在运行时按路径 resolve 的文件（codemode 的 quickjs.wasm）由 vendor-pi.mjs 拷到 dist/vendor/pi/node_modules 下
+const vendoredDir = path.join(vendorDir, "pi", "node_modules");
+const isVendored = (name) => existsSync(path.join(vendoredDir, name, "package.json"));
 const allFiles = await collectJsFiles(distDir);
 const files = allFiles.filter((file) => !file.startsWith(vendorDir + path.sep));
 const vendorFiles = allFiles.filter((file) => file.startsWith(vendorDir + path.sep));
@@ -76,22 +78,24 @@ for (const file of files) {
 }
 
 const vendorExternal = new Map();
+const vendored = new Map();
 for (const file of vendorFiles) {
   const code = await readFile(file, "utf8");
-  // bundle 是 esbuild 压缩过的：真正的导入都写成 from"x"、import("x")、require("x")（没有空格、双引号），
-  // 这样能避开字符串里碰巧出现的 from "..."（提示词、报错文案）
-  for (const match of code.matchAll(/(?:\bfrom|\bimport\(|\brequire\()"([a-zA-Z@][^"]*)"/g)) {
-    const spec = match[1];
+  for (const spec of vendorExternalSpecs(code)) {
     if (builtins.has(spec) || spec.startsWith("node:")) continue;
     const name = packageName(spec);
-    if (VENDOR_OPTIONAL.has(name)) continue;
+    if (VENDOR_OPTIONAL.has(name) || VENDOR_UNREACHED.has(name)) continue;
+    if (isVendored(name)) {
+      vendored.set(name, (vendored.get(name) ?? 0) + 1);
+      continue;
+    }
     if (!vendorExternal.has(name)) vendorExternal.set(name, new Set());
     vendorExternal.get(name).add(path.relative(pkgRoot, file));
   }
 }
 if (vendorExternal.size > 0) {
   console.error(
-    "[check-release-deps] 内置 Bee 用的 pi bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：",
+    "[check-release-deps] 内置 Bee 用的 pi bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL / VENDOR_UNREACHED，运行时按路径 resolve 的文件拷进 dist/vendor/pi/node_modules，见 scripts/vendor-pi-runtime-files.mjs）：",
   );
   for (const [name, refs] of vendorExternal)
     console.error(`  ${name}：${[...refs].slice(0, 3).join("、")}`);
@@ -119,6 +123,8 @@ console.log(
   `[check-release-deps] OK：${files.length} 个产物文件，${found.size} 个外部包均已声明在 dependencies`,
 );
 for (const [name, count] of [...found].sort()) console.log(`  ${name}（引用 ${count} 处）`);
+for (const [name, count] of [...vendored].sort())
+  console.log(`  ${name}（bundle 运行时 resolve ${count} 处，已拷到 dist/vendor/pi/node_modules）`);
 
 for (const bin of Object.values(pkg.bin ?? {})) {
   if (!existsSync(path.join(pkgRoot, bin))) {
