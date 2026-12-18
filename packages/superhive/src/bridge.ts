@@ -1963,7 +1963,15 @@ export class AgentBridge {
           };
         // 这一轮的模型：「换个模型重试」选的优先，其次是网页上设置的；都没有就不传，用启动时的 --model
         const settings = this.settings();
-        const turnModel = picked ?? settings.model;
+        const requestedModel = picked ?? settings.model;
+        const customModels: string[] | undefined =
+          process.env.HIVE_SUPERVISOR_PID && process.env.HIVE_CUSTOM_MODELS
+            ? JSON.parse(process.env.HIVE_CUSTOM_MODELS)
+            : undefined;
+        const turnModel =
+          customModels && (!requestedModel || !customModels.includes(requestedModel))
+            ? customModels[0]
+            : requestedModel;
         // 思考强度同理；都没有就不传，沿用 CLI 自己的配置
         const turnEffort = pickedEffort ?? settings.effort;
         this.log(

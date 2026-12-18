@@ -1,3 +1,4 @@
+import { registerModelSources } from "./model-source.js";
 import { registerPluginLocalRoutes, type PluginRegistry } from "./plugins.js";
 import {
   CLAUDE_COMPACT_WINDOW_DEFAULT,
@@ -998,6 +999,10 @@ export function registerLocalAgentRoutes(
   }
 
   if (supervisor) {
+    if (supervisor.modelSources)
+      registerModelSources(app, supervisor.modelSources, (request, reply) =>
+        Boolean(authorize(request, reply, "here")),
+      );
     registerAgentCliRoutes(app, {
       manager: rooms.agentClis,
       supervisor,

@@ -799,6 +799,42 @@ describe("local agent routes", () => {
     );
   });
 
+  it("launches a local agent with the configured model and keeps its key off argv", async () => {
+    const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
+    const { app, owner, spawner } = await setup({ settingsDir });
+    try {
+      const saved = await app.inject({
+        method: "PUT",
+        url: "/api/local/model-source/claude",
+        headers: owner,
+        payload: {
+          action: "save",
+          revision: "0",
+          name: "Example",
+          models: ["primary"],
+          key: "fixture-only",
+          url: "https://example.test",
+          noKey: false,
+          responses: false,
+        },
+      });
+      expect(saved.statusCode).toBe(200);
+      await app.inject({
+        method: "POST",
+        url: "/api/local/agents",
+        headers: owner,
+        payload: { provider: "claude", name: "demo", access: "read-only" },
+      });
+      await vi.waitFor(() => expect(spawner.children).toHaveLength(1));
+      const child = spawner.children[0]!;
+      expect(child.env.ANTHROPIC_API_KEY).toBe("fixture-only");
+      expect(child.args).toContain("--model=primary");
+      expect(child.args.join(" ")).not.toContain("fixture-only");
+    } finally {
+      await app.close();
+      rmSync(settingsDir, { recursive: true, force: true });
+    }
+  });
   it("passes an agent settings file and applies MCP selections without a restart", async () => {
     const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
     const listMcp = vi.fn(async (args: string[]) => {

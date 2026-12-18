@@ -1,3 +1,6 @@
+import { Disclosure } from "./disclosure";
+import { supportsModelSource } from "@superhive/protocol";
+import { ModelSourcePanel } from "./model-source";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AgentCliTool } from "@superhive/protocol";
 import { t } from "./i18n";
@@ -70,6 +73,7 @@ export function AgentRuntimesPanel({
   /** 打开「MCP 与技能」大面板 */
   openHub?: () => void;
 }) {
+  const [nativeLoaded, setNativeLoaded] = useState(false);
   const [detail, setDetail] = useState<Detail>();
   const [revision, setRevision] = useState(0);
   const sectionRef = useRef<HTMLElement>(null);
@@ -81,7 +85,8 @@ export function AgentRuntimesPanel({
     sectionRef.current?.closest<HTMLElement>(".settings-dialog-content") ?? undefined;
 
   const openConfig = (info: AgentCliWithAgents, section?: RuntimeConfigSection) => {
-    if (!hasRuntimeConfig(info.tool)) return;
+    if (!hasRuntimeConfig(info.tool) && !supportsModelSource(info.tool)) return;
+    setNativeLoaded(!supportsModelSource(info.tool) || !!section || !local.modelSource);
     listScroll.current = scroller()?.scrollTop ?? 0;
     setDetail((current) => ({
       info,
@@ -124,11 +129,7 @@ export function AgentRuntimesPanel({
       <div hidden={detail !== undefined}>
         <div className="settings-panel-heading">
           <h3>{t("Agent 运行时")}</h3>
-          <p>
-            {t(
-              "这台电脑上 Claude Code、Codex 等 CLI 自己的设置，对用它们的所有 Agent 和终端里的 CLI 都生效。只有在运行 Hive Server 的这台电脑上打开网页时才能看到。",
-            )}
-          </p>
+          <p>{t("默认沿用本机 CLI。可单独为 Hive 选择模型服务商。")}</p>
         </div>
         <div className="agent-runtime-blocks">
           {blocks.map((block) => (
@@ -138,7 +139,7 @@ export function AgentRuntimesPanel({
           ))}
         </div>
       </div>
-      {detail && hasRuntimeConfig(detail.info.tool) && (
+      {detail && (
         <div className="runtime-detail" key={detail.key}>
           <Button
             ref={backRef}
@@ -155,22 +156,42 @@ export function AgentRuntimesPanel({
               <h3>{detail.info.name}</h3>
               <CliSummary info={detail.info} />
             </div>
-            <p className="runtime-detail-scope">
-              {isBuiltinRuntime(detail.info.tool)
-                ? t("只给 Hive 内置的 Bee 用，配置在 {0}，和终端里的 CLI 无关。", {
-                    0: "~/.superhive/bee",
-                  })
-                : t(
-                    "改的是这台电脑上 {0} 的全局配置，终端里的 {0} 和用它的所有 Agent 一起变；写入前原文件都会先备份。",
-                    { 0: detail.info.name },
-                  )}
-            </p>
           </header>
-          <RuntimeConfigPanel
-            api={local}
-            provider={detail.info.tool}
-            {...(detail.section ? { initialSection: detail.section } : {})}
-          />
+          {supportsModelSource(detail.info.tool) && local.modelSource && (
+            <ModelSourcePanel tool={detail.info.tool} api={local.modelSource} />
+          )}
+          {hasRuntimeConfig(detail.info.tool) && (
+            <Disclosure
+              className="runtime-native"
+              open={
+                !supportsModelSource(detail.info.tool) || !!detail.section || !local.modelSource
+              }
+              onToggle={(event) => {
+                if (event.currentTarget.open) setNativeLoaded(true);
+              }}
+              summary={
+                isBuiltinRuntime(detail.info.tool) ? t("配置") : t("高级设置 · CLI 全局配置")
+              }
+            >
+              <p className="runtime-detail-scope">
+                {isBuiltinRuntime(detail.info.tool)
+                  ? t("只给 Hive 内置的 Bee 用，配置在 {0}，和终端里的 CLI 无关。", {
+                      0: "~/.superhive/bee",
+                    })
+                  : t(
+                      "改的是这台电脑上 {0} 的全局配置，终端里的 {0} 和用它的所有 Agent 一起变；写入前原文件都会先备份。",
+                      { 0: detail.info.name },
+                    )}
+              </p>
+              {nativeLoaded && (
+                <RuntimeConfigPanel
+                  api={local}
+                  provider={detail.info.tool}
+                  {...(detail.section ? { initialSection: detail.section } : {})}
+                />
+              )}
+            </Disclosure>
+          )}
         </div>
       )}
     </section>

@@ -1,3 +1,9 @@
+import type {
+  ModelSourceTool,
+  ModelSourceEdit,
+  ModelSource,
+  ModelProbe,
+} from "@superhive/protocol";
 import {
   useCallback,
   useEffect,
@@ -368,6 +374,7 @@ export type LocalAgentsState = {
   pairOwnerDevice(origin?: string): Promise<{ url: string; expiresAt: string; qrDataUrl: string }>;
   ownerToken(): Promise<string>;
   /** 本机：运行时全局配置里的接口地址和密钥（打码），以及用这个运行时的本机 Agent */
+  modelSource?(tool: ModelSourceTool, edit?: ModelSourceEdit): Promise<ModelSource | ModelProbe>;
   runtimeCredentials(): Promise<RuntimeCredentialsWithAgents[]>;
   /** 本机：确认后取完整值 */
   revealRuntimeCredential(
@@ -1834,6 +1841,15 @@ export function useLocalAgents(
     revokeOwnerDevice,
     pairOwnerDevice,
     ownerToken,
+    async modelSource(tool, edit) {
+      const response = await request(
+        "/api/local/model-source/" + tool,
+        edit
+          ? { method: "PUT", body: JSON.stringify(edit), cache: "no-store" }
+          : { cache: "no-store" },
+      );
+      return response.json();
+    },
     runtimeCredentials,
     revealRuntimeCredential,
     updateRuntimeCredentials,

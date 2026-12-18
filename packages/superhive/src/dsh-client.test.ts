@@ -44,6 +44,23 @@ describe("dsh ACP profile", () => {
     expect(dshHivePatch("full")).toContain("approval: never");
   });
 
+  it("adds a key reference without altering the permission patch", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "dsh-patch-"));
+    dirs.push(home);
+    const file = writeDshHivePatch("read-only", home);
+    vi.stubEnv("HIVE_DSH_KEY", "fixture-only");
+    vi.stubEnv("HIVE_DSH_PROVIDERS", JSON.stringify({ hivecustom: { apiKeyEnv: "HIVE_DSH_KEY" } }));
+    try {
+      const args = dshArgs(file);
+      expect(args.slice(0, 5)).toEqual(["--profile", "acp", "--patch", file, "--patch"]);
+      const overlay = readFileSync(args[5]!, "utf8");
+      expect(overlay).toContain("HIVE_DSH_KEY");
+      expect(overlay).not.toContain("fixture-only");
+      expect(readFileSync(file, "utf8")).toBe(dshHivePatch("read-only"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("keeps the patch under the Hive home and rewrites it only when it changes", () => {
     const home = mkdtempSync(path.join(tmpdir(), "dsh-patch-"));
     dirs.push(home);

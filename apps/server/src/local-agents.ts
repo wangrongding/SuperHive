@@ -1,3 +1,4 @@
+import { ModelSources } from "./model-source.js";
 import { agentCliVersionGap, serverText } from "@superhive/protocol";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -812,6 +813,7 @@ export function autoSteerKey(name: string): string {
 }
 
 export class LocalAgentSupervisor {
+  readonly modelSources?: ModelSources;
   private readonly runtimes = new Map<string, Runtime>();
   private readonly spawnAgent: SpawnAgent;
   private readonly adoptAgent: AdoptAgent;
@@ -854,6 +856,8 @@ export class LocalAgentSupervisor {
   private checking = false;
 
   constructor(private readonly options: LocalAgentSupervisorOptions) {
+    if (options.settingsDir)
+      this.modelSources = new ModelSources(path.join(options.settingsDir, "providers"));
     this.spawnAgent = options.spawn ?? defaultSpawnAgent;
     this.adoptAgent = options.adopt ?? defaultAdoptAgent;
     this.probe = options.probe ?? defaultProbe;
@@ -1303,6 +1307,13 @@ export class LocalAgentSupervisor {
   async models(id: string, refresh = false): Promise<LocalAgentModelsResponse> {
     const { config } = this.require(id);
     const { provider } = config;
+    const custom = this.modelSources?.launch(provider);
+    if (custom)
+      return {
+        source: "runtime",
+        models: custom.ids.map((id, i) => ({ id, label: id, isDefault: i === 0 })),
+        efforts: [...runtimeReasoningEfforts(provider)],
+      };
     const { key, cwd } = this.modelsKey(config);
     // 补资料库信息和 CLI 配置的强度：缓存里存的是 CLI 原样返回的列表
     const list = await this.cachedModels(provider, key, cwd, refresh);
@@ -2424,6 +2435,14 @@ export class LocalAgentSupervisor {
     runtime.launched = { access: runtime.config.access, cwd: runtime.config.cwd };
     const settingsFile = this.writeSettings(runtime.config);
     runtime.settingsApplied = settingsFile !== undefined;
+    const source = this.modelSources?.launch(config.provider);
+    const launchModel = source
+      ? config.model && source.ids.includes(config.model)
+        ? config.model
+        : source.ids[0]
+      : !settingsFile
+        ? config.model
+        : null;
     const args = [
       ...this.options.cli.args,
       "join",
@@ -2433,7 +2452,7 @@ export class LocalAgentSupervisor {
       cliOption("access", config.access),
       ...(cwd ? [cliOption("cwd", cwd)] : []),
       // 有设置文件时模型只从设置文件读（每一轮生效），不再作为启动参数：改回默认才能真的回到默认
-      ...(config.model && !settingsFile ? [cliOption("model", config.model)] : []),
+      ...(launchModel ? [cliOption("model", launchModel)] : []),
       ...(settingsFile ? [cliOption("agent-settings", settingsFile)] : []),
       // 本机拉起的 Agent 是房主自己的：房主在网页上给房间设的工作区直接跟随，不用再手动 --allow-root
       "--trust-room-workspace",
@@ -2464,6 +2483,7 @@ export class LocalAgentSupervisor {
         ...proxy?.set,
         ...(commandPath ? { PATH: commandPath } : {}),
         // token 走环境变量：命令行参数会被同机其他用户通过 ps 看到
+        ...source?.env,
         HIVE_AGENT_TOKEN: this.options.joinToken,
         // 让子进程在 Hive Server 消失（包括被 kill -9）且一段时间内没有回来时自行退出，不留孤儿
         HIVE_SUPERVISOR_PID: String(process.pid),
