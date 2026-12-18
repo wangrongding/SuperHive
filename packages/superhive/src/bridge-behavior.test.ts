@@ -1036,6 +1036,1083 @@ describe("AgentBridge", () => {
     expect(second.prompt).toContain("房主给你换了一个新会话");
   });
 
+  describe("03A deferred session renewal", () => {
+    const requestId = "00000000-0000-4000-8000-000000000031";
+    const note = "房主给你换了一个新会话";
+    const old = "old-thread";
+    const fresh = "fresh-thread";
+
+    function mention(content: string, steer = false) {
+      const message = chat({ content: `@agent-a ${content}` });
+      room.messages.push(message);
+      room.handlers.onMention(message, message.seq, false, steer);
+      return message;
+    }
+
+    async function begin(...delays: number[]) {
+      extraTuning = { networkRetryDelaysMs: delays, heartbeatMs: 20, batchWindowMs: 5 };
+      await startBridge({ ...baseState(), threadId: old });
+      const first = mention("retry-target");
+      await waitUntil(() => responder.calls.length === 1);
+      const events: string[] = [];
+      const save = store.save.bind(store);
+      let persisted = false;
+      store.save = async (state) => {
+        const done = state.processedMessageIds.includes(first.id);
+        await save(state);
+        if (done && !persisted) {
+          persisted = true;
+          events.push("saved");
+        }
+      };
+      const ack = room.reportNewSessionAck.bind(room);
+      room.reportNewSessionAck = (id, queued) => {
+        events.push(queued ? "queued" : "immediate");
+        ack(id, queued);
+      };
+      const apply = room.reportNewSessionApplied.bind(room);
+      room.reportNewSessionApplied = () => {
+        events.push("applied");
+        apply();
+      };
+      return { first, events };
+    }
+
+    async function request() {
+      room.handlers.onNewSession?.(requestId);
+      await waitUntil(() => room.newSessionAcks.length > 0);
+      expect.soft(room.newSessionAcks).toEqual([{ requestId, queued: true }]);
+      expect.soft(room.newSessionApplied).toBe(0);
+    }
+
+    async function disconnect() {
+      responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+      await waitUntil(() => room.reports.some((r) => r.progress?.includes("后自动继续")));
+    }
+
+    async function checkTurns(
+      events: string[],
+      attempts: number | (string | undefined)[],
+      requested = true,
+      extra = false,
+    ) {
+      if (requested) await waitUntil(() => room.newSessionApplied > 0);
+      await completePromptTurn(requested ? fresh : old);
+      await completePromptTurn(requested ? fresh : old);
+      expect.soft(events).toEqual(requested ? ["queued", "saved", "applied"] : ["saved"]);
+      expect(room.newSessionApplied).toBe(requested ? 1 : 0);
+      const calls = responder.calls.map((c) => [c.threadId, c.prompt.split(note).length - 1]);
+      expect.soft(calls).toEqual([
+        ...(typeof attempts === "number"
+          ? Array.from({ length: attempts }, () => [old, 0])
+          : attempts.map((thread) => [thread, 0])),
+        ...(requested
+          ? [
+              [undefined, 1],
+              [fresh, 0],
+            ]
+          : [
+              [old, 0],
+              [old, 0],
+            ]),
+        ...(extra ? [[fresh, 0]] : []),
+      ]);
+    }
+
+    it.each(["none", "before", "backoff", "short"])("network retry / %s", async (when) => {
+      const { first, events } = await begin(when === "short" ? 1 : 150);
+      if (when === "before" || when === "short") await request();
+      await disconnect();
+      if (when === "backoff") await request();
+      await waitUntil(() => responder.calls.length === 2);
+      expect.soft(room.newSessionApplied).toBe(0);
+      expect(responder.calls[1]!.prompt).toContain("retry-target");
+      responder.finish("重试成功", old);
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      await checkTurns(events, 2, when !== "none");
+      expect(room.statuses(first.id).filter((s) => s === "completed")).toHaveLength(1);
+    });
+
+    it.each(["none", "cancel", "renew", "cancel-renew", "renew-cancel", "renew-reconnect"])(
+      "ordinary retry backoff / %s",
+      async (mode) => {
+        const { first, events } = await begin();
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+          shouldClearNativeTimers: true,
+        });
+        const progress = () =>
+          room.reports.findIndex(
+            (r) => r.messageId === first.id && r.progress?.includes("稍后自动重试"),
+          );
+        responder.fail(new Error("ordinary responder failure"));
+        await vi.waitFor(() => expect(progress()).toBeGreaterThanOrEqual(0));
+        // 走过几个心跳周期，仍在第一次普通重试的 1 秒退避期内。
+        await vi.advanceTimersByTimeAsync(120);
+        expect(responder.calls).toHaveLength(1);
+        if (mode === "none") {
+          expect.soft(room.typing.at(-1)).toBe(false);
+          expect(room.reports.slice(progress())).toHaveLength(1);
+        }
+        for (const action of mode.split("-")) {
+          // 普通退避不是「等待自动继续」。换新也不能改变上游对停止指令的处理。
+          if (action === "cancel") room.handlers.onCancel?.(first.id);
+          if (action === "renew") {
+            room.handlers.onNewSession?.(requestId);
+            await vi.waitFor(() => expect(room.newSessionAcks).toHaveLength(1));
+            expect.soft(room.newSessionAcks).toEqual([{ requestId, queued: true }]);
+          }
+          if (action === "reconnect") {
+            await room.handlers.onSnapshot({
+              self,
+              latestSeq: first.seq,
+              messages: [first],
+              participants: [self],
+              invocations: [
+                {
+                  id: first.id,
+                  roomId: "general",
+                  messageId: first.id,
+                  agentId: SELF,
+                  agentName: "agent-a",
+                  status: "running",
+                  attempts: 1,
+                },
+              ],
+            });
+            expect(room.statuses(first.id)).not.toContain("uncertain");
+          }
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+        await waitUntil(
+          () => responder.calls.length === 2 || room.statuses(first.id).includes("cancelled"),
+        );
+        expect(responder.calls).toHaveLength(2);
+        expect(responder.calls[1]!.prompt).toContain("retry-target");
+        expect.soft(room.newSessionApplied).toBe(0);
+        responder.finish("retry done", old);
+        await waitUntil(() => room.statuses(first.id).includes("completed"));
+        await checkTurns(events, 2, mode.includes("renew"));
+        expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          "completed",
+        ]);
+      },
+    );
+
+    it("fails both messages after a partial stop and non-retryable error without renewal", async () => {
+      await startBridge({ ...baseState(), threadId: old });
+      const first = mention("first in batch");
+      const second = mention("second in batch");
+      await waitUntil(() => responder.calls.length === 1);
+      expect(responder.calls[0]!.prompt).toContain("first in batch");
+      expect(responder.calls[0]!.prompt).toContain("second in batch");
+      room.handlers.onCancel?.(first.id);
+      expect(room.reports.some((r) => r.messageId === first.id && r.stopDeferred)).toBe(true);
+      responder.fail(new AgentNonRetryableError("startup rejected"));
+      await waitUntil(() => room.statuses(second.id).includes("failed"));
+      for (const { id } of [first, second]) {
+        expect(room.statuses(id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          "failed",
+        ]);
+      }
+      expect(responder.calls).toHaveLength(1);
+      expect(room.newSessionApplied).toBe(0);
+    });
+
+    it.each([false, true])(
+      "settles a partial stop before renewal on ordinary failure / %s",
+      async (renew) => {
+        const { first } = await begin(300);
+        const other = mention("batch partner", true);
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === other.id && r.detail?.includes("已并入")),
+        );
+        if (renew) await request();
+        room.handlers.onCancel?.(first.id);
+        expect(room.reports.some((r) => r.messageId === first.id && r.stopDeferred)).toBe(true);
+        responder.fail(new Error("ordinary failure"));
+        await waitUntil(() => responder.calls.length === 2);
+        const snapshot = await store.load();
+        expect(snapshot?.inflight?.messageIds).toEqual(renew ? [other.id] : [first.id, other.id]);
+        expect(snapshot?.processedMessageIds.includes(first.id)).toBe(renew);
+        expect(responder.calls[1]!.threadId).toBe(old);
+        expect(room.newSessionApplied).toBe(0);
+        responder.finish("done", old);
+        await waitUntil(() => room.statuses(other.id).includes("completed"));
+        if (renew) await waitUntil(() => room.newSessionApplied === 1);
+        expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          renew ? "cancelled" : "completed",
+        ]);
+        expect(room.newSessionApplied).toBe(Number(renew));
+      },
+    );
+
+    async function retryBehindHost() {
+      const { first, events } = await begin(300);
+      await disconnect();
+      const host = mention("other-task");
+      await waitUntil(() => responder.calls.length === 2);
+      await waitUntil(() =>
+        room.reports.some((r) => r.messageId === first.id && r.progress?.includes("排在手上")),
+      );
+      return { first, host, events };
+    }
+
+    it.each([false, true])(
+      "records a stopped steer if renewal follows confirmation / %s",
+      async (renew) => {
+        const { first, host } = await retryBehindHost();
+        const steer = gate<boolean>();
+        const send = vi.spyOn(responder, "steer").mockReturnValueOnce(steer.promise);
+        room.handlers.onMention(first, first.seq, false, true);
+        await waitUntil(() => send.mock.calls.length === 1);
+        room.handlers.onCancel?.(first.id);
+        responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === host.id && r.progress?.includes("后自动继续")),
+        );
+        steer.release(true);
+        await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+        if (renew) await request();
+        expect((await store.load())?.processedMessageIds.includes(first.id)).toBe(renew);
+        await waitUntil(() => responder.calls.length === 3);
+        expect(responder.calls[2]!.threadId).toBe(old);
+        expect(room.newSessionApplied).toBe(0);
+        responder.finish("done", old);
+        await waitUntil(() => room.statuses(host.id).includes("completed"));
+        if (renew) await waitUntil(() => room.newSessionApplied === 1);
+        expect(room.newSessionApplied).toBe(Number(renew));
+        expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          "uncertain",
+        ]);
+        expect(responder.calls).toHaveLength(3);
+      },
+    );
+
+    it("saves a stopped retry after a late steer confirmation and one failed write", async () => {
+      const { first, host, events } = await retryBehindHost();
+      const steer = gate<boolean>();
+      const send = vi.spyOn(responder, "steer").mockReturnValueOnce(steer.promise);
+      room.handlers.onMention(first, first.seq, false, true);
+      await waitUntil(() => send.mock.calls.length === 1);
+      await request();
+      room.handlers.onCancel?.(first.id);
+      responder.finish("host done", old);
+      await waitUntil(() => room.statuses(host.id).includes("completed"));
+      const save = store.save.bind(store);
+      let writes = 0;
+      store.save = async (state) => {
+        if (state.newSessionRequested && state.processedMessageIds.includes(first.id)) {
+          if (++writes === 1) throw new Error("late steer cancellation write");
+        }
+        await save(state);
+      };
+      steer.release(true);
+      await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+      await waitUntil(() => room.newSessionApplied === 1);
+      expect(writes).toBe(2);
+      expect(events).toEqual(["queued", "saved", "applied"]);
+      expect((await store.load())?.processedMessageIds).toContain(first.id);
+      expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+        "uncertain",
+      ]);
+      expect(responder.calls).toHaveLength(2);
+    });
+
+    it.each(["normal", "write-failure", "no-request"])(
+      "renewal requested after a stopped retry leaves a merged batch / %s",
+      async (mode) => {
+        const { first, host } = await retryBehindHost();
+        room.handlers.onMention(first, first.seq, false, true);
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === first.id && r.detail?.includes("已并入")),
+        );
+        room.handlers.onCancel?.(first.id);
+        responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === host.id && r.progress?.includes("后自动继续")),
+        );
+        // 第二次退避只剩 host。此时才请求换新，既要等 host，也不能被已移除的消息卡住。
+        const settlement: string[] = [];
+        const save = store.save.bind(store);
+        let fault = false;
+        store.save = async (state) => {
+          const done = state.processedMessageIds.includes(first.id);
+          if (done && !fault && mode === "write-failure") {
+            fault = true;
+            throw new Error("stopped retry write");
+          }
+          await save(state);
+          if (done && !settlement.includes("saved")) settlement.push("saved");
+        };
+        const apply = room.reportNewSessionApplied.bind(room);
+        room.reportNewSessionApplied = () => {
+          settlement.push("applied");
+          apply();
+        };
+        if (mode !== "no-request") await request();
+        await waitUntil(() => responder.calls.length === 3);
+        expect(responder.calls[2]!.threadId).toBe(old);
+        expect(responder.calls[2]!.prompt).toContain("other-task");
+        expect(room.newSessionApplied).toBe(0);
+        responder.finish("done", old);
+        await waitUntil(() => room.statuses(host.id).includes("completed"));
+        if (mode !== "no-request") await waitUntil(() => room.newSessionApplied === 1);
+        const ids = (await store.load())?.processedMessageIds;
+        expect(ids).toContain(host.id);
+        const terminal = room.statuses(first.id).filter((s) => s !== "received" && s !== "running");
+        if (mode === "no-request") {
+          expect(ids).not.toContain(first.id);
+          expect(terminal).toEqual([]);
+          expect(settlement).toEqual([]);
+          return;
+        }
+        expect.soft(ids).toContain(first.id);
+        expect.soft(settlement).toEqual(["saved", "applied"]);
+        expect.soft(fault).toBe(mode === "write-failure");
+        expect(terminal).toEqual([fault ? "uncertain" : "cancelled"]);
+        await completePromptTurn(fresh);
+        expect(responder.calls[3]!.threadId).toBeUndefined();
+        expect(responder.calls[3]!.prompt).toContain(note);
+        expect(room.newSessionApplied).toBe(1);
+      },
+    );
+
+    it.each(["request-first", "steer-first", "after-write"])(
+      "settles a confirmed steer during the host's error write / %s",
+      async (order) => {
+        const { first, host } = await retryBehindHost();
+        const steer = gate<boolean>();
+        const send = vi.spyOn(responder, "steer").mockReturnValueOnce(steer.promise);
+        room.handlers.onMention(first, first.seq, false, true);
+        await waitUntil(() => send.mock.calls.length === 1);
+        const write = gate<void>();
+        const save = store.save.bind(store);
+        let held = false;
+        store.save = async (state) => {
+          if (!state.inflight && !held) {
+            held = true;
+            await write.promise;
+          }
+          await save(state);
+        };
+        responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+        try {
+          await waitUntil(() => held);
+          if (order === "request-first") await request();
+          steer.release(true);
+          if (order !== "request-first") {
+            await waitUntil(() =>
+              room.reports.some((r) => r.messageId === first.id && r.detail?.includes("已并入")),
+            );
+            if (order === "after-write") {
+              write.release();
+              await waitUntil(() =>
+                room.reports.some(
+                  (r) => r.messageId === host.id && r.progress?.includes("后自动继续"),
+                ),
+              );
+            }
+            await request();
+          }
+          await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+          expect((await store.load())?.processedMessageIds).toContain(first.id);
+          expect(room.newSessionApplied).toBe(0);
+        } finally {
+          write.release();
+        }
+        await waitUntil(() => responder.calls.length === 3);
+        expect(responder.calls[2]!.threadId).toBe(old);
+        expect(responder.calls[2]!.prompt).toContain("other-task");
+        responder.finish("done", old);
+        await waitUntil(() => room.statuses(host.id).includes("completed"));
+        await waitUntil(() => room.newSessionApplied === 1);
+        expect(responder.calls).toHaveLength(3);
+        expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          "uncertain",
+        ]);
+      },
+    );
+
+    it("keeps the old thread across automatic renewal thresholds during a queued request", async () => {
+      bridgeProvider = "opencode";
+      extraTuning = { networkRetryDelaysMs: [350], batchWindowMs: 5 };
+      await startBridge({
+        ...baseState(),
+        threadId: old,
+        sessionStats: { threadId: old, contextTokens: 900_000, turns: 30 },
+      });
+      const first = chat({ kind: "receipt", content: "@agent-a task receipt" });
+      room.messages.push(first);
+      room.handlers.onMention(first, first.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      await disconnect();
+      await request();
+      const host = mention("other work");
+      await waitUntil(() => responder.calls.length === 2);
+      expect(responder.calls[1]!.prompt).toContain("other work");
+      expect.soft(responder.calls[1]!.threadId).toBe(old);
+      responder.finish("host done", responder.calls[1]!.threadId ?? "replacement");
+      await waitUntil(() => room.statuses(host.id).includes("completed"));
+      await waitUntil(() => responder.calls.length === 3);
+      expect(responder.calls[2]!.threadId).toBe(old);
+      expect(room.newSessionApplied).toBe(0);
+      responder.finish("retry done", old);
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      await waitUntil(() => room.newSessionApplied === 1);
+    });
+
+    it.each(["pre", "pre2", "post"])("one failed state write / %s", async (mode) => {
+      const { first, events } = await begin(40, 40);
+      await request();
+      const replies = () => room.sent.filter((m) => m.parentMessageId === first.id);
+      const terminal = () =>
+        room.statuses(first.id).filter((s) => s !== "received" && s !== "running");
+      const completedAfterSave: boolean[] = [];
+      const report = room.report.bind(room);
+      room.report = (r) => {
+        if (r.messageId === first.id && r.status === "completed") {
+          completedAfterSave.push(events.includes("saved"));
+        }
+        report(r);
+      };
+
+      const failures = mode === "pre2" ? 2 : 1;
+      let faults = 0;
+      const save = store.save.bind(store);
+      store.save = async (state) => {
+        const done = state.processedMessageIds.includes(first.id);
+        const target = mode === "post" ? done && replies().length === 1 : !done && !state.inflight;
+        if (!faults && responder.calls.length === failures + Number(mode === "post") && target) {
+          faults++;
+          throw new Error(`03A injected ${mode}`);
+        }
+        await save(state);
+      };
+
+      for (let attempt = 1; attempt <= failures; attempt++) {
+        responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+        await vi.waitFor(
+          () => {
+            expect({
+              calls: responder.calls.length,
+              faults,
+              events,
+              sent: replies().length,
+            }).toEqual({
+              calls: attempt + 1,
+              faults: mode !== "post" && attempt === failures ? 1 : 0,
+              events: ["queued"],
+              sent: 0,
+            });
+          },
+          { timeout: 1500 },
+        );
+        expect(responder.calls[attempt]!.prompt).toContain("retry-target");
+      }
+      responder.finish("retry done", old);
+      await waitUntil(() => faults === 1);
+      await waitUntil(() => room.newSessionApplied > 0 || terminal().length > 0);
+      expect.soft((await store.load())?.processedMessageIds).toContain(first.id);
+      await checkTurns(events, failures + 1);
+      expect(faults).toBe(1);
+      expect(replies()).toHaveLength(1);
+      expect(terminal()).toEqual(["completed"]);
+      expect(completedAfterSave).toEqual([true]);
+    });
+
+    it.each([
+      "transient",
+      "invalid",
+      "generic",
+      "network-transient",
+      "network-invalid",
+      "network-generic",
+      "network-merged-cancel",
+      "network-exhausted",
+      "network-nonretry",
+    ])(
+      "single write failure during %s",
+      async (scenario) => {
+        const kind = scenario.replace(/^network-/, "");
+        const merged = kind === "merged-cancel";
+        const failed = kind === "exhausted" || kind === "nonretry";
+        const { first, events } = await begin(merged ? 350 : 40);
+        await request();
+        let host: ChatMessage | undefined;
+        if (scenario.startsWith("network-")) {
+          await disconnect();
+          if (merged) host = mention("unrelated-host");
+          await waitUntil(() => responder.calls.length === 2);
+          expect(responder.calls[1]!.prompt).toContain(host ? "unrelated-host" : "retry-target");
+        }
+        if (host) {
+          await waitUntil(() =>
+            room.reports.some((r) => r.messageId === first.id && r.progress?.includes("排在手上")),
+          );
+          room.handlers.onMention(first, first.seq, false, true);
+          await waitUntil(() =>
+            room.reports.some((r) => r.messageId === first.id && r.detail?.includes("已并入")),
+          );
+          expect(responder.steered).toEqual([expect.stringContaining("retry-target")]);
+          room.handlers.onCancel?.(first.id);
+          await waitUntil(() =>
+            room.reports.some((r) => r.messageId === first.id && r.stopDeferred),
+          );
+        }
+
+        const ids = host ? [first.id, host.id] : [first.id];
+        const replies = () => room.sent.filter((m) => ids.includes(m.parentMessageId));
+        const terminal = () =>
+          ids.map((id) => room.statuses(id).filter((s) => s !== "received" && s !== "running"));
+        const report = room.report.bind(room);
+        const reportedAfterSave: boolean[] = [];
+        room.report = (r) => {
+          if (ids.includes(r.messageId) && r.status !== "received" && r.status !== "running") {
+            reportedAfterSave.push(events.at(-1) === "saved");
+          }
+          report(r);
+        };
+        let faults = 0;
+        const save = store.save.bind(store);
+        store.save = async (state) => {
+          const done = ids.filter((id) => state.processedMessageIds.includes(id));
+          const target = host
+            ? done.length === 2 && replies()[0]?.parentMessageId === host.id
+            : done.length === Number(failed);
+          if (!faults && !state.inflight && target) {
+            faults++;
+            throw new Error(`03A injected ${scenario}`);
+          }
+          await save(state);
+        };
+
+        const threads: (string | undefined)[] = scenario.startsWith("network-")
+          ? [old, old]
+          : [old];
+        if (host) responder.finish("host answer", old);
+        else {
+          const errors: Record<string, Error> = {
+            transient: new AgentTransientError("handshake timed out"),
+            invalid: new AgentSessionInvalidError("previous response not found", false),
+            generic: new Error("ordinary responder failure"),
+            exhausted: new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"),
+            nonretry: new AgentNonRetryableError("startup rejected"),
+          };
+          responder.fail(errors[kind]!);
+        }
+        await waitUntil(() => faults === 1);
+        if (!host && !failed) {
+          threads.push(kind === "invalid" ? undefined : old);
+          await vi.waitFor(
+            () => {
+              expect({ calls: responder.calls.length, events }).toEqual({
+                calls: threads.length,
+                events: ["queued"],
+              });
+            },
+            { timeout: kind === "generic" ? 2500 : 1200 },
+          );
+          expect(responder.calls.at(-1)!.prompt).toContain("retry-target");
+          responder.finish("primary answer", kind === "invalid" ? "recovered" : old);
+        }
+        const expected = host
+          ? [["cancelled"], ["completed"]]
+          : [[failed ? "failed" : "completed"]];
+        await vi.waitFor(() => expect(terminal()).toEqual(expected), { timeout: 1500 });
+        expect((await store.load())?.processedMessageIds).toEqual(expect.arrayContaining(ids));
+        await checkTurns(events, threads);
+        expect(faults).toBe(1);
+        expect(terminal()).toEqual(expected);
+        expect(reportedAfterSave).toEqual(ids.map(() => true));
+        expect(replies().map((m) => m.parentMessageId)).toEqual(
+          failed ? [] : [host?.id ?? first.id],
+        );
+      },
+      10_000,
+    );
+
+    function gate<T>() {
+      let release!: (value: T) => void;
+      const promise = new Promise<T>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    }
+
+    it("keeps the old session across an empty queue and a slow completion write", async () => {
+      const { first, events } = await begin(400);
+      await disconnect();
+      const host = mention("short-host");
+      await waitUntil(() => responder.calls.length === 2);
+      expect(responder.calls[1]!.prompt).toContain("short-host");
+      await request();
+      responder.finish("host done", old);
+      await waitUntil(() => room.statuses(host.id).includes("completed"));
+      expect(room.reports.some((r) => r.progress?.includes("排在手上"))).toBe(false);
+      await waitUntil(() => responder.calls.length === 3);
+      expect(responder.calls[2]!.prompt).toContain("retry-target");
+      const write = gate<void>();
+      const save = store.save.bind(store);
+      let blocked = false;
+      store.save = async (state) => {
+        if (state.processedMessageIds.includes(first.id)) {
+          blocked = true;
+          await write.promise;
+        }
+        await save(state);
+      };
+      responder.finish("retry done", old);
+      await waitUntil(() => blocked);
+      expect.soft(room.newSessionApplied).toBe(0);
+      expect.soft((await store.load())?.processedMessageIds).not.toContain(first.id);
+      write.release();
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      await checkTurns(events, 3);
+    });
+
+    it.each(["queued", "merged", "rejected", "late", "ordinary"])(
+      "retry behind an unrelated turn / %s",
+      async (mode) => {
+        const { first, events } = await begin(300);
+        await disconnect();
+        const host = mention("unrelated-host");
+        await waitUntil(() => responder.calls.length === 2);
+        expect(responder.calls[1]!.prompt).toContain("unrelated-host");
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === first.id && r.progress?.includes("排在手上")),
+        );
+        const steer = gate<boolean>();
+        const send = vi.spyOn(responder, "steer").mockReturnValueOnce(steer.promise);
+        let ordinary: ChatMessage | undefined;
+        if (mode === "ordinary") ordinary = mention("ordinary-steer", true);
+        else if (mode !== "queued") room.handlers.onMention(first, first.seq, false, true);
+        if (mode !== "queued") {
+          await waitUntil(() => send.mock.calls.length === 1);
+          expect(send.mock.calls[0]![0]).toContain(ordinary ? "ordinary-steer" : "retry-target");
+        }
+        await request();
+        if (mode === "merged" || mode === "rejected") {
+          const reports = room.reports.length;
+          steer.release(mode === "merged");
+          await waitUntil(() =>
+            room.reports
+              .slice(reports)
+              .some(
+                (r) =>
+                  r.messageId === first.id &&
+                  (mode === "merged" ? r.detail?.includes("已并入") : r.status === "received"),
+              ),
+          );
+        }
+        responder.finish("host done", old);
+        await waitUntil(() => room.statuses(host.id).includes("completed"));
+        if (mode === "late") {
+          // 队列暂空，运行时还没答复是否接收这条重试。
+          expect.soft(room.newSessionApplied).toBe(0);
+          steer.release(false);
+        }
+        if (mode !== "merged") {
+          await waitUntil(() => responder.calls.length === 3);
+          expect.soft(room.newSessionApplied).toBe(0);
+          expect(responder.calls[2]!.prompt).toContain("retry-target");
+          responder.finish("retry done", old);
+        }
+        await waitUntil(() => room.statuses(first.id).includes("completed"));
+        if (ordinary) {
+          // 无关引导还在途，不能无限阻止已完成的重试换新。
+          await waitUntil(() => room.newSessionApplied > 0);
+          steer.release(false);
+          await waitUntil(() => responder.calls.length === 4);
+          expect(responder.calls[3]!.prompt).toContain("ordinary-steer");
+          responder.finish("ordinary done", fresh);
+          await waitUntil(() => room.statuses(ordinary.id).includes("completed"));
+        }
+        await checkTurns(events, mode === "merged" ? 2 : 3, true, Boolean(ordinary));
+      },
+    );
+
+    it.each(["success", "nonretry", "intervening"])(
+      "first terminal write during renewal / %s",
+      async (mode) => {
+        const { first, events } = await begin(700);
+        await request();
+        let target = first;
+        if (mode === "intervening") {
+          await disconnect();
+          target = mention("intervening");
+          await waitUntil(() => responder.calls.length === 2);
+          expect(responder.calls[1]!.prompt).toContain("intervening");
+        }
+        let writes = 0;
+        const saved: string[] = [];
+        const save = store.save.bind(store);
+        store.save = async (state) => {
+          const done = state.processedMessageIds.includes(target.id);
+          if (done && ++writes === 1) throw new Error("first terminal write");
+          await save(state);
+          if (done && !saved.length) saved.push("saved");
+        };
+        const report = room.report.bind(room);
+        room.report = (r) => {
+          if (r.messageId === target.id && r.status !== "received" && r.status !== "running")
+            saved.push(r.status);
+          report(r);
+        };
+        if (mode === "nonretry") responder.fail(new AgentNonRetryableError("rejected"));
+        else responder.finish("first reply", old);
+        await vi.waitFor(() => expect(saved).toHaveLength(2));
+        expect(saved).toEqual(["saved", mode === "nonretry" ? "failed" : "completed"]);
+        expect(room.sent.filter((m) => m.parentMessageId === target.id)).toHaveLength(
+          mode === "nonretry" ? 0 : 1,
+        );
+        if (mode === "intervening") {
+          expect(events).toEqual(["queued"]);
+          await waitUntil(() => responder.calls.length === 3);
+          expect(responder.calls[2]!.prompt).toContain("retry-target");
+          responder.finish("retried", old);
+        }
+        await checkTurns(events, mode === "intervening" ? 3 : 1);
+        expect(saved).toHaveLength(2);
+      },
+    );
+
+    it.each(["renew-first", "retry-first", "fails-again"])(
+      "allows explicit retry during ordinary backoff / %s",
+      async (mode) => {
+        const { first, events } = await begin();
+        // 真实文件读写只等 I/O，不让等待时长推进模拟的退避时钟。
+        const delay = setTimeout;
+        const waitForIO = async (ready: () => boolean) => {
+          const deadline = Date.now() + 2_000;
+          while (!ready() && Date.now() < deadline) {
+            await new Promise<void>((resolve) => delay(resolve, 5));
+          }
+          expect(ready()).toBe(true);
+        };
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+          shouldClearNativeTimers: true,
+        });
+        try {
+          const failures = () =>
+            room.reports.filter(
+              (r) => r.messageId === first.id && r.progress?.includes("稍后自动重试"),
+            );
+          responder.fail(new Error("ordinary failure"));
+          await waitForIO(() => failures().length === 1);
+          await vi.advanceTimersByTimeAsync(400);
+          const renew = async () => {
+            room.handlers.onNewSession?.(requestId);
+            await waitForIO(() => room.newSessionAcks.length === 1);
+            expect(room.newSessionAcks).toEqual([{ requestId, queued: true }]);
+          };
+          if (mode !== "retry-first") await renew();
+          room.handlers.onMention(first, first.seq, true);
+          await vi.advanceTimersByTimeAsync(10);
+          await waitForIO(() => responder.calls.length === 2);
+          if (mode === "retry-first") await renew();
+          expect(events).toEqual(["queued"]);
+          if (mode === "fails-again") {
+            responder.fail(new Error("another failure"));
+            await waitForIO(() => failures().length === 2);
+            expect(failures()[1]!.progress).toBe(failures()[0]!.progress);
+            // 旧计时器已到期，手动重试产生的新计时器还没有。
+            await vi.advanceTimersByTimeAsync(650);
+            expect(responder.calls).toHaveLength(2);
+            await vi.advanceTimersByTimeAsync(400);
+            await waitForIO(() => responder.calls.length === 3);
+          }
+          expect(room.newSessionApplied).toBe(0);
+          responder.finish("done", old);
+          await waitForIO(() => room.newSessionApplied === 1);
+          await vi.advanceTimersByTimeAsync(1_100);
+        } finally {
+          vi.useRealTimers();
+        }
+        const count = mode === "fails-again" ? 3 : 2;
+        expect(responder.calls).toHaveLength(count);
+        expect(room.statuses(first.id).filter((s) => s === "completed")).toHaveLength(1);
+        await checkTurns(events, count);
+      },
+    );
+
+    it("keeps a queued manual retry across an older in-flight write", async () => {
+      const { first } = await begin(10_000);
+      await disconnect();
+      vi.spyOn(store, "save").mockRejectedValueOnce(new Error("cancel write"));
+      room.handlers.onCancel?.(first.id);
+      await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+      const write = gate<void>();
+      const save = store.save.bind(store);
+      let held = false;
+      store.save = async (state) => {
+        const oldAttempt = state.processedMessageIds.includes(first.id);
+        await save(state);
+        if (oldAttempt && !held) {
+          held = true;
+          await write.promise;
+        }
+      };
+      const host = mention("other-task");
+      try {
+        await waitUntil(() => held);
+        room.handlers.onMention(first, first.seq, true);
+        await request();
+      } finally {
+        write.release();
+      }
+      await waitUntil(() => responder.calls.length === 2);
+      responder.finish("other done", old);
+      await waitUntil(() => room.statuses(host.id).includes("completed"));
+      await waitUntil(() => responder.calls.length === 3);
+      expect.soft(room.newSessionApplied).toBe(0);
+      expect.soft(responder.calls[2]!.threadId).toBe(old);
+      expect(responder.calls[2]!.prompt).toContain("retry-target");
+      responder.finish("retried", old);
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      await waitUntil(() => room.newSessionApplied === 1);
+      expect((await store.load())?.processedMessageIds).toContain(first.id);
+    });
+
+    it.each(["exhausted", "invalid"])(
+      "reports a stopped retry on terminal failure / %s",
+      async (mode) => {
+        const { first, events } = await begin(60);
+        const second = mention("batch partner", true);
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === second.id && r.detail?.includes("已并入")),
+        );
+        await disconnect();
+        await waitUntil(() => responder.calls.length === 2);
+        await request();
+        room.handlers.onCancel?.(first.id);
+        expect(room.reports.some((r) => r.messageId === first.id && r.stopDeferred)).toBe(true);
+        responder.fail(
+          mode === "exhausted"
+            ? new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)")
+            : new AgentSessionInvalidError("previous response not found", true),
+        );
+        await waitUntil(() => room.newSessionApplied === 1);
+        const terminal = (id: string) =>
+          room.statuses(id).filter((s) => s !== "received" && s !== "running");
+        expect(events).toEqual(["queued", "saved", "applied"]);
+        expect((await store.load())?.processedMessageIds).toEqual(
+          expect.arrayContaining([first.id, second.id]),
+        );
+        expect(terminal(second.id)).toEqual(["failed"]);
+        expect(terminal(first.id)).toEqual(["cancelled"]);
+      },
+    );
+
+    it("allows explicit retry after a failed cancellation write", async () => {
+      const { first, events } = await begin(10_000);
+      await disconnect();
+      await request();
+      vi.spyOn(store, "save").mockRejectedValueOnce(new Error("cancel write"));
+      room.handlers.onCancel?.(first.id);
+      await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+      room.handlers.onMention(first, first.seq, true);
+      await waitUntil(() => responder.calls.length === 2);
+      expect(events).toEqual(["queued"]);
+      expect(responder.calls[1]!.prompt).toContain("retry-target");
+      responder.finish("done", old);
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      await checkTurns(events, 2);
+    });
+
+    it.each(["normal", "once", "merged", "persistent", "first-attempt"])(
+      "whole batch stopped with renewal pending / %s",
+      async (mode) => {
+        const { first, events } = await begin(60);
+        const ids = [first.id];
+        if (mode === "merged") {
+          const partner = mention("batch partner", true);
+          await waitUntil(() =>
+            room.reports.some((r) => r.messageId === partner.id && r.detail?.includes("已并入")),
+          );
+          ids.push(partner.id);
+        }
+        await request();
+        if (mode !== "first-attempt") {
+          await disconnect();
+          await waitUntil(() => responder.calls.length === 2);
+          expect(responder.calls[1]!.threadId).toBe(old);
+        }
+        expect((await store.load())?.inflight?.messageIds).toEqual(expect.arrayContaining(ids));
+        const save = store.save.bind(store);
+        let writes = 0;
+        let renewed = false;
+        store.save = async (state) => {
+          const done = ids.every((id) => state.processedMessageIds.includes(id));
+          const cleared = done && !state.threadId && !state.newSessionRequested;
+          if (done && state.newSessionRequested) {
+            writes++;
+            if (mode === "persistent" || (writes === 1 && mode !== "normal")) {
+              throw new Error("stopped batch write");
+            }
+          }
+          await save(state);
+          if (cleared) renewed = true;
+        };
+        room.handlers.onCancel?.(first.id, ids);
+        if (mode === "persistent") {
+          await waitUntil(() => writes >= 2);
+          await new Promise((resolve) => setTimeout(resolve, 650));
+        } else {
+          await waitUntil(() => renewed);
+        }
+        const stored = await store.load();
+        expect(writes).toBe(mode === "normal" ? 1 : 2);
+        expect(events).toEqual(mode === "persistent" ? ["queued"] : ["queued", "saved", "applied"]);
+        expect(Boolean(stored?.newSessionRequested)).toBe(mode === "persistent");
+        for (const id of ids) {
+          expect(stored?.processedMessageIds.includes(id)).toBe(mode !== "persistent");
+          expect(room.statuses(id).filter((s) => s !== "received" && s !== "running")).toEqual([
+            mode === "normal" ? "cancelled" : "uncertain",
+          ]);
+        }
+        expect(responder.calls).toHaveLength(mode === "first-attempt" ? 1 : 2);
+      },
+    );
+
+    it.each(["once", "persistent", "no-request"])(
+      "idle cancellation write failure / %s",
+      async (mode) => {
+        const { first, events } = await begin(10_000);
+        await disconnect();
+        if (mode !== "no-request") await request();
+        const save = store.save.bind(store);
+        let attempts = 0;
+        let renewalSaved = false;
+        store.save = async (state) => {
+          const done = state.processedMessageIds.includes(first.id);
+          const renewed = done && !state.threadId && !state.newSessionRequested;
+          if (done && !renewed && (++attempts === 1 || mode === "persistent")) {
+            throw new Error("cancel write");
+          }
+          await save(state);
+          if (renewed) renewalSaved = true;
+        };
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+        try {
+          room.handlers.onCancel?.(first.id);
+          await vi.advanceTimersByTimeAsync(10_000);
+        } finally {
+          vi.useRealTimers();
+        }
+        expect(attempts).toBe(mode === "no-request" ? 1 : 2);
+        if (mode === "once") await waitUntil(() => renewalSaved);
+        const stored = await store.load();
+        expect(stored?.processedMessageIds.includes(first.id)).toBe(mode === "once");
+        expect(stored?.threadId).toBe(mode === "once" ? undefined : old);
+        expect(Boolean(stored?.newSessionRequested)).toBe(mode === "persistent");
+        expect(events).toEqual(
+          mode === "once"
+            ? ["queued", "saved", "applied"]
+            : mode === "persistent"
+              ? ["queued"]
+              : [],
+        );
+        expect(room.statuses(first.id).filter((s) => s !== "received" && s !== "running")).toEqual([
+          "uncertain",
+        ]);
+        expect(responder.calls).toHaveLength(1);
+      },
+    );
+
+    it("persists a cancelled retry while another turn finishes an older save", async () => {
+      const { first, events } = await begin(10_000);
+      await disconnect();
+      const host = mention("cancel-host");
+      await waitUntil(() => responder.calls.length === 2);
+      await request();
+      const release = gate<void>();
+      const save = store.save.bind(store);
+      let held = false;
+      let writes = 0;
+      store.save = async (state) => {
+        const done = state.processedMessageIds.includes(first.id);
+        if (done && state.newSessionRequested && ++writes === 1) throw new Error("cancel write");
+        await save(state);
+        if (!held && !done && state.processedMessageIds.includes(host.id)) {
+          held = true;
+          await release.promise;
+        }
+      };
+      responder.finish("host done", old);
+      try {
+        await waitUntil(() => held);
+        room.handlers.onCancel?.(first.id);
+        await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        expect(room.newSessionApplied).toBe(0);
+      } finally {
+        release.release();
+      }
+      await waitUntil(() => room.newSessionApplied === 1);
+      expect(writes).toBe(2);
+      expect(events).toEqual(["queued", "saved", "applied"]);
+      expect((await store.load())?.processedMessageIds).toEqual(
+        expect.arrayContaining([first.id, host.id]),
+      );
+      expect(responder.calls).toHaveLength(2);
+    });
+
+    it.each(["waiting", "queued", "failed"])("cancel retry / %s", async (mode) => {
+      const { first, events } = await begin(mode === "queued" ? 300 : 10_000);
+      await disconnect();
+      const host = mode === "queued" ? mention("cancel-host") : undefined;
+      if (host) {
+        await waitUntil(() => responder.calls.length === 2);
+        await waitUntil(() => room.reports.some((r) => r.progress?.includes("排在手上")));
+      }
+      await request();
+      const write = gate<void>();
+      const save = store.save.bind(store);
+      let blocked = false;
+      let appliedAtCancellation: number | undefined;
+      const report = room.report.bind(room);
+      room.report = (r) => {
+        if (r.messageId === first.id && r.status === "cancelled") {
+          appliedAtCancellation = room.newSessionApplied;
+        }
+        report(r);
+      };
+      store.save = async (state) => {
+        if (!blocked && state.processedMessageIds.includes(first.id)) {
+          blocked = true;
+          await write.promise;
+          if (mode === "failed") throw new Error("synthetic cancellation write failure");
+        }
+        await save(state);
+      };
+      room.handlers.onCancel?.(first.id);
+      await waitUntil(() => blocked);
+      expect.soft(room.newSessionApplied).toBe(0);
+      expect.soft((await store.load())?.processedMessageIds).not.toContain(first.id);
+      write.release();
+      if (mode === "failed") {
+        await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+        expect(room.statuses(first.id)).not.toContain("cancelled");
+        expect.soft(events).toEqual(["queued"]);
+        expect.soft((await store.load())?.threadId).toBe(old);
+        // 下一轮成功保存也会写入先前取消的 ID，不能永久卡在等待状态。
+        await completePromptTurn(old);
+      } else {
+        await waitUntil(() => room.statuses(first.id).includes("cancelled"));
+        expect(appliedAtCancellation).toBe(0);
+        if (host) {
+          expect.soft(room.newSessionApplied).toBe(0);
+          responder.finish("host done", old);
+          await waitUntil(() => room.statuses(host.id).includes("completed"));
+        }
+      }
+      await checkTurns(events, mode === "waiting" ? 1 : 2);
+    });
+  });
+
   it("正忙时要求换新会话、落盘这一会儿任务刚好做完：按做完后的状态应答，不说成已安排", async () => {
     const NEW_SESSION = "00000000-0000-4000-8000-000000000015";
     await startBridge({ ...baseState(), threadId: "old-thread" });
