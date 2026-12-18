@@ -1661,6 +1661,12 @@ export class LocalAgentSupervisor {
     return this.options.logDir ? path.join(this.options.logDir, `${config.id}.log`) : undefined;
   }
 
+  recentModelSignal(agent: LocalAgent) {
+    if (agent.status !== "running" || !agent.startedAt) return;
+    const since = new Date(Math.max(Date.parse(agent.startedAt), Date.now() - 15 * 60_000));
+    return this.options.database.latestModelSignal(agent.name, since.toISOString(), agent.model);
+  }
+
   list(): LocalAgent[] {
     this.currentCodeVersion();
     const busy = this.busyNames();

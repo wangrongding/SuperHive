@@ -1,4 +1,12 @@
 {
+  "近期推理成功": "Recent model output",
+  "模型认证失败": "Model authentication failed",
+  "模型额度或计费异常": "Quota or billing issue",
+  "模型服务异常": "Model service error",
+  "模型不可用": "Model unavailable",
+  "模型未验证": "Model unverified",
+  "{0} · {1} 最近一次调用结果，非实时探测": "{0} · Last result at {1}. No live probe.",
+  "近 15 分钟内没有足够的模型调用记录。重新检测不会调用模型。": "Insufficient model activity in the last 15 minutes. Refreshing does not call the model.",
   "按服务查看": "By service",
   "没有匹配结果": "No matches",
   "代码补全": "Completions",

@@ -3154,6 +3154,47 @@ export class HiveDatabase {
     return invocation;
   }
 
+  /** 运行时卡片只取最近一次结束的调用。新一轮没有证据时不回退到旧的成功记录。 */
+  latestModelSignal(agentName: string, since: string, model: string | null) {
+    const row = this.db
+      .prepare(
+        `SELECT i.status, i.failure, i.finished_at AS at,
+        CASE WHEN json_valid(i.usage) THEN json_extract(i.usage, '$.model') END AS model,
+        CASE WHEN json_valid(i.usage) THEN json_extract(i.usage, '$.outputTokens') END AS tokens
+       FROM participants p JOIN invocations i ON i.agent_id = p.id
+       WHERE p.username_key = ? AND p.type = 'agent' AND i.finished_at >= ?
+         AND i.status IN ('completed', 'failed')
+       ORDER BY i.finished_at DESC, i.rowid DESC LIMIT 1`,
+      )
+      .get(agentName.toLocaleLowerCase(), since) as
+      | {
+          status: string;
+          failure: string | null;
+          at: string;
+          model: string | null;
+          tokens: number | null;
+        }
+      | undefined;
+    if (!row || (model && row.model && model !== row.model && !model.endsWith("/" + row.model)))
+      return;
+    const { at, failure } = row;
+    if (row.status === "completed")
+      return typeof row.tokens === "number" && row.tokens > 0
+        ? { at, kind: "output" as const }
+        : undefined;
+    switch (failure) {
+      case "auth":
+      case "quota":
+      case "billing":
+      case "network":
+      case "rate_limited":
+      case "overloaded":
+      case "provider_error":
+      case "model_unavailable":
+        return { at, kind: failure };
+    }
+  }
+
   /**
    * 记下一个回合的真实用量：写入账本并挂到调用上（调用上只保留最近一轮）。
    * 用量与调用状态无关——迟到、已停止的回合同样花了钱，一律记账。

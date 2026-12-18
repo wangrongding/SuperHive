@@ -530,7 +530,12 @@ export type RuntimeProfilesResult = RuntimeConfigResult & {
 };
 
 export type AgentCliWithAgents = AgentCliInfo & {
-  agents: Array<{ id: string; name: string; status: LocalAgent["status"] }>;
+  agents: Array<{
+    id: string;
+    name: string;
+    status: LocalAgent["status"];
+    modelSignal?: { kind: string; at: string };
+  }>;
 };
 
 export type OwnerPasswordStatus = { set: boolean; updatedAt?: string };

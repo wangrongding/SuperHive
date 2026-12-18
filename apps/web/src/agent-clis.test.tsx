@@ -131,6 +131,64 @@ const unusedConfigApi = {
 };
 
 describe("AgentClisGroup", () => {
+  it("distinguishes the latest model result from a running process", async () => {
+    const at = new Date().toISOString();
+    const info = codex();
+    render(<AgentClisGroup api={api([info])} />);
+    const card = await screen.findByRole("region", { name: "Codex" });
+    expect(card.textContent).toContain("模型未验证");
+    cleanup();
+    render(
+      <AgentClisGroup
+        api={api([
+          codex({
+            agents: [
+              { id: "a1", name: "one", status: "running", modelSignal: { at, kind: "auth" } },
+              {
+                id: "a2",
+                name: "two",
+                status: "running",
+                modelSignal: { at: new Date(Date.now() - 5000).toISOString(), kind: "output" },
+              },
+            ],
+          }),
+        ])}
+      />,
+    );
+    expect((await screen.findByRole("region", { name: "Codex" })).textContent).toContain(
+      "模型认证失败",
+    );
+  });
+
+  it("shows fresh output but ignores stale results and stopped agents", async () => {
+    const agent = { id: "one", name: "one", status: "running" as const };
+    const fresh = { kind: "output", at: new Date().toISOString() };
+    const client = api([
+      codex({
+        agents: [
+          { ...agent, modelSignal: fresh },
+          { ...agent, id: "two", status: "stopped", modelSignal: { ...fresh, kind: "auth" } },
+        ],
+      }),
+      claude({
+        status: "ok",
+        agents: [
+          {
+            ...agent,
+            modelSignal: { kind: "output", at: new Date(Date.now() - 16 * 60_000).toISOString() },
+          },
+        ],
+      }),
+    ]);
+    render(<AgentClisGroup api={client} />);
+    expect((await screen.findByRole("region", { name: "Codex" })).textContent).toContain(
+      "近期推理成功",
+    );
+    expect((await screen.findByRole("region", { name: "Claude Code" })).textContent).toContain(
+      "模型未验证",
+    );
+  });
+
   it("shows the host app update guidance without reporting a failed version lookup", async () => {
     const path = "/Applications/ChatGPT.app/Contents/MacOS/codex";
     const info = codex({
