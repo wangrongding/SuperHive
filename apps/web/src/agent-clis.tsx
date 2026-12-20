@@ -1,3 +1,4 @@
+import { supportsModelSource } from "@superhive/protocol";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
   AgentCliAction,
@@ -379,7 +380,8 @@ export function AgentClisGroup({
 
   const canConfigure = useCallback(
     (tool: AgentCliWithAgents) =>
-      hasRuntimeConfig(tool.tool) && (tool.status !== "notInstalled" || configured.has(tool.tool)),
+      (hasRuntimeConfig(tool.tool) || supportsModelSource(tool.tool)) &&
+      (tool.status !== "notInstalled" || configured.has(tool.tool)),
     [configured],
   );
 
@@ -413,11 +415,7 @@ export function AgentClisGroup({
       <div className="settings-section-heading agent-clis-heading">
         <div>
           <h4>{t("已安装的 Agent CLI")}</h4>
-          <p>
-            {t(
-              "检测这台电脑上装了哪些 Agent CLI、版本和安装位置（按登录终端的 PATH 查找）。安装和升级会在这台电脑上执行包管理器命令，执行前先给你确认，最多同时跑 3 个。",
-            )}
-          </p>
+          <p>{t("安装和升级前会先确认命令。")}</p>
         </div>
         <Button
           size="sm"
@@ -441,19 +439,26 @@ export function AgentClisGroup({
           {loading && (
             <div className="agent-cli-refreshing" role="status" aria-label={t("正在重新检测…")} />
           )}
-          {tools.map((tool) => (
-            <AgentCliCard
-              key={tool.tool}
-              api={api}
-              info={tool}
-              job={jobs[tool.tool]}
-              mine={activities.some((activity) => activity.tool === tool.tool)}
-              configurable={canConfigure(tool)}
-              needsSetup={tool.tool === "bee" && beeNeedsKey}
-              onConfigure={() => onOpenConfig(tool)}
-              onStart={(action, command) => start(tool, action, command)}
-            />
-          ))}
+          {[...tools]
+            .sort((a, b) => {
+              const rank = (item: typeof a) =>
+                (item.status === "notInstalled" ? 2 : 0) +
+                (["codex", "agy", "dsh", "claude"].includes(item.tool) ? 0 : 1);
+              return rank(a) - rank(b);
+            })
+            .map((tool) => (
+              <AgentCliCard
+                key={tool.tool}
+                api={api}
+                info={tool}
+                job={jobs[tool.tool]}
+                mine={activities.some((activity) => activity.tool === tool.tool)}
+                configurable={canConfigure(tool)}
+                needsSetup={tool.tool === "bee" && beeNeedsKey}
+                onConfigure={() => onOpenConfig(tool)}
+                onStart={(action, command) => start(tool, action, command)}
+              />
+            ))}
         </div>
       )}
       {error && <p className="settings-note error">{error}</p>}
@@ -589,10 +594,12 @@ function AgentCliCard({
         </div>
       </div>
       {launched && (
-        <small className="agent-cli-path">
-          <code>{launched.path}</code>
-          <span className="agent-cli-source">{sourceLabel(launched.source)}</span>
-        </small>
+        <Disclosure className="cli-more" summary={t("安装位置")}>
+          <small className="agent-cli-path">
+            <code>{launched.path}</code>
+            <span className="agent-cli-source">{sourceLabel(launched.source)}</span>
+          </small>
+        </Disclosure>
       )}
       {info.builtin && (
         <small className="agent-cli-path">
@@ -655,11 +662,13 @@ function AgentCliCard({
         </p>
       )}
       {action === "install" && info.binNotOnPath && (
-        <p className="settings-note warning">
-          {t("装好的命令会放在 {0}，这个目录不在登录终端的 PATH 里，装完要把它加进 PATH。", {
-            0: info.binNotOnPath,
-          })}
-        </p>
+        <Disclosure className="cli-more" open={confirming} summary={t("安装提示")}>
+          <p className="settings-note warning">
+            {t("装好的命令会放在 {0}，这个目录不在登录终端的 PATH 里，装完要把它加进 PATH。", {
+              0: info.binNotOnPath,
+            })}
+          </p>
+        </Disclosure>
       )}
       {mine && !(job && pending(job)) && (
         <div className="agent-cli-job" role="status">

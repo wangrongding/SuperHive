@@ -560,6 +560,20 @@ describe("CodexAppServerResponder", () => {
     await responder.close();
   });
 
+  it("passes only the key variable name to the custom Responses provider", async () => {
+    vi.stubEnv("HIVE_CODEX_KEY", "fixture-only");
+    vi.stubEnv("HIVE_CODEX_BASE", "https://example.test/v1");
+    const { responder, servers } = setup();
+    try {
+      await responder.reply({ instructions: "rules", prompt: "hi" });
+      const args = servers[0]!.args;
+      expect(args).toContain('model_providers.superhive_custom.env_key="HIVE_CODEX_KEY"');
+      expect(args.join(" ")).not.toContain("fixture-only");
+    } finally {
+      vi.unstubAllEnvs();
+      await responder.close();
+    }
+  });
   it("performs the handshake before starting a thread and turn", async () => {
     const { responder, servers, createTransport } = setup();
 
