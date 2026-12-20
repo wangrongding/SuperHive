@@ -39,11 +39,15 @@ export function registerAgentCliRoutes(
   if (stopForget) app.addHook("onClose", async () => stopForget());
 
   /** 用这个运行时的本机 Agent：升级完要重启它们才用上新版 */
-  const agentsOf = (tool: string) =>
-    supervisor
-      .list()
+  const agentsOf = (tool: string, agents = supervisor.list(), includeSignal = false) =>
+    agents
       .filter((agent) => agent.provider === tool)
-      .map((agent) => ({ id: agent.id, name: agent.name, status: agent.status }));
+      .map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        status: agent.status,
+        ...(includeSignal ? { modelSignal: supervisor.recentModelSignal(agent) } : {}),
+      }));
 
   const disabled = (reply: FastifyReply) =>
     reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -63,11 +67,12 @@ export function registerAgentCliRoutes(
       const tools = await manager.list(request.query.refresh === "1");
       // Claude Code 会按环境里的 API key 计费（不走订阅）时，在它的卡片上说一声
       const apiKeyEnv = supervisor.claudeApiKeyEnv();
+      const agents = supervisor.list();
       return {
         tools: tools.map((tool) => ({
           ...tool,
           ...(tool.tool === "claude" && apiKeyEnv ? { apiKeyEnv } : {}),
-          agents: agentsOf(tool.tool),
+          agents: agentsOf(tool.tool, agents, true),
         })),
         job: manager.current() ?? null,
         // 每个 CLI 最近一个任务：能同时升级好几个，页面按行恢复进度和结果

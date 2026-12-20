@@ -3159,6 +3159,26 @@ export class HiveDatabase {
     return invocation;
   }
 
+  /** 运行时卡片只取最近一次结束的调用。新一轮没有证据时不回退到旧的成功记录。 */
+  latestModelSignal(agentName: string, since: string, model: string | null) {
+    const row = this.db.prepare(`SELECT i.status, i.failure, i.finished_at AS at,
+        CASE WHEN json_valid(i.usage) THEN json_extract(i.usage, '$.model') END AS model,
+        CASE WHEN json_valid(i.usage) THEN json_extract(i.usage, '$.outputTokens') END AS tokens
+       FROM participants p JOIN invocations i ON i.agent_id = p.id
+       WHERE p.username_key = ? AND p.type = 'agent' AND i.finished_at >= ?
+         AND i.status IN ('completed', 'failed')
+       ORDER BY i.finished_at DESC, i.rowid DESC LIMIT 1`).get(agentName.toLocaleLowerCase(), since) as
+      | { status: string; failure: string | null; at: string; model: string | null; tokens: number | null }
+      | undefined;
+    if (!row || (model && row.model && model !== row.model && !model.endsWith('/' + row.model))) return;
+    const { at, failure } = row;
+    if (row.status === 'completed') return typeof row.tokens === 'number' && row.tokens > 0 ? { at, kind: 'output' as const } : undefined;
+    switch (failure) {
+      case 'auth': case 'quota': case 'billing': case 'network': case 'rate_limited':
+      case 'overloaded': case 'provider_error': case 'model_unavailable': return { at, kind: failure };
+    }
+  }
+
   /** 这个名字的 Agent 在任一房间最近一轮实际用的模型名（不分大小写）；没记过返回 undefined */
   latestUsageModelNamed(agentName: string): { id: string; at: string } | undefined {
     const row = this.db

@@ -996,6 +996,49 @@ describe("HiveDatabase", () => {
     expect(plain.laneKey).toBe("main");
   });
 
+  it("only reports model output or a classified connection error for the latest finished turn", () => {
+    const message = db.createMessage(human, {
+      content: "private prompt",
+      clientMessageId: "signal",
+    }).message;
+    const { invocation } = db.createInvocation({ message, agent: agentA, status: "queued" });
+    const at = "2026-09-01T12:00:00.000Z";
+    const read = () => db.latestModelSignal("Agent-A", "2026-09-01T11:45:00.000Z", "demo");
+    expect(read()).toBeUndefined();
+    db.updateInvocation(invocation.id, { status: "completed", finishedAt: at });
+    expect(read()).toBeUndefined();
+    db.recordUsage(
+      invocation,
+      {
+        model: "demo",
+        inputTokens: 10,
+        cacheWriteTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 4,
+        requests: 1,
+        peakContextTokens: 10,
+        peakCacheWriteTokens: 0,
+      },
+      at,
+    );
+    expect(read()).toEqual({ at, kind: "output" });
+    expect(db.latestModelSignal("agent-b", at, "demo")).toBeUndefined();
+    expect(db.latestModelSignal("agent-a", at, "other")).toBeUndefined();
+    expect(db.latestModelSignal("agent-a", "2026-09-01T12:01:00.000Z", "demo")).toBeUndefined();
+    const next = db.createMessage(human, { content: "next", clientMessageId: "signal2" }).message;
+    const b = db.createInvocation({ message: next, agent: agentA, status: "queued" }).invocation;
+    const later = "2026-09-01T12:00:01.000Z";
+    db.updateInvocation(b.id, {
+      status: "failed",
+      finishedAt: later,
+      failure: "auth",
+      detail: "private error",
+    });
+    expect(read()).toEqual({ at: later, kind: "auth" });
+    db.updateInvocation(b.id, { detail: "unrelated", failure: "context_overflow" });
+    expect(read()).toBeUndefined();
+  });
+
   it("keeps the usage ledger across retries and room clears, and splits it by agent, day and model", () => {
     const usage = (model: string, write: number, read: number) => ({
       model,

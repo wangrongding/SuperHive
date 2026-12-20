@@ -16,6 +16,7 @@ import { hasRuntimeConfig } from "./runtime-credentials";
 import "./styles/agent-clis.css";
 import "./styles/runtime-config.css";
 import { Button } from "./button";
+import { Tooltip } from "./tooltip";
 import { Disclosure } from "./disclosure";
 import { Icon } from "./app-icons";
 
@@ -489,6 +490,81 @@ export function launchedCli(info: AgentCliInfo): AgentCliInstallation | undefine
   return info.installations.find((install) => install.pathDefault) ?? info.installations[0];
 }
 
+function modelLabel(kind: string) {
+  switch (kind) {
+    case "output":
+      return t("近期推理成功");
+    case "auth":
+      return t("模型认证失败");
+    case "quota":
+    case "billing":
+      return t("模型额度或计费异常");
+    case "network":
+      return t("网络错误");
+    case "rate_limited":
+      return t("被限流");
+    case "overloaded":
+      return t("服务繁忙");
+    case "provider_error":
+      return t("模型服务异常");
+    case "model_unavailable":
+      return t("模型不可用");
+    default:
+      return t("模型未验证");
+  }
+}
+
+function ModelSignal({ agents }: Pick<AgentCliWithAgents, "agents">) {
+  const [, expire] = useState(0);
+  const now = Date.now();
+  const ttl = 15 * 60_000;
+  const running = agents.filter((a) => a.status === "running");
+  const signals = running.flatMap(({ name, modelSignal }) =>
+    modelSignal && Date.parse(modelSignal.at) > now - ttl ? [{ name, ...modelSignal }] : [],
+  );
+  const nextExpiry = Math.min(...signals.map((a) => Date.parse(a.at) + ttl));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(
+      () => expire((n) => n + 1),
+      Math.max(1, nextExpiry - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [nextExpiry]);
+  if (!running.length) return null;
+
+  // 一个运行时可能有多个 Agent，避免成功记录盖过其他 Agent 的错误。
+  const latest = signals.sort((a, b) => b.at.localeCompare(a.at));
+  const issue = latest.find((s) => s.kind !== "output");
+  const signal = issue ?? (signals.length === running.length ? latest[0] : undefined);
+  const label = modelLabel(signal?.kind ?? "");
+  return (
+    <Tooltip
+      content={
+        signal
+          ? t("{0} · {1} 最近一次调用结果，非实时探测", {
+              0: signal.name,
+              1: new Date(signal.at).toLocaleTimeString(),
+            })
+          : t("近 15 分钟内没有足够的模型调用记录。重新检测不会调用模型。")
+      }
+    >
+      <span
+        className="agent-model-signal"
+        data-state={issue ? "error" : signal ? "output" : "unknown"}
+        tabIndex={0}
+      >
+        {label}
+        {signal && (
+          <time dateTime={signal.at}>
+            {new Date(signal.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </time>
+        )}
+      </span>
+    </Tooltip>
+  );
+}
+
 function AgentCliCard({
   api,
   info,
@@ -561,6 +637,7 @@ function AgentCliCard({
         <div className="agent-cli-title">
           <h5>{info.name}</h5>
           <StatusLine info={info} source={launched?.source} />
+          {info.status === "ok" && <ModelSignal agents={info.agents} />}
         </div>
         <div className="agent-cli-buttons">
           {configurable && (

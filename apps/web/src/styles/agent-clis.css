@@ -425,3 +425,30 @@
   gap: 2px;
   min-width: 0;
 }
+
+.agent-model-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.agent-model-signal::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary, currentColor);
+}
+.agent-model-signal[data-state="error"] {
+  color: var(--danger);
+}
+.agent-model-signal[data-state="error"]::before {
+  background: currentColor;
+}
+.agent-model-signal[data-state="output"]::before {
+  background: var(--success, #16976b);
+}
+.agent-model-signal time {
+  font-variant-numeric: tabular-nums;
+}
