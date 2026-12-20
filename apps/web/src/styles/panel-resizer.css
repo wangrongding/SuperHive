@@ -1,0 +1,153 @@
+/*
+ * 侧栏拖拽手柄：贴在侧栏内侧边缘，平时看不见，悬停或拖动时显出一条细线。
+ * 用 :where 不占优先级：窄屏下侧栏变成抽屉要用 shell.css 里的 position: fixed，不能被这里盖掉
+ * 触屏上房间栏的把手另加宽、常显短抓手，见下面 (hover: none) 那段
+ */
+:where(.rooms-panel, .members-panel) {
+  position: relative;
+}
+
+/*
+ * 房间栏的把手一半伸进对话区：三栏平时都不自成一层（view-transition-name 只在动画期间挂，见 shell.css 动效那段），
+ * 这个 z-index 直接和对话区里的东西比。要高过铺满对话区的终端（terminal.css 里 z-index: 5）、
+ * 用本机界面画的别人的房间（remote-native-room.css 里 z-index: 1），
+ * 低过盖满窗口的面板、弹窗（代码 / 产物 60 起，文件预览、图片查看器 1000）
+ */
+.panel-resizer {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  /* 按住拖的时候不从把手底下开始选字（iOS 上 pointerdown 的 preventDefault 管不了这个），也不弹长按菜单 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.panel-resizer.rooms {
+  right: -4px;
+}
+
+.panel-resizer.members {
+  left: -4px;
+}
+
+.panel-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  content: "";
+  transition: background var(--duration-fast);
+}
+
+.panel-resizer:hover::after,
+.panel-resizer.dragging::after {
+  background: var(--border-heavy);
+}
+
+.panel-resizer:focus-visible::after {
+  background: var(--text-tertiary);
+}
+
+.panel-resizer:focus-visible {
+  outline: none;
+}
+
+/*
+ * 已经最窄还往边上拖过头（见 panel-resizer.tsx 的 COLLAPSE_OVERSHOOT）：松手就收起。
+ * 分隔线换成强调色、加粗，整栏蒙一层淡掉，正中一块和悬停提示同样式的小标签写「松开收起」；拖回来就都撤掉
+ */
+.panel-resizer.collapse-armed::after {
+  left: 2px;
+  width: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+body.resizing-panel:has(.panel-resizer.collapse-armed.rooms) {
+  cursor: w-resize;
+}
+
+body.resizing-panel:has(.panel-resizer.collapse-armed.members) {
+  cursor: e-resize;
+}
+
+.panel-collapse-hint {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg-sidebar) 72%, transparent);
+  pointer-events: none;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.panel-collapse-hint-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--tooltip-border);
+  border-radius: var(--radius-pill);
+  background: var(--tooltip-bg);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
+  color: var(--tooltip-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+/* 拖动时整页不选中文字，光标保持调整样式 */
+body.resizing-panel {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* 侧栏变成抽屉的宽度下不能拖 */
+@media (max-width: 1100px) {
+  .panel-resizer.members {
+    display: none;
+  }
+}
+
+/* 触屏没有悬停、手指也点不准 8px（rd 在 iPad 上提的，rd #12916）：房间栏的把手加宽到 26px，中间常显一个短抓手。
+   8px 落在侧栏右边的留白里（房间行和「⋯」离边 10px，压不到），18px 落在对话区左边的留白里
+   （顶栏第一个按钮、消息正文离边 20px）。竖着划（想在边上滚列表）不改宽度，见 panel-resizer.tsx。
+   成员栏、预览栏的把手不动：成员栏在 1100px 以内是抽屉，这里只管停着的房间栏 */
+@media (hover: none) {
+  .panel-resizer.rooms {
+    right: -18px;
+    width: 26px;
+  }
+
+  /* 悬停、拖动时的细线还画在侧栏的边上 */
+  .panel-resizer.rooms::after {
+    left: 17px;
+  }
+
+  /* 短抓手：压在侧栏和对话区的分界上，和房间行的拖动把手同一个灰 */
+  .panel-resizer.rooms::before {
+    position: absolute;
+    top: 50%;
+    left: 18px;
+    width: 4px;
+    height: 28px;
+    border-radius: var(--radius-pill);
+    background: var(--text-tertiary);
+    transform: translate(-50%, -50%);
+    content: "";
+  }
+}
+
+@media (max-width: 720px) {
+  .panel-resizer.rooms {
+    display: none;
+  }
+}

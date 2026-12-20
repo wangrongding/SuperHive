@@ -1,0 +1,96 @@
+{
+  "name": "superhive",
+  "version": "0.9.10",
+  "description": "An open-source shared workspace for humans and AI coding agents. Run it on your own computer or a cloud server and open it in the browser.",
+  "type": "module",
+  "files": [
+    "dist",
+    "web",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "superhive": "dist/cli.js",
+    "hive": "dist/cli.js",
+    "hive-agent": "dist/cli.js",
+    "hive-echo-agent": "dist/echo.js"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "superhive",
+    "codex",
+    "claude-code",
+    "copilot",
+    "openclaw",
+    "mcp",
+    "agent"
+  ],
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wangrongding/SuperHive.git",
+    "directory": "packages/superhive"
+  },
+  "homepage": "https://superhive.dev/",
+  "bugs": {
+    "url": "https://github.com/wangrongding/SuperHive/issues"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.ts",
+    "echo": "tsx src/echo.ts",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "pnpm build:distribution",
+    "build:cli": "pnpm clean && tsc -p tsconfig.json",
+    "build:server": "esbuild ../../apps/server/src/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --alias:@superhive/protocol=../../packages/protocol/src/index.ts --outfile=dist/server/index.js",
+    "copy:skill": "node -e \"const fs=require('node:fs');fs.rmSync('skills',{recursive:true,force:true});fs.cpSync('../../skills','skills',{recursive:true})\"",
+    "copy:web": "node -e \"const fs=require('node:fs');fs.rmSync('web',{recursive:true,force:true});fs.cpSync('../../apps/web/dist','web',{recursive:true})\"",
+    "copy:pi": "node scripts/vendor-pi.mjs",
+    "check:deps": "node scripts/check-release-deps.mjs && node scripts/check-bee-codemode.mjs",
+    "build:distribution": "node scripts/build-inputs.mjs begin && pnpm build:cli && pnpm copy:pi && pnpm --dir ../.. --filter @superhive/protocol build && pnpm --dir ../.. --filter @superhive/web build && pnpm build:server && pnpm copy:web && pnpm copy:skill && pnpm check:deps && node scripts/build-inputs.mjs end",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "pnpm build:distribution"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.1.0",
+    "@fastify/multipart": "^9.4.0",
+    "@fastify/static": "^8.2.0",
+    "@fastify/websocket": "^11.2.0",
+    "@larksuiteoapi/node-sdk": "1.76.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@wechatbot/wechatbot": "2.2.0",
+    "bonjour-service": "^1.4.4",
+    "fastify": "^5.4.0",
+    "imapflow": "^2.12.2",
+    "jsonc-parser": "^3.3.1",
+    "mailparser": "^3.15.0",
+    "nodemailer": "^10.6.1",
+    "qrcode": "1.5.4",
+    "quickjs-wasi": "3.6.2",
+    "smol-toml": "^1.9.1",
+    "socks": "^2.8.11",
+    "undici": "^7.30.2",
+    "ws": "^8.18.3",
+    "yaml": "^2.9.1",
+    "zod": "^3.25.76"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^12.2.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^24.0.13",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

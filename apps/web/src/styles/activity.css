@@ -1,0 +1,1431 @@
+/* 侧栏跨房间入口的计数，以及搜索 / 提及我 / Agent 任务弹窗的内容 */
+.sidebar-action > span:not(.sidebar-badge, .sidebar-shortcut, .sidebar-icon-wrap) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 入口上的快捷键（搜索 ⌘K）：一直显示，比正文淡，不抢入口文字 */
+.sidebar-shortcut {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.sidebar-badge {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-badge.accent {
+  background: var(--accent);
+  color: #fff;
+}
+
+.sidebar-badge.warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.sidebar-badge.running {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-badge.running::before {
+  width: 6px;
+  height: 6px;
+  content: "";
+  border-radius: 50%;
+  background: var(--success);
+  animation: activity-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes activity-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ---------- 提及我、Agent 任务、搜索弹窗里的内容（外壳见 app-dialog.css） ---------- */
+/* 提及筛选：未读 / 全部 的分段按钮 */
+.activity-filter {
+  display: flex;
+  flex: 0 0 auto;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+}
+
+.activity-filter button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-filter button[aria-pressed="true"] {
+  background: var(--bg-main);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+:root[data-theme="dark"] .activity-filter button[aria-pressed="true"] {
+  background: var(--bg-active);
+}
+
+/* 可悬停、键盘选中的行：底色伸到正文边距里，文字和标题、说明文字对齐 */
+.activity-result,
+.agent-runtime-row {
+  width: calc(100% + 2 * var(--dialog-row-pad));
+  margin-inline: calc(-1 * var(--dialog-row-pad));
+  padding-inline: var(--dialog-row-pad);
+}
+
+.activity-empty {
+  padding: 28px 16px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.activity-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.activity-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * Agent 任务的几段列表按最近更新排序，进度一变那一项就挪到最前面。浏览器的滚动锚定会跟着它把整个内容区
+ * 滚回顶部（#7370），所以这几段不当锚点：往下翻到用量时锚点落在用量上，上面的列表变长变短它都不动；
+ * 停在列表中间时滚动位置不变
+ */
+.activity-tasks-main > section:not(.usage-section) {
+  overflow-anchor: none;
+}
+
+.activity-result {
+  display: grid;
+  gap: 3px;
+  padding-block: 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  text-align: left;
+}
+
+.activity-result.active {
+  background: var(--bg-hover);
+}
+
+.activity-result-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.activity-result-meta strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-room {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-result-meta time {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.activity-unread {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.activity-result-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.activity-result.unread .activity-result-text {
+  color: var(--text);
+}
+
+.activity-result-text mark {
+  border-radius: 3px;
+  padding: 0 2px;
+  background: color-mix(in srgb, var(--warning) 34%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warning) 70%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 搜索：搜索框下面的筛选条（放在外壳的工具行里），结果底部的加载更多 */
+.search-filters {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-inline: var(--dialog-row-pad);
+}
+
+.search-filter-clear {
+  margin-left: auto;
+}
+
+/* 换了条件、新结果还没回来：旧结果淡一档，看得出在查 */
+.search-results.stale .activity-results {
+  opacity: 0.5;
+  transition: opacity var(--duration-fast);
+}
+
+.search-load-more {
+  display: flex;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.search-end {
+  padding: 10px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+/*
+ * Agent 任务上半部分（activity-tasks.tsx）：等你回答、需要处理、进行中、排队，每个调用一行，三栏：
+ *   左：Agent 头像，右下角状态点（执行中绿、等你回答蓝、要处理黄、排队空心圈）；
+ *   中：标题（点了展开原文）+ 一行淡字：谁在做、在做什么、谁派的、哪个房间；
+ *   右：已经多久 + 一个小操作（悬停才出来，触屏一直在）。
+ * 排队的整行淡一档；子任务缩进，左边一道细线连到上游。
+ */
+.task-section + .task-section {
+  margin-top: 4px;
+}
+
+.task-section-count {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--dialog-row-pad));
+  padding: 0;
+  list-style: none;
+}
+
+.task-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+  padding: 8px var(--dialog-row-pad);
+  padding-left: calc(var(--dialog-row-pad) + var(--task-depth, 0) * 22px);
+  border-radius: var(--radius-lg);
+  transition: background var(--duration-fast);
+}
+
+/* 行间细分隔线；悬停、展开的那行和它下面一行不画，免得压在底色边上 */
+.task-row + .task-row::before {
+  position: absolute;
+  top: 0;
+  right: var(--dialog-row-pad);
+  left: calc(var(--dialog-row-pad) + 38px + var(--task-depth, 0) * 22px);
+  height: 1px;
+  background: var(--border-light);
+  content: "";
+}
+
+.task-row:hover,
+.task-row[data-open] {
+  background: var(--bg-hover);
+}
+
+.task-row:hover::before,
+.task-row[data-open]::before,
+.task-row:hover + .task-row::before,
+.task-row[data-open] + .task-row::before {
+  display: none;
+}
+
+/* 子任务：左边一道拐角线连到上游的头像下面 */
+.task-row[data-depth]::after {
+  position: absolute;
+  top: -2px;
+  left: calc(var(--dialog-row-pad) + (var(--task-depth) - 1) * 22px + 12px);
+  width: 8px;
+  height: 22px;
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom-left-radius: 6px;
+  content: "";
+}
+
+.task-row p {
+  margin: 0;
+}
+
+/* 左栏：头像 + 状态点 */
+.task-who {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+
+.avatar.task-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 9px;
+}
+
+.task-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  box-shadow: 0 0 0 2px var(--bg-elevated);
+}
+
+.task-dot.active {
+  background: var(--success);
+  animation: activity-pulse 1.6s ease-in-out infinite;
+}
+
+.task-dot.waiting {
+  background: var(--accent);
+}
+
+.task-dot.attention {
+  background: var(--warning);
+}
+
+/* 排队：空心圈，和离线成员同一种画法 */
+.task-dot.queued {
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 0 0 1.5px var(--text-tertiary),
+    0 0 0 2px var(--bg-elevated);
+}
+
+/* 中栏 */
+.task-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.task-title-button {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 0 0 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.task-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 回执、定时触发的：标题前一个小标，一眼看出不是人直接派的 */
+.task-kind {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 17px;
+}
+
+.task-chevron {
+  flex: 0 0 auto;
+  margin-left: -2px;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition:
+    transform var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.task-row:hover .task-chevron,
+.task-title-button:focus-visible .task-chevron,
+.task-title-button[aria-expanded="true"] .task-chevron {
+  opacity: 1;
+}
+
+.task-title-button[aria-expanded="true"] .task-chevron {
+  transform: rotate(90deg);
+}
+
+/* 淡字一行：名字、状态、谁派的、房间，用间距隔开，放不下时房间先省略 */
+.task-meta {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  column-gap: 10px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.task-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-agent {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.task-state {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.task-state.waiting {
+  color: var(--accent);
+}
+
+.task-state.attention {
+  color: var(--warning);
+}
+
+.task-room {
+  flex: 0 2 auto;
+}
+
+/* 右栏：已经多久 + 小操作 */
+.task-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 「查看」「停止」两个按钮的宽度；只有一个或没有的行也占这么宽，时间对齐成一列 */
+.task-actions {
+  display: flex;
+  min-width: var(--task-actions-width, 100px);
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.task-elapsed {
+  min-width: 3.5em;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 跳到消息、停止：悬停、键盘移到这一行时才出来；等你回答的「去回答」一直在 */
+.task-row .task-open,
+.task-side .task-stop {
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.task-row:hover .task-open,
+.task-row:focus-within .task-open,
+.task-row[data-section="waiting"] .task-open,
+.task-row:hover .task-side .task-stop,
+.task-row:focus-within .task-side .task-stop {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .task-row .task-open,
+  .task-side .task-stop {
+    opacity: 1;
+  }
+}
+
+/* 停下了：原位写「已停止」，整行淡一档，2.3 秒后淡出（2.6 秒时拿掉，见 activity.tsx） */
+.task-row[data-leaving] {
+  animation: task-leave 300ms ease 2.3s forwards;
+}
+
+.task-row[data-leaving] .task-title-button {
+  color: var(--text-tertiary);
+  font-weight: normal;
+}
+
+.task-row[data-leaving] .task-avatar {
+  opacity: 0.5;
+}
+
+@keyframes task-leave {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-row[data-leaving] {
+    animation-duration: 1ms;
+  }
+}
+
+/* 停止请求被拒（比如访客停不了合着别人消息的这一轮）：原因写在这一行下面 */
+.task-row .task-stop-error {
+  grid-column: 2 / -1;
+  margin-top: 4px;
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+/* 排队的淡一档：还没开始，不和正在做的抢眼 */
+.task-row[data-section="queued"] .task-title-button {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.task-row[data-section="queued"] .task-avatar {
+  opacity: 0.6;
+}
+
+.task-row[data-section="queued"]:hover .task-title-button,
+.task-row[data-section="queued"][data-open] .task-title-button {
+  color: var(--text);
+}
+
+/* 展开：原文、说明、补充信息，横跨中、右两栏 */
+.task-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  grid-column: 2 / -1;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.task-message {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.task-note {
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.task-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.task-facts .task-dismiss,
+.task-facts .task-stop {
+  margin-left: auto;
+}
+
+/* 窄：头像小一号，间距收紧 */
+@container (max-width: 520px) {
+  .task-row {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+
+  .task-who,
+  .avatar.task-avatar {
+    width: 22px;
+    height: 22px;
+  }
+
+  .task-row + .task-row::before {
+    left: calc(var(--dialog-row-pad) + 32px + var(--task-depth, 0) * 22px);
+  }
+
+  /* 淡字放不下就折成两行，不把谁派的、房间省略成「…」 */
+  .task-meta {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .task-meta > span {
+    flex-shrink: 0;
+  }
+
+  /* 行尾只留时间和「停止」，标题有地方放；跳到消息用展开后那个按钮，「去回答」照旧在行尾 */
+  .task-row:not([data-section="waiting"]) .task-open {
+    display: none;
+  }
+
+  .task-actions {
+    --task-actions-width: 60px;
+  }
+
+  .task-row .task-stop-error {
+    grid-column: 1 / -1;
+  }
+
+  .task-detail {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Agent 任务：任务列表是主角放左边；成员状态在右侧窄栏，弹窗不够宽时挪到任务上面 */
+.activity-tasks {
+  container-type: inline-size;
+}
+
+.activity-tasks-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.activity-tasks-main {
+  min-width: 0;
+}
+
+.activity-tasks-side {
+  order: -1;
+  min-width: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+/* 窄的时候只占一小块：有事的 Agent 多了在里面滚动，不撑高弹窗 */
+.activity-tasks-side .agent-runtime-list {
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+@container (min-width: 760px) {
+  .activity-tasks-layout {
+    grid-template-columns: minmax(0, 1fr) 264px;
+    gap: 24px;
+  }
+
+  /* 右栏是一块浅底卡片，跟左边的用量卡片同一套圆角 */
+  .activity-tasks-side {
+    position: sticky;
+    top: 10px;
+    order: 0;
+    align-self: start;
+    max-height: calc(var(--app-dialog-max-height) - 140px);
+    overflow-y: auto;
+    margin-top: 10px;
+    padding: 2px 14px 10px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    background: var(--bg-subtle);
+  }
+
+  .activity-tasks-side .agent-runtime-list {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+.agent-runtime-total {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 成员状态随忙闲重新排，同样不当滚动锚点（见上面 .activity-tasks-main > section） */
+.agent-runtime-list {
+  overflow-anchor: none;
+  display: grid;
+  gap: 2px;
+  margin: 0 0 2px;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-runtime-row {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding-block: 6px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-align: left;
+}
+
+button.agent-runtime-row:hover {
+  background: var(--bg-hover);
+}
+
+.agent-runtime-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-runtime-head strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-runtime-none {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 没有任务时只占一行，不留一大块空白 */
+.activity-tasks-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.activity-tasks-empty svg {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 空闲、离线的合成一行，点开才列出来 */
+.agent-runtime-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 0 calc(-1 * var(--dialog-row-pad));
+  padding: 4px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.agent-runtime-more:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.agent-runtime-more svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+.agent-runtime-more[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.agent-runtime-list.quiet {
+  gap: 0;
+  margin-top: 2px;
+}
+
+/* 空闲、离线的只有一行名字，排紧一点 */
+.agent-runtime-list.quiet .agent-runtime-row {
+  padding-block: 4px;
+}
+
+.agent-runtime-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.agent-runtime-dot.working {
+  background: var(--success);
+}
+
+.agent-runtime-dot.waiting {
+  background: var(--accent);
+}
+
+.agent-runtime-state.waiting {
+  color: var(--accent);
+}
+
+.agent-runtime-dot.attention {
+  background: var(--warning);
+}
+
+.agent-runtime-dot.idle {
+  background: var(--text-tertiary);
+  opacity: 0.5;
+}
+
+.agent-runtime-dot.offline {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-tertiary);
+}
+
+.agent-runtime-state {
+  flex: 0 0 auto;
+  font-weight: var(--weight-medium);
+}
+
+.agent-runtime-state.working {
+  color: var(--success);
+}
+
+.agent-runtime-state.attention {
+  color: var(--warning);
+}
+
+.agent-runtime-counts {
+  flex: 0 0 auto;
+}
+
+/* 第二行：当前在做什么，和名字对齐（圆点 8px + 间距 8px） */
+.agent-runtime-current {
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 用量统计：任务面板底部 ---------- */
+.usage-section {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.usage-head h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.usage-scope {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.usage-periods button {
+  height: 24px;
+  font-size: var(--text-xs);
+}
+
+.usage-empty {
+  margin: 0;
+  padding: 14px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 四个汇总数字：一条带分隔线的卡片，数字大、说明小 */
+.usage-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.usage-kpi {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 14px;
+}
+
+.usage-kpi + .usage-kpi {
+  border-left: 1px solid var(--border-light);
+}
+
+.usage-kpi dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.usage-kpi dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.usage-kpi-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: var(--weight-semibold);
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.usage-kpi-sub {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-kpi-sub.warn {
+  color: var(--warning);
+}
+
+/* 命中率：数字 + 小条；颜色只是辅助，数字一直在 */
+.usage-rate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-rate-value {
+  min-width: 3.4em;
+  text-align: right;
+}
+
+.usage-rate.large {
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.usage-rate.large .usage-rate-value {
+  min-width: 0;
+  text-align: left;
+}
+
+.usage-meter {
+  position: relative;
+  width: 40px;
+  height: 4px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+}
+
+.usage-rate.large .usage-meter {
+  width: 56px;
+  height: 5px;
+}
+
+.usage-meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--text-tertiary);
+}
+
+.usage-meter.good > span {
+  background: var(--success);
+}
+
+.usage-meter.fair > span {
+  background: var(--warning);
+}
+
+.usage-meter.poor > span {
+  background: var(--danger);
+}
+
+/* 明细卡片：按 Agent、按天、大额写入 */
+.usage-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.usage-card {
+  min-width: 0;
+  padding: 10px 14px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.usage-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.usage-card-hint {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.usage-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table col.num {
+  width: 76px;
+}
+
+.usage-table col.rate {
+  width: 108px;
+}
+
+.usage-table th,
+.usage-table td {
+  height: 30px;
+  padding: 0 0 0 8px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-table th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.usage-table thead th {
+  height: 26px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.usage-table tbody tr {
+  border-top: 1px solid var(--border-light);
+}
+
+.usage-table tbody th {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.usage-table td {
+  color: var(--text-secondary);
+}
+
+.usage-table td.usage-cost {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.usage-table td.usage-over {
+  color: var(--warning);
+  font-weight: var(--weight-semibold);
+}
+
+/* 大额写入：一行一条，名字、大小、原因标签、间隔、时间各占一列 */
+.usage-writes {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.usage-write {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) 56px 76px minmax(0, 1fr) 84px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  border-top: 1px solid var(--border-light);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-write:first-child {
+  border-top: 0;
+}
+
+.usage-write-name {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-write-tokens {
+  color: var(--text);
+  text-align: right;
+}
+
+.usage-write-idle,
+.usage-write time {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-write time {
+  text-align: right;
+}
+
+.usage-reason {
+  justify-self: start;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.usage-reason.idle_beyond_ttl {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.usage-write-facts {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--tooltip-muted);
+}
+
+/* 「再看 N 条」：幽灵小按钮，文字和上面的名字对齐 */
+.usage-more {
+  justify-self: start;
+  margin: 2px 0 0 calc(-1 * var(--btn-pad, 8px));
+  color: var(--text-tertiary);
+}
+
+/* 会话偏大：一条浅色提示，右边是开新话题 */
+.usage-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+}
+
+.usage-notice-text {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+}
+
+.usage-notice-text strong {
+  color: var(--warning);
+  font-weight: var(--weight-semibold);
+}
+
+/* 底部两个折叠项：没有用量的 Agent、价格与提醒设置 */
+.usage-foot {
+  display: grid;
+  gap: 2px;
+}
+
+.usage-disclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  margin-left: calc(-1 * var(--dialog-row-pad));
+  padding: 4px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.usage-disclosure:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.usage-disclosure svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+.usage-disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.usage-silent,
+.usage-pricing {
+  display: grid;
+}
+
+.usage-silent-body {
+  padding: 2px 0 6px 16px;
+}
+
+.usage-silent-body p {
+  margin: 0;
+}
+
+.usage-silent-names {
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.usage-silent-hint {
+  color: var(--text-tertiary);
+}
+
+.usage-pricing-body {
+  margin: 4px 0 8px;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.usage-pricing-body p {
+  margin: 4px 0;
+  color: var(--text-tertiary);
+}
+
+.usage-pricing-body h4 {
+  margin: 10px 0 2px;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.usage-price-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 4px 8px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.usage-settings-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+}
+
+.usage-price-row legend {
+  padding: 0 4px;
+  color: var(--text);
+}
+
+.usage-price-row label {
+  display: grid;
+  gap: 2px;
+  color: var(--text-tertiary);
+}
+
+/* 费用里用到了 models.dev 的参考价：小号灰字标签，不抢数字 */
+.usage-reference-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 14px;
+  letter-spacing: 0;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* 窄的时候汇总数字两两一行，表格收窄列宽，大额写入去掉间隔列 */
+@container (max-width: 560px) {
+  .usage-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .usage-kpi:nth-child(3) {
+    border-left: 0;
+  }
+
+  .usage-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--border-light);
+  }
+
+  .usage-kpi-value {
+    font-size: 17px;
+  }
+
+  .usage-table col.rate {
+    width: 56px;
+  }
+
+  .usage-table col.num {
+    width: 68px;
+  }
+
+  .usage-table .usage-meter {
+    display: none;
+  }
+
+  .usage-table.agents col:nth-child(3),
+  .usage-table.agents th:nth-child(3),
+  .usage-table.agents td:nth-child(3) {
+    display: none;
+  }
+
+  .usage-write {
+    grid-template-columns: minmax(0, 1fr) 44px auto 64px;
+  }
+
+  .usage-write-idle {
+    display: none;
+  }
+
+  .usage-price-row,
+  .usage-settings-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .usage-notice {
+    flex-wrap: wrap;
+  }
+}

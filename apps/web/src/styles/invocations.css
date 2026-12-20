@@ -1,0 +1,766 @@
+/*
+ * Agent 调用状态 chip：消息下方的小胶囊。
+ * 安静优先——状态色只出现在前导圆点和状态词上，完成后退为无底色的对勾。
+ */
+.invocation-row {
+  display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.invocation-recalled {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.invocation-recalled-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.message.agent .invocation-row {
+  margin-top: 10px;
+}
+
+:root[data-density="compact"] .invocation-row {
+  margin-top: 5px;
+}
+
+.invocation-chip {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: 0 4px 0 10px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.invocation-chip:not(:has(.btn)) {
+  padding-right: 10px;
+}
+
+.invocation-summary {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  /* 窄屏或译文较长时在按钮里截断，不把整条状态挤出消息列 */
+  overflow: hidden;
+}
+
+button.invocation-summary:hover .invocation-agent {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 前导点：唯一承载状态色的元素 */
+.invocation-indicator {
+  width: 7px;
+  height: 7px;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.invocation-agent {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+}
+
+.invocation-status {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+/* 报错翻成人话的几个字：和状态一样不截断；窄屏上不换行的状态条里挤不下，不放（详情里有整句） */
+.invocation-help-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .invocation-chip:not(.has-consequence) .invocation-help-tag {
+    display: none;
+  }
+}
+
+/* 地方不够时先截断进展说明，名字和状态尽量完整 */
+.invocation-progress {
+  min-width: 0;
+  max-width: 30ch;
+  flex-shrink: 100;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+}
+
+.invocation-elapsed,
+.invocation-attempts {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.invocation-attempts::before {
+  margin-right: 5px;
+  content: "·";
+}
+
+/* 委派关系：来源与子任务进度，和次数一样用分隔点接在后面 */
+.invocation-delegation {
+  min-width: 0;
+  max-width: 36ch;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+}
+
+.invocation-delegation::before {
+  margin-right: 5px;
+  content: "·";
+}
+
+/* chip 只有 26px 高：里面的规范小按钮再压一档，不把每条消息下面的 chip 撑高 */
+.invocation-chip .btn.btn {
+  --btn-height: 20px;
+  --btn-pad: 9px;
+}
+
+/* 点不了但要能悬停看说明（访客停不了有别人消息的这一轮）：不用 disabled，禁用的按钮收不到悬停 */
+.invocation-chip .btn[aria-disabled="true"] {
+  opacity: 0.45;
+}
+
+/* 排队中：空心点 */
+.invocation-chip.queued .invocation-indicator {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-tertiary);
+}
+
+/* 进行中：强调色点，缓慢脉冲 */
+.invocation-chip.running .invocation-indicator {
+  background: var(--accent);
+  animation: invocation-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes invocation-pulse {
+  50% {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+}
+
+/* 失败：淡红底 + 红点红字 */
+.invocation-chip.failed {
+  background: var(--danger-soft);
+}
+
+.invocation-chip.failed .invocation-indicator {
+  background: var(--danger);
+}
+
+.invocation-chip.failed .invocation-status {
+  color: var(--danger);
+}
+
+/* 有「重试 / 继续」按钮时在下面补一句后果说明：胶囊放宽成圆角小卡，说明独占一行 */
+.invocation-chip.has-consequence {
+  flex-wrap: wrap;
+  row-gap: 0;
+  border-radius: var(--radius-md);
+  padding-block: 2px 4px;
+}
+
+.invocation-consequence {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-right: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+/* 暂停 / 结果未知：淡黄底，结果未知用虚线边框表达"悬而未决" */
+.invocation-chip.blocked,
+.invocation-chip.timed_out {
+  background: var(--warning-soft);
+}
+
+.invocation-chip.timed_out {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  border-style: dashed;
+}
+
+.invocation-chip.blocked .invocation-indicator {
+  background: var(--warning);
+}
+
+.invocation-chip.timed_out .invocation-indicator {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--warning);
+}
+
+.invocation-chip.blocked .invocation-status,
+.invocation-chip.timed_out .invocation-status {
+  color: var(--warning);
+}
+
+.invocation-chip.blocked .invocation-progress,
+.invocation-chip.failed .invocation-progress {
+  max-width: 34ch;
+  color: var(--text-secondary);
+}
+
+/* 等你回答：蓝底，提醒是人在卡着它，而不是它出了问题 */
+.invocation-chip.waiting_human {
+  background: var(--accent-soft);
+}
+
+.invocation-chip.waiting_human .invocation-indicator {
+  background: var(--accent);
+}
+
+.invocation-chip.waiting_human .invocation-status {
+  color: var(--accent);
+}
+
+.invocation-chip.waiting_human .invocation-progress {
+  max-width: 34ch;
+  color: var(--text-secondary);
+}
+
+/* 已停止：无底色，仅保留虚线轮廓 */
+.invocation-chip.cancelled {
+  border-color: var(--border);
+  border-style: dashed;
+  background: transparent;
+}
+
+/* 已完成：退到背景，不加底色，只留一个小对勾 */
+.invocation-chip.completed {
+  min-height: 22px;
+  padding-left: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.invocation-chip.completed:has(button.invocation-summary):hover {
+  background: var(--bg-hover);
+}
+
+.invocation-chip.completed .invocation-indicator {
+  width: 14px;
+  height: 14px;
+  background: transparent;
+  color: var(--success);
+}
+
+.invocation-chip.completed .invocation-indicator svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.invocation-chip.completed .invocation-agent {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.invocation-chip.completed .invocation-status {
+  color: var(--text-tertiary);
+}
+
+/* 从 chip 跳转到回复时闪一下目标消息 */
+.message.highlighted {
+  background: var(--bg-subtle);
+  animation: message-highlight 2.2s var(--ease-out);
+}
+
+@keyframes message-highlight {
+  0%,
+  45% {
+    background: var(--accent-soft);
+  }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 触屏上按钮需要更大的点击区域 */
+@media (hover: none) {
+  .invocation-chip .btn.btn {
+    --btn-height: 28px;
+    --btn-pad: 12px;
+  }
+
+  .invocation-progress {
+    max-width: 18ch;
+  }
+}
+
+.invocation-details-affordance {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .invocation-summary {
+    min-height: 44px;
+  }
+}
+
+/* 合批任务的过程卡挂在另一条消息下。窄屏把跳转和停止放到第二行，给耗时和详情留足位置。 */
+@media (max-width: 480px) {
+  .invocation-chip.has-process {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding: 0 8px 4px;
+    border-radius: var(--radius-md);
+  }
+
+  .invocation-chip.has-process .invocation-summary {
+    flex: 1 0 100%;
+    min-height: 36px;
+  }
+
+  .invocation-chip.has-process .invocation-details-affordance {
+    margin-left: auto;
+  }
+
+  .invocation-chip.has-process .btn {
+    --btn-height: 36px;
+  }
+}
+
+/* 已忽略或已被后续处理取代：不再是待办，退回中性底色，只留记录 */
+.invocation-chip.resolved {
+  background: var(--bg-subtle);
+}
+
+.invocation-chip.resolved .invocation-indicator,
+.invocation-chip.resolved .invocation-status {
+  color: var(--text-tertiary);
+}
+
+.invocation-resolution {
+  color: var(--text-tertiary);
+}
+
+.invocation-resolution::before {
+  margin-right: 5px;
+  content: "·";
+}
+/* 执行过程（调用详情里）：像终端一样逐步刷新、自动跟到最新；只有房主能看到 */
+.trace-log {
+  margin-top: 16px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+.trace-log header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-light);
+  color: var(--text-secondary);
+}
+
+.trace-log header strong {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.trace-log-scroll {
+  max-height: min(420px, 50dvh);
+  padding: 8px 12px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.live-trace-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-trace-elapsed {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-trace-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: live-trace-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes live-trace-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* 状态行里的当前这一步 */
+.invocation-progress.trace-current {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.live-trace-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.trace-text {
+  margin: 2px 0 2px 12px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.trace-text p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.trace-text.clamped p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.trace-text-toggle {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.trace-text-toggle:hover {
+  text-decoration: underline;
+}
+
+.trace-step {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.trace-mark {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  align-self: center;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.trace-step.running .trace-mark {
+  background: var(--accent);
+  animation: live-trace-pulse 1.4s ease-in-out infinite;
+}
+
+/* 减少动态效果（系统设置或外观里的开关）：在跑的圆点不闪。要写在上面两条 animation 后面，
+   选择器一样具体时后写的赢，写在前面就被盖掉了 */
+:root[data-reduce-motion="true"] .live-trace-dot,
+:root[data-reduce-motion="true"] .trace-step.running .trace-mark {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-trace-dot,
+  .trace-step.running .trace-mark {
+    animation: none;
+  }
+}
+
+.trace-step.stopped .trace-mark,
+.trace-step.thinking .trace-mark {
+  background: var(--text-tertiary);
+}
+
+.trace-step.error .trace-mark {
+  background: var(--danger);
+}
+
+.trace-step.error {
+  color: var(--danger);
+}
+
+/* 两步之间（上一步做完、在想下一步）：时间线最底下一行思考中，微光从左往右扫过，三个点依次亮起；
+   秒数和其它行的耗时一样靠右 */
+.trace-step.idle .trace-meta {
+  margin-left: auto;
+}
+
+/* 只用 background-* 分写：shorthand 里带 var() 再改 background-clip 时，Chrome 把规则序列化成空的分写，
+   拷进对话流的 shadow DOM（shadow-content.tsx 按 cssText 复制）后渐变就丢了，字变成全透明 */
+.trace-idle-label {
+  background-image: linear-gradient(
+    90deg,
+    var(--text-tertiary) 0%,
+    var(--text-tertiary) 42%,
+    var(--text) 50%,
+    var(--text-tertiary) 58%,
+    var(--text-tertiary) 100%
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: trace-idle-shimmer 2s linear infinite;
+}
+
+.trace-idle-dots > span {
+  animation: trace-idle-dot 1.2s ease-in-out infinite;
+}
+
+.trace-idle-dots > span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.trace-idle-dots > span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes trace-idle-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: 0 0;
+  }
+}
+
+@keyframes trace-idle-dot {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+
+  40% {
+    opacity: 1;
+  }
+}
+
+/* 减少动态效果（系统设置或外观里的开关）：不扫光、点不闪，静态的「思考中...」 */
+:root[data-reduce-motion="true"] .trace-idle-label {
+  background-image: none;
+  color: var(--text-secondary);
+  animation: none;
+}
+
+:root[data-reduce-motion="true"] .trace-idle-dots > span {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-idle-label {
+    background-image: none;
+    color: var(--text-secondary);
+    animation: none;
+  }
+
+  .trace-idle-dots > span {
+    animation: none;
+  }
+}
+
+.trace-label {
+  flex: 0 0 auto;
+}
+
+.trace-summary {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-step.error .trace-summary {
+  color: var(--danger);
+}
+
+.trace-meta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 连续的同类步骤合成一行，点开看明细 */
+.trace-group > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.trace-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.trace-group > summary .trace-summary {
+  color: var(--text-secondary);
+}
+
+.trace-group > summary:hover .trace-label {
+  color: var(--text);
+}
+
+.trace-group-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 1px 0 2px 3px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+}
+
+/* 排队太久（过了 5 秒还没开始）：提醒人对方可能离线或卡在前一个任务上 */
+.invocation-progress.queue-hint.stalled {
+  color: var(--warning);
+}
+
+/* 跳转的另一头：状态条、过程卡和目标一起闪一下，看得出是哪两处对应。
+   描边在整个 2.2 秒里都在，减少动态效果时没有渐变也看得出来 */
+.invocation-chip.jump-flash,
+.thinking-card.jump-flash {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+  animation: jump-flash 2.2s var(--ease-out);
+}
+
+.thinking-card.jump-flash {
+  border-radius: var(--radius-md);
+}
+
+@keyframes jump-flash {
+  0%,
+  45% {
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+}
+
+/* 卡片已有状态和耗时。详情、停止沿用原调用的权限与合批逻辑。 */
+.invocation-row.inline {
+  margin: 0;
+  align-items: center;
+}
+
+.invocation-row.inline .invocation-chip {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.invocation-row.inline .invocation-summary {
+  min-height: 28px;
+  padding-inline: 6px;
+}
+
+.invocation-row.inline .invocation-summary:hover {
+  background: var(--bg-hover);
+}
+
+.invocation-row.inline .invocation-details-affordance {
+  margin-left: 0;
+}
+
+.invocation-row.inline .invocation-chip .btn {
+  --btn-height: 28px;
+}
+
+@media (hover: none) {
+  .invocation-row.inline .invocation-summary {
+    min-height: 36px;
+  }
+
+  .invocation-row.inline .invocation-chip .btn,
+  .thinking-card-controls .btn.btn {
+    --btn-height: 36px;
+  }
+}
+
+.message.question .message-content > header {
+  align-items: center;
+}
+
+.message.question .invocation-row.inline {
+  margin: 0 0 0 auto;
+}
+
+@media (max-width: 720px) {
+  .message.awaiting .invocation-row.inline {
+    margin-left: 0;
+  }
+}

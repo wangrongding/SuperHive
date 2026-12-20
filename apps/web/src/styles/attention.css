@@ -1,0 +1,685 @@
+/* 「需要你处理」：侧栏分组、房间上的「完成未看」标记、页面内提示、首次使用引导 */
+
+/* 做完了你还没看：绿底的勾，多条时勾后面跟条数。能点（跳到那条回复），鼠标移上去底色加深 */
+.room-task.done {
+  min-width: 16px;
+  height: 16px;
+  justify-content: center;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  padding: 0 4px;
+  background: var(--success-soft);
+  color: var(--success);
+  cursor: pointer;
+  transition: background var(--duration-fast);
+}
+
+.room-task.done svg {
+  flex: 0 0 auto;
+  stroke-width: 3;
+}
+
+.room-task.done:hover {
+  background: color-mix(in srgb, var(--success) 24%, transparent);
+}
+
+.attention-group {
+  margin: 4px 0 2px;
+}
+
+.attention-group-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 12px 10px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+/* 选了只看某个 Agent：标题行里贴着右边计数的小胶囊「只看 xx ×」，名字长了省略；压到 20px 不把标题行撑高太多
+   （写成三个 class 才压得过 button.css 的 .btn.btn-sm） */
+.attention-filter.btn.btn-sm {
+  --btn-height: 20px;
+  --btn-pad: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  margin-right: 6px;
+  margin-left: auto;
+}
+
+.attention-filter-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attention-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attention-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast);
+}
+
+.attention-row:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.attention-kind {
+  flex: 0 0 auto;
+  min-width: 58px;
+  padding: 1px 6px;
+  text-align: center;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  line-height: 16px;
+}
+
+.attention-row.question .attention-kind,
+.attention-row.approval .attention-kind,
+.attention-row.rule-proposal .attention-kind {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attention-row.failed .attention-kind,
+.attention-row.escalated-incident .attention-kind {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.attention-row.unseen .attention-kind {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.attention-row-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-more {
+  margin: 2px 10px 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+/* 页面内提示：右下角一列（位置见 update-corner.css 的 .corner-dock），下面是更新的提示 / 进度卡片 */
+.attention-toasts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.attention-toast-list {
+  display: contents;
+}
+
+/* 提示多于一条时的顶栏：折起来的条数 + 全部关闭 */
+.attention-toasts-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  pointer-events: auto;
+}
+
+.attention-toast {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 6px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+  animation: attention-toast-in var(--duration) var(--ease-out);
+}
+
+.attention-toast.question,
+.attention-toast.approval {
+  border-left-color: var(--accent);
+}
+
+.attention-toast.failed {
+  border-left-color: var(--danger);
+}
+
+.attention-toast.unseen {
+  border-left-color: var(--success);
+}
+
+.attention-toast.question .attention-toast-icon,
+.attention-toast.approval .attention-toast-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attention-toast.failed .attention-toast-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.attention-toast.unknown .attention-toast-icon,
+.attention-toast.decide .attention-toast-icon {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.attention-toast.unseen .attention-toast-icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* 别人房间里 @ 你的（remote-mentions.tsx）：和侧栏的 @ 角标同一个颜色 */
+.attention-toast.mention {
+  border-left-color: var(--accent);
+}
+
+.attention-toast.mention .attention-toast-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attention-toast-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
+}
+
+.attention-toast-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attention-toast-text strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+/* 长名字只省略名字，给「等你决定」和下一行的房间名留位置。 */
+.attention-toast.decide strong {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.attention-toast.decide bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attention-toast-text span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 整条提示就是跳转按钮，热区覆盖除 × 以外的全部 */
+.attention-toast-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 6px 10px 12px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.attention-toast-open:hover {
+  background: var(--bg-hover);
+}
+
+.attention-toast-close {
+  align-self: center;
+}
+
+@media (max-width: 1100px) {
+  /* 抽屉盖在提醒上时也让 Tab 跳过背后的按钮。保留原位和滚动位置，关抽屉后继续显示。 */
+  .members-panel.mobile-open ~ .corner-dock-anchor .attention-toasts.docked {
+    visibility: hidden;
+  }
+
+  /* 横滑时单张卡片变窄，连续的字母也要能在关闭按钮前换行。 */
+  .attention-toasts.docked .attention-toast.question strong {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 常驻提醒在工作区自己占一格。优先用成员栏底部，右栏收起或变成抽屉时用房间栏。
+   其他栏跨两行，输入框和状态栏不用跟着挪。没有常显侧栏才用对话下方的一行。 */
+.workspace:has(
+  > .corner-dock-anchor > .corner-dock:not(.beside-remote) > .attention-toasts.docked
+) {
+  position: relative;
+  grid-template-rows: minmax(0, 1fr) auto;
+
+  /* 远程房间绝对定位在工作区上，也要避开底下的提醒。 */
+  > :is(.remote-native-room, .remote-room-frame) {
+    grid-row: 1;
+  }
+
+  @media (width > 720px) {
+    &:not(.rooms-collapsed, .remote-shown, .remote-native-shown) {
+      > .rooms-panel {
+        grid-row: 1;
+        /* 多条提醒会让房间栏比窗口矮，按实际可用高度滚动。 */
+        overflow-y: auto;
+        position: static;
+
+        .room-scroll {
+          min-height: 88px;
+        }
+
+        /* 让分隔线相对工作区定位，避免滚动容器裁掉伸进对话区的半边。 */
+        > :is(.panel-resizer, .panel-collapse-hint) {
+          margin-right: calc(100% - var(--sidebar-width));
+        }
+      }
+
+      > .chat-panel {
+        grid-row: 1 / -1;
+      }
+
+      .corner-dock {
+        grid-column: 1;
+        background: var(--bg-sidebar);
+      }
+    }
+  }
+
+  @media (width > 1100px) {
+    &:not(.members-collapsed, .remote-shown, .remote-native-shown) {
+      > :is(.rooms-panel, .chat-panel) {
+        grid-row: 1 / -1;
+      }
+
+      .corner-dock {
+        grid-column: -2 / -1;
+        border-left: 1px solid var(--chat-line);
+        background: var(--chat-paper);
+      }
+    }
+  }
+}
+
+.corner-dock-anchor > .corner-dock:not(.beside-remote):has(> .attention-toasts.docked) {
+  position: static;
+  z-index: auto;
+  grid-area: 2 / 1 / 3 / -1;
+  container: attention-dock / inline-size;
+  width: 100%;
+  max-height: 36dvh;
+  pointer-events: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px max(6px, env(safe-area-inset-bottom));
+
+  /* 同列的更新卡片等仍按原来的宽度靠右。 */
+  > :not(.attention-toasts.docked) {
+    flex: none;
+    align-self: flex-end;
+    width: min(360px, 100%);
+  }
+
+  /* 单栏时横向排列，多条左右滑动。 */
+  > .attention-toasts.docked {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+
+    .attention-toasts-bar {
+      flex: none;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+    }
+
+    .attention-toast-list {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      gap: 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      pointer-events: auto;
+    }
+
+    .attention-toast {
+      flex: 1 0 min(320px, calc(100% - 24px));
+      box-shadow: none;
+      scroll-snap-align: start;
+    }
+
+    /* 下一张露出一角时，浏览器可能判定它已可见。用键盘时只吸附到当前整张卡片。 */
+    .attention-toast-list:has(:focus-visible) {
+      scroll-snap-type: x mandatory;
+
+      .attention-toast:not(:focus-within) {
+        scroll-snap-align: none;
+      }
+    }
+
+    .attention-toast-open {
+      padding-block: 5px;
+    }
+
+    /* 侧栏宽度放不下横向列表和操作栏，沿用原来的纵向排列。 */
+    @media (width > 720px) {
+      @container attention-dock (max-width: 600px) {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+
+        .attention-toasts-bar {
+          flex-direction: row;
+        }
+
+        .attention-toast-list {
+          display: contents;
+        }
+
+        .attention-toast {
+          flex: none;
+        }
+      }
+    }
+  }
+}
+
+/* 提醒、状态栏和桌面终端占掉的高度不固定。按对话面板实际剩余高度给任务留出
+   操作空间，让多行草稿在编辑器内滚动，避免新消息和返回按钮浮在操作上。 */
+.app-shell:has(.corner-dock:not(.beside-remote) > .attention-toasts.docked) {
+  .message-list {
+    min-height: min(144px, 32%);
+  }
+
+  .composer {
+    flex-shrink: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: center;
+
+    &:has(> .composer-answering) {
+      grid-template-rows: auto auto minmax(0, 1fr);
+    }
+
+    > :is(.jump-to-bottom, .jump-pill) {
+      position: static;
+      grid-row: 1;
+      margin: 0 6px 4px 0;
+      transform: none;
+      animation: none;
+    }
+
+    > .typing {
+      grid-area: 1 / 3;
+      margin-bottom: 4px;
+    }
+
+    .typing-agents.wrap {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+    }
+
+    .typing-agents.wrap > li {
+      flex: none;
+    }
+
+    > :is(.composer-answering, .composer-box, .readonly-note) {
+      grid-column: 1 / -1;
+    }
+
+    > :is(.composer-box, .readonly-note) {
+      grid-row: -2;
+      align-self: stretch;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+
+    .composer-input {
+      display: flex;
+      flex-direction: column;
+      min-height: 54px;
+    }
+
+    .rich-composer.expanded {
+      /* 沿用展开时的半屏高度，空间不足时可以跟随输入区缩小。 */
+      height: max(176px, 50vh);
+      min-height: 54px;
+    }
+  }
+
+  /* resizeComposer 的行内样式只考虑窗口高度，面板收缩后纯文本草稿仍须能滚动到末行。 */
+  .composer textarea {
+    overflow-y: auto !important;
+  }
+}
+
+/* 矮窗把发送按钮排在草稿旁，附件队列和提示保留纵向排版。 */
+@media (max-height: 480px) {
+  .app-shell:has(.corner-dock:not(.beside-remote) > .attention-toasts.docked) .composer {
+    padding-bottom: 8px;
+
+    .composer-box:not(:has(.composer-attachments, .composer-notice, .char-count)) {
+      flex-direction: row;
+      align-items: center;
+
+      .composer-input {
+        flex: 1;
+        min-width: 0;
+        align-self: stretch;
+      }
+
+      .composer-footer {
+        padding: 4px 8px;
+      }
+
+      .composer-hint {
+        display: none;
+      }
+
+      @media (max-width: 480px) {
+        .composer-expand > span {
+          display: none;
+        }
+      }
+    }
+  }
+}
+
+@keyframes attention-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attention-toast {
+    animation: none;
+  }
+}
+
+/* 首次使用引导 */
+.onboarding-guide {
+  width: min(520px, calc(100vw - 32px));
+  max-width: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  color: var(--text);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
+  font-family: var(--font-sans);
+}
+
+.onboarding-guide::backdrop {
+  background: var(--bg-scrim);
+}
+
+.onboarding-guide header {
+  padding: 22px 24px 8px;
+}
+
+.onboarding-eyebrow {
+  margin: 0 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.onboarding-guide h2 {
+  margin: 0 0 6px;
+  font-size: var(--text-xl);
+}
+
+.onboarding-guide header p:last-child {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 24px;
+  list-style: none;
+}
+
+.onboarding-steps li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.onboarding-steps li > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.onboarding-steps strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.onboarding-steps small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.onboarding-step-index {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.onboarding-steps li.done .onboarding-step-index {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.onboarding-step-done {
+  color: var(--success);
+  font-size: var(--text-sm);
+}
+
+.onboarding-guide footer {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 24px 20px;
+}
+
+/* 浮在输入框上方居中；.btn 自带 position，这里多带一层选择器才压得住 */
+.btn.btn.onboarding-resume {
+  position: fixed;
+  bottom: 132px;
+  left: 50%;
+  z-index: 55;
+}
+
+.onboarding-resume {
+  box-shadow: var(--shadow-popover);
+  transform: translateX(-50%);
+}
+
+@media (max-width: 720px) {
+  .onboarding-steps li {
+    flex-wrap: wrap;
+  }
+  .onboarding-steps li > .btn {
+    margin-left: 38px;
+  }
+}

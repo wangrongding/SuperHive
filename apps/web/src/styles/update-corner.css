@@ -1,0 +1,504 @@
+/* 右下角一列：上面是任务提醒，下面是更新的提示 / 进度卡片；叠在最上层但不挡输入框（见 corner-dock.tsx） */
+.corner-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 96px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+/* 这一列在本机页面里挂的位置：本身不占位 */
+.corner-dock-anchor {
+  display: contents;
+}
+
+/* 这一列盖到别人的房间上去时，原位留一个看不见的空列：量它就知道这一列该在哪、多宽（窄窗口的规则照样生效） */
+.corner-dock.corner-dock-ghost {
+  height: 0;
+  visibility: hidden;
+}
+
+/*
+ * 桌面端盖在别人的房间上面的那一小块（corner-dock.tsx 开的那一页）：只摆这一列，其余透明、露出对方页面。
+ * 这一块只比提示大一圈（--dock-pad，和 corner-dock.tsx 的 DOCK_PAD 一致），阴影收小，免得被边切掉
+ */
+:root.corner-dock-overlay {
+  --dock-pad: 14px;
+  --shadow-popover: 0 0 0 1px rgb(0 0 0 / 0.06), 0 3px 10px rgb(0 0 0 / 0.14);
+  background: transparent;
+}
+
+:root.corner-dock-overlay[data-theme="dark"] {
+  --shadow-popover: 0 0 0 1px rgb(255 255 255 / 0.08), 0 3px 10px rgb(0 0 0 / 0.5);
+}
+
+:root.corner-dock-overlay body {
+  overflow: hidden;
+  margin: 0;
+  background: transparent;
+}
+
+/*
+ * 那一页的视口就是这一块：贴着左下角摆，宽度照本机页面里原位的宽度（窄窗口的规则在这一页里不算）。
+ * 左边留的边由页面给（--dock-left）：窄窗口里离窗口左边只有 8px，留不满 --dock-pad
+ */
+:root.corner-dock-overlay .corner-dock {
+  top: auto;
+  right: auto;
+  bottom: var(--dock-pad);
+  left: var(--dock-left, var(--dock-pad));
+  width: var(--dock-width);
+}
+
+.update-corner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+/* 有卡片时和上面的任务提醒隔开；没有时不占位 */
+.update-corner:has(.update-card) {
+  margin-top: 8px;
+}
+
+.update-corner-slot:empty {
+  display: none;
+}
+
+/* 单测里单独渲染、或页面没挂右下角位置时，卡片自己摆到右下角 */
+.update-corner.detached {
+  position: fixed;
+  right: 16px;
+  bottom: 96px;
+  z-index: 60;
+  width: min(360px, calc(100vw - 32px));
+  margin: 0;
+}
+
+/* 和任务提醒同一套样子：左边一道色条，浮在上面 */
+.update-card {
+  display: grid;
+  gap: 8px;
+  padding: 8px 8px 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+  animation: update-card-in var(--duration) var(--ease-out);
+}
+
+.update-card.ok {
+  border-left-color: var(--success);
+}
+
+.update-card.danger {
+  border-left-color: var(--danger);
+}
+
+.update-card.warn {
+  border-left-color: var(--warning);
+}
+
+.update-card-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+}
+
+.update-card-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.update-card-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.update-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-right: 6px;
+}
+
+.update-card-actions > .update-card-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 要人选的几个选项（有 Agent 在忙时重启等不等）：一行一个，文字长也不挤 */
+.update-card-choices {
+  display: grid;
+  gap: 6px;
+  margin-right: 6px;
+}
+
+.update-card .desktop-update-progress {
+  margin: 0 6px 0 0;
+}
+
+/*
+ * 桌面端更新的卡片（UpdateCard 给了 badge）：不要左边的色条，左上角一个圆形状态标记，
+ * 底色从左上角透出一点状态色。--card-tone 跟着状态走：下载中强调色、好了绿色、失败红色、超时黄色。
+ */
+.update-card.has-badge {
+  --card-tone: var(--accent);
+  position: relative;
+  gap: 10px;
+  padding: 12px 8px 12px 12px;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background:
+    radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--card-tone) 12%, transparent),
+      transparent 62%
+    ),
+    var(--bg-elevated);
+}
+
+.update-card.has-badge.ok {
+  --card-tone: var(--success);
+}
+
+.update-card.has-badge.danger {
+  --card-tone: var(--danger);
+}
+
+.update-card.has-badge.warn {
+  --card-tone: var(--warning);
+}
+
+/* 进行中：卡片顶上一道细光来回走，和进度条的流光呼应 */
+.update-card.has-badge.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--card-tone) 80%, transparent),
+    transparent
+  );
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: desktop-update-card-glow 2.4s ease-in-out infinite;
+}
+
+.update-card.has-badge .update-card-head {
+  align-items: center;
+  gap: 10px;
+}
+
+.update-card.has-badge .update-card-head > .btn-icon {
+  align-self: flex-start;
+  margin: -2px 0 0 -4px;
+}
+
+.update-card-heading {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.update-card-detail {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-card.has-badge .update-card-text,
+.update-card.has-badge .update-card-actions,
+.update-card.has-badge .update-card-choices,
+.update-card.has-badge .desktop-update-progress {
+  margin-right: 4px;
+}
+
+.update-card.has-badge .desktop-update-progress {
+  --progress-tone: var(--card-tone);
+  margin-bottom: 0;
+}
+
+.update-card.has-badge .update-card-actions {
+  min-height: 28px;
+}
+
+/* 走的是哪种代理：等宽一点，地址看得清 */
+.desktop-update-proxy {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+}
+
+/* 状态标记：圆形、淡淡的状态色底；进行中外面一圈在呼吸，好了的时候弹一下 */
+.desktop-update-badge {
+  position: relative;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--card-tone) 16%, transparent);
+  color: var(--card-tone);
+}
+
+.desktop-update-badge.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: desktop-update-pulse 1.8s ease-out infinite;
+}
+
+.update-card.has-badge.is-ready .desktop-update-badge {
+  animation: desktop-update-pop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.update-card.has-badge.is-ready .desktop-update-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: desktop-update-pulse 0.9s ease-out 0.1s 1 both;
+}
+
+/* 百分比：大一号、等宽数字，跟着状态色 */
+.desktop-update-percent {
+  flex: 0 0 auto;
+  color: var(--card-tone);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.desktop-update-percent small {
+  margin-left: 1px;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  opacity: 0.75;
+}
+
+@keyframes desktop-update-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--card-tone) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 9px color-mix(in srgb, var(--card-tone) 0%, transparent);
+  }
+}
+
+@keyframes desktop-update-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes desktop-update-card-glow {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+/* 检查更新的轻提示：一行字，左边是转圈 / 结果图标 */
+.update-card.update-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 12px;
+  border-left-color: var(--text-tertiary);
+}
+
+.update-card.update-notice.pending {
+  border-left-color: var(--accent);
+}
+
+.update-card.update-notice.ok {
+  border-left-color: var(--success);
+}
+
+.update-card.update-notice.danger {
+  border-left-color: var(--danger);
+}
+
+.update-notice-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+}
+
+.update-notice.pending .update-notice-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.update-notice.ok .update-notice-icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.update-notice.danger .update-notice-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.update-notice-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+.update-notice-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+@keyframes update-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-card,
+  .update-card.has-badge.is-ready .desktop-update-badge {
+    animation: none;
+  }
+
+  .update-card.has-badge.is-active::before,
+  .desktop-update-badge.is-active::after,
+  .update-card.has-badge.is-ready .desktop-update-badge::after {
+    display: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .update-card,
+:root[data-reduce-motion="true"] .update-card.has-badge.is-ready .desktop-update-badge {
+  animation: none;
+}
+
+:root[data-reduce-motion="true"] .update-card.has-badge.is-active::before,
+:root[data-reduce-motion="true"] .desktop-update-badge.is-active::after,
+:root[data-reduce-motion="true"] .update-card.has-badge.is-ready .desktop-update-badge::after {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .corner-dock,
+  .update-corner.detached {
+    right: 8px;
+    bottom: 88px;
+    left: 8px;
+    width: auto;
+  }
+}
+
+/*
+ * 更新后的「已更新到 x · 看看更新了什么」（whats-new.tsx）：一行字加 ×，和检查更新的轻提示同一种样子，
+ * 点开在下面列出这一版的几条改动。有下载 / 安装进度卡片时先让位，同一时间只摆一样
+ */
+.update-card.whats-new-card {
+  gap: 4px;
+  padding: 6px 6px 8px 12px;
+  border-left-color: var(--success);
+}
+
+.update-corner:has(.update-corner-slot > *) .whats-new-card {
+  display: none;
+}
+
+.whats-new-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.whats-new-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.whats-new-line {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.whats-new-title {
+  font-weight: var(--weight-semibold);
+}
+
+.whats-new-dot {
+  color: var(--text-tertiary);
+}
+
+.whats-new-body {
+  display: grid;
+  gap: 6px;
+  margin: 0 6px 0 32px;
+}
+
+/* 最多 8 条：太长时在卡片里滚，不把上面的任务提醒顶出去 */
+.whats-new-notes {
+  display: grid;
+  gap: 4px;
+  max-height: min(360px, 45vh);
+  margin: 0;
+  padding-left: 16px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}

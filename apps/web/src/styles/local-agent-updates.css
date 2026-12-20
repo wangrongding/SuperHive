@@ -1,0 +1,200 @@
+/* 设置 · 这台电脑 · 本机 Agent：版本、忙闲与空闲后重启 */
+.agent-updates {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-updates li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+/* 从侧栏「别人的服务器」点过来的那一行：闪一下告诉人是哪一行 */
+.agent-updates li.remote-join-flash {
+  animation: remote-join-flash 1.6s ease-out;
+}
+
+@keyframes remote-join-flash {
+  0%,
+  30% {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-updates li.remote-join-flash {
+    animation: none;
+    border-color: var(--accent);
+  }
+}
+
+.agent-update-main {
+  display: grid;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.agent-update-main strong {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-update-main small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-update-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+/* 代码更新后自动重启 · 只列在跑旧版本的：一行名字 · 状态 · 版本 · 一个按钮，窄了先截状态 */
+.agent-updates.outdated li {
+  /* 网格项默认不小于内容宽度：窄屏下状态文字要能截断，按钮不被挤出去 */
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 6px 4px 10px;
+}
+
+.agent-update-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-update-state {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「当前代码」那一行，右边是「查看全部 Agent」 */
+.agent-updates-status {
+  display: flex;
+  margin-top: 4px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.agent-updates-status .settings-note {
+  margin: 0;
+}
+
+.agent-updates-bulk {
+  margin-top: 8px;
+}
+
+/* 本机 Agent 列表里的「旧版本」：warning 语义色（成员列表里的用 MemberBadge） */
+.agent-update-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 10px;
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  vertical-align: 1px;
+}
+
+.agent-update-badge.pending {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+/* 设置 · 这台电脑 · 带到别处的 Agent：上次退出的原因 */
+.agent-update-main small.remote-join-error {
+  color: var(--danger);
+}
+
+/* 设置 · 这台电脑 · 需要人管时才出现的旧版本提示：一行说明在上，下面是这些 Agent */
+.agent-updates-notice .agent-updates-status {
+  margin-top: 0;
+}
+
+.agent-updates-notice .agent-updates-status .settings-note {
+  color: var(--text-secondary);
+}
+
+/* 设置 · 这台电脑 · 底部折叠的「高级」：自动重启开关 */
+.settings-advanced > summary {
+  padding: 4px 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-advanced > summary:hover {
+  color: var(--text);
+}
+
+.settings-advanced[open] > summary {
+  margin-bottom: 4px;
+}
+
+.settings-advanced > .settings-note {
+  margin: 4px 0 0;
+}
+
+/* 设置 · 这台电脑 · 接入远端 Agent：接入串一行，下面是房间、名字和「连接」 */
+.agent-tunnel-form {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.agent-tunnel-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-tunnel-field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.agent-tunnel-form-row > .btn {
+  flex: 0 0 auto;
+}
+
+.agent-tunnel-form .settings-note {
+  margin: 0;
+}
+
+/* 列表行里换房间的下拉 */
+.agent-tunnel-room {
+  width: 132px;
+}

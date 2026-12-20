@@ -1,0 +1,222 @@
+/* 内置 Bee 的服务商、key、模型（bee-setup.tsx）：设置 → Agent 运行时 → Bee，和接入向导里的 Bee 卡片 */
+.bee-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--text-sm);
+}
+
+.bee-setup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bee-setup-head small,
+.bee-setup-hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.bee-setup-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bee-setup-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 560px) {
+  .bee-setup .runtime-config-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bee-setup .runtime-config-field > small {
+    grid-column: 1;
+  }
+
+  .bee-setup .runtime-config-field.picker > span {
+    padding-top: 0;
+  }
+}
+
+/* ---------- 接入向导第 1 步「内置」一组：Bee 一张整行的卡片，配置收在卡片里（bee-card.tsx） ---------- */
+/* 外框、选中描边、勾和其它卡片同一套，见 dialogs.css 的 .provider-card */
+.provider-bee-row {
+  min-width: 0;
+}
+
+/* 用不了时（包里缺了它、Node 太旧）：和「未安装」一样的灰底卡片，不能选，原因写全（不省略） */
+.provider-bee-unavailable .provider-copy small {
+  color: var(--warning);
+  white-space: normal;
+}
+
+.provider-bee {
+  container: provider-bee / inline-size;
+}
+
+/* 一行：单选项（图标、名字、说明）| 服务商、模型下拉、「配置」| 勾 */
+.provider-bee-head {
+  min-height: 62px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+/* 单选项只占左边，边框、底色在整张卡片上 */
+.provider-bee-head > [role="radio"] {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.provider-bee-head > .provider-check {
+  grid-column: 3;
+}
+
+.provider-bee-controls {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.provider-bee-provider {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.provider-bee-status {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.provider-bee-status.warn {
+  color: var(--warning);
+}
+
+.provider-bee-status.error {
+  color: var(--danger);
+}
+
+/* 模型下拉：方框外观是统一的 .control（controls.css），这里只定宽 */
+.provider-bee-model {
+  width: 260px;
+  min-width: 0;
+}
+
+.provider-bee-model .model-picker {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.provider-bee-toggle svg {
+  transition: transform var(--duration-fast);
+}
+
+.provider-bee-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* 展开的配置：分隔线下面，服务商、API key、模型横排 */
+.provider-bee-body {
+  display: grid;
+  gap: 10px;
+  margin: 0 14px;
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--border-light);
+  cursor: default;
+}
+
+.provider-bee-body > .openclaw-access-note {
+  margin: 0;
+}
+
+.bee-setup.bee-setup-compact {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  align-items: start;
+}
+
+.bee-setup-compact > .bee-setup-hint,
+.bee-setup-compact > .bee-setup-error {
+  grid-column: 1 / -1;
+}
+
+.bee-setup-compact .runtime-config-field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.bee-setup-compact .runtime-config-field > span,
+.bee-setup-compact .runtime-config-field > label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.bee-setup-compact .runtime-config-field > small {
+  grid-column: 1;
+}
+
+.bee-setup-compact .runtime-config-field.picker > span {
+  padding-top: 0;
+}
+
+/* 卡片窄了：服务商、模型、「配置」换到名字下面一行，展开的配置竖排 */
+@container provider-bee (max-width: 760px) {
+  .provider-bee-head {
+    grid-template-columns: minmax(0, 1fr) 18px;
+  }
+
+  .provider-bee-head > .provider-check {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .provider-bee-controls {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    padding-left: 48px;
+  }
+
+  .provider-bee-model {
+    flex: 1 1 200px;
+    width: auto;
+  }
+
+  .bee-setup.bee-setup-compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container provider-bee (max-width: 480px) {
+  .provider-bee-controls {
+    padding-left: 0;
+  }
+
+  /* 服务商名字、模型下拉、「配置」尽量挤在一行，下拉占剩下的宽度 */
+  .provider-bee-model {
+    flex: 1 1 120px;
+  }
+}

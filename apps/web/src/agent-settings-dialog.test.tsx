@@ -1,0 +1,1084 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import type {
+  LocalAgent,
+  LocalAgentMcpResponse,
+  LocalAgentModelsResponse,
+} from "@superhive/protocol";
+import { AgentSettingsDialog, McpChecklist, formatTokens } from "./agent-settings-dialog";
+import { setLocalePreference, t, type Locale } from "./i18n";
+
+const agent = {
+  id: "00000000-0000-4000-8000-0000000000e1",
+  provider: "claude",
+  name: "rd-claude",
+  access: "full",
+  cwd: "/repo",
+  model: null,
+  effort: null,
+  compactWindow: null,
+  cacheTtl: null,
+  avatar: null,
+  status: "running",
+  pid: 1,
+  startedAt: null,
+  lastExitCode: null,
+  lastError: null,
+  restarts: 0,
+  createdAt: new Date().toISOString(),
+  mcpDisabled: [],
+  autoSteer: false,
+} as LocalAgent;
+
+const listed: LocalAgentMcpResponse = {
+  supported: true,
+  baselineTokens: 40_000,
+  servers: [
+    {
+      name: "chrome-devtools",
+      scope: "user",
+      transport: "stdio",
+      enabled: true,
+      configurable: true,
+      measurement: { ok: true, tools: 32, tokens: 12_000 },
+    },
+    {
+      name: "rea",
+      scope: "user",
+      transport: "stdio",
+      enabled: true,
+      configurable: true,
+      measurement: { ok: true, tools: 207, tokens: 350_000 },
+    },
+    { name: "figma", scope: "plugin", transport: "http", enabled: true, configurable: false },
+  ],
+};
+
+const modelList: LocalAgentModelsResponse = {
+  source: "runtime",
+  models: [{ id: "gpt-a", label: "GPT A", isDefault: true }, { id: "gpt-b" }],
+  efforts: [],
+};
+
+describe("AgentSettingsDialog", () => {
+  afterEach(() => {
+    cleanup();
+    setLocalePreference("zh-CN");
+  });
+
+  it("picks an avatar from the popover next to the name, shows what auto would use, and rolls back a failed save", async () => {
+    const user = userEvent.setup();
+    const glm = {
+      ...agent,
+      provider: "omp",
+      name: "GLM",
+      model: "zhipu-coding-plan/glm-5.4",
+    } as LocalAgent;
+    const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({
+      ...glm,
+      ...settings,
+    }));
+    const local = {
+      mcpServers: async () => listed,
+      updateSettings,
+      act: async () => undefined,
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      rename: async (_id: string, name: string) => ({ ...glm, name }),
+      models: async () => modelList,
+    };
+    const onClose = vi.fn();
+    render(<AgentSettingsDialog agent={glm} local={local} onClose={onClose} />);
+    // 头像按钮在名字输入框左边，和它同一行；原来平铺的整块网格没了
+    const trigger = screen.getByRole("button", { name: t("更换头像") });
+    const nameInput = screen.getByRole("textbox", { name: t("名字") });
+    expect(trigger.parentElement).toBe(nameInput.parentElement);
+    expect(trigger.nextElementSibling).toBe(nameInput);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: t("头像") })).toBeNull();
+    // 自动：omp 上跑的是智谱的模型，按钮里显示智谱图标
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("zhipu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    await user.click(trigger);
+    let grid = screen.getByRole("listbox", { name: t("头像") });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const options = within(grid).getAllByRole("option");
+    // 自动 + 13 个运行时（含内置的 Bee、用户自己装的 pi、Qoder、CodeBuddy、Kiro）+ 9 个厂商
+    expect(options).toHaveLength(23);
+    expect(within(grid).getByRole("option", { name: "Qoder" })).toBeTruthy();
+    const auto = within(grid).getByRole("option", { name: t("自动") });
+    expect(options[0]).toBe(auto);
+    expect(auto.getAttribute("aria-selected")).toBe("true");
+    expect(auto.querySelector(".agent-avatar-check")).toBeTruthy();
+    // 焦点落在选中的那格，只有它能 Tab 到
+    expect(document.activeElement).toBe(auto);
+    expect(options.filter((option) => option.tabIndex === 0)).toEqual([auto]);
+    expect(auto.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("zhipu");
+
+    // 选中后浮层立刻关掉、焦点回到按钮，马上保存，所有人立即看到
+    await user.click(within(grid).getByRole("option", { name: "Kimi" }));
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(glm.id, { avatar: "kimi" }));
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("kimi");
+    expect(await screen.findByText(/所有人立即看到新头像/)).toBeTruthy();
+
+    // 再打开：选中标记在 Kimi 上
+    await user.click(trigger);
+    grid = screen.getByRole("listbox", { name: t("头像") });
+    const kimi = within(grid).getByRole("option", { name: "Kimi" });
+    expect(kimi.getAttribute("aria-selected")).toBe("true");
+    expect(
+      within(grid)
+        .getByRole("option", { name: t("自动") })
+        .getAttribute("aria-selected"),
+    ).toBe("false");
+    expect(document.activeElement).toBe(kimi);
+
+    // Esc 只收起浮层，不关设置弹窗，焦点回到按钮
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // 点浮层外面也收起；再点一次按钮也收起
+    await user.click(trigger);
+    expect(screen.getByRole("listbox", { name: t("头像") })).toBeTruthy();
+    await user.click(nameInput);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    await user.click(trigger);
+    await user.click(trigger);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+
+    // 保存失败：退回上一次存好的
+    updateSettings.mockRejectedValueOnce(new Error("网络断了"));
+    await user.click(trigger);
+    await user.click(screen.getByRole("option", { name: "DeepSeek" }));
+    expect(await screen.findByText(/保存失败：网络断了/)).toBeTruthy();
+    await waitFor(() =>
+      expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("kimi"),
+    );
+
+    // 键盘选回自动存 null：回车打开，Home 到第一格，回车选中
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Home}{Enter}");
+    await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(glm.id, { avatar: null }));
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+  });
+
+  it("shows the current avatar but can't open the picker on a device without manage rights", () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, avatar: "codex" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: vi.fn(),
+          act: async () => undefined,
+          canManage: false,
+          logs: async () => [],
+          remove: async () => undefined,
+          rename: vi.fn(),
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: t("更换头像") }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("codex");
+  });
+
+  it.each<Locale>(["zh-CN", "en"])(
+    "keeps grouped fields and header controls labelled and keyboard usable in %s",
+    async (locale) => {
+      setLocalePreference(locale);
+      const user = userEvent.setup();
+      const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({
+        ...agent,
+        ...settings,
+      }));
+      render(
+        <AgentSettingsDialog
+          agent={agent}
+          local={{
+            mcpServers: async () => listed,
+            updateSettings,
+            rename: async (_id: string, name: string) => ({ ...agent, name }),
+            act: async () => undefined,
+            canManage: true,
+            logs: async () => [],
+            remove: async () => undefined,
+            models: async () => ({ ...modelList, efforts: ["low", "high"] }),
+          }}
+          onClose={() => undefined}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", {
+        name: t("{0} 的设置", { 0: agent.name }),
+      });
+      const header = dialog.querySelector("header")!;
+      expect(within(header).getByText(new RegExp(t("运行中")))).toBeTruthy();
+      for (const name of [t("重启"), t("立即重启"), t("下线"), t("日志")]) {
+        expect(within(header).getByRole("button", { name })).toBeTruthy();
+      }
+
+      const model = await screen.findByRole("combobox", { name: t("模型") });
+      const effort = await screen.findByRole("combobox", { name: t("思考强度") });
+      expect(model.closest(".agent-settings-fields")).toBe(
+        effort.closest(".agent-settings-fields"),
+      );
+      const window = screen.getByRole("combobox", { name: t("自动压缩") });
+      const cache = screen.getByRole("combobox", { name: t("缓存时长") });
+      expect(window.closest(".agent-settings-fields")).toBe(
+        cache.closest(".agent-settings-fields"),
+      );
+
+      effort.focus();
+      await user.keyboard("{Enter}{End}{Enter}");
+      await waitFor(() =>
+        expect(updateSettings).toHaveBeenCalledWith(agent.id, { effort: "high" }),
+      );
+      const steer = screen.getByRole("checkbox", { name: new RegExp(t("人发的消息自动引导")) });
+      steer.focus();
+      await user.keyboard(" ");
+      await waitFor(() =>
+        expect(updateSettings).toHaveBeenCalledWith(agent.id, { autoSteer: true }),
+      );
+      const mcp = await screen.findByRole("checkbox", { name: /chrome-devtools/ });
+      expect(mcp.closest("label")?.textContent).toContain(t("全局"));
+      expect(mcp.closest("label")?.textContent).toContain("token");
+      mcp.focus();
+      await user.keyboard(" ");
+      await waitFor(() =>
+        expect(updateSettings).toHaveBeenCalledWith(agent.id, {
+          mcpDisabled: ["chrome-devtools"],
+        }),
+      );
+    },
+  );
+
+  it("拉一次模型和 MCP，父组件重渲染换了新 local 也不重拉（issue #24：每拉一次 Server 都起一个 CLI 子进程）", async () => {
+    const mcpServers = vi.fn(async () => listed);
+    const models = vi.fn(async () => modelList);
+    // 和 App 里一样：每次渲染都是新的 local 对象
+    const freshLocal = () => ({
+      mcpServers,
+      updateSettings: async () => agent,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act: async () => undefined,
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      models,
+    });
+    const view = render(
+      <AgentSettingsDialog agent={agent} local={freshLocal()} onClose={() => undefined} />,
+    );
+    await waitFor(() => expect(mcpServers).toHaveBeenCalledTimes(2));
+    for (let i = 0; i < 5; i += 1) {
+      view.rerender(
+        <AgentSettingsDialog agent={agent} local={freshLocal()} onClose={() => undefined} />,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 先列一次、再估算一次；模型只拉一次
+    expect(mcpServers.mock.calls).toEqual([
+      [agent.id, false],
+      [agent.id, true],
+    ]);
+    expect(models).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the shared MCP checklist's full description and labels outside the dialog", () => {
+    const onToggle = vi.fn();
+    render(
+      <McpChecklist
+        data={listed}
+        failed={false}
+        disabled={new Set()}
+        measuring={false}
+        busy={false}
+        onToggle={onToggle}
+      />,
+    );
+    const checkbox = screen.getByRole("checkbox", { name: /rea/ });
+    expect(checkbox.closest("label")?.textContent).toContain(
+      "全局 · stdio · 207 个工具 · 约 35 万 token",
+    );
+    fireEvent.click(checkbox);
+    expect(onToggle).toHaveBeenCalledWith("rea");
+    expect(screen.getByRole("checkbox", { name: /figma.*插件提供，不能在这里开关/ })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /figma/ }).closest("label")?.textContent).toContain(
+      "插件 · http · 插件提供，不能在这里开关",
+    );
+  });
+
+  it("lists MCP sizes, estimates the start cost and saves an unchecked server right away", async () => {
+    const mcpServers = vi.fn(async () => listed);
+    const updateSettings = vi.fn(async (_id: string, settings: { mcpDisabled: string[] }) => ({
+      ...agent,
+      mcpDisabled: settings.mcpDisabled,
+    }));
+    const act = vi.fn(async () => undefined);
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(await screen.findByText("207 个工具 · 约 35 万 token")).toBeTruthy();
+    // figma 来自插件，不能在这里开关；估算只能在它也有大小时给出
+    expect((screen.getByRole("checkbox", { name: /figma/ }) as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect(screen.queryByText(/每个新会话开局约/)).toBeNull();
+
+    // 整个弹窗不再有「保存」按钮：勾了就存
+    expect(screen.queryByRole("button", { name: /保存/ })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /rea/ }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(agent.id, { mcpDisabled: ["rea"] }),
+    );
+    expect(act).not.toHaveBeenCalled();
+    expect(await screen.findByText(/^已保存。从下一次回复开始生效/)).toBeTruthy();
+  });
+
+  it("only lists MCP when it can't manage this computer: no measuring, no changes", async () => {
+    const mcpServers = vi.fn(async () => ({ ...listed, servers: listed.servers.slice(0, 2) }));
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers,
+          updateSettings: async (_id, settings) => ({ ...agent, ...settings }),
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: false,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(mcpServers).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/申请管理/)).toBeNull();
+    // 测量会在 Server 所在电脑上起进程，管不了这台电脑时不发
+    await screen.findAllByRole("checkbox");
+    expect(mcpServers).toHaveBeenCalledWith(agent.id, false);
+    for (const box of screen.getAllByRole("checkbox")) {
+      expect((box as HTMLInputElement).disabled).toBe(true);
+    }
+    for (const box of screen.getAllByRole("combobox")) {
+      expect((box as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it("saves but leaves the restart to the person when the running process predates the settings file", async () => {
+    const act = vi.fn(async () => undefined);
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, settingsPendingRestart: true }}
+        local={{
+          mcpServers: async () => ({ ...listed, servers: listed.servers.slice(0, 2) }),
+          updateSettings: async (_id, settings) => ({ ...agent, ...settings }),
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/每个新会话开局约 40 万 token/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /rea/ }));
+    expect(screen.getByText(/每个新会话开局约 5.2 万 token/)).toBeTruthy();
+    // 重启会打断正在执行的任务：只存，提示人点「重启」
+    expect(await screen.findByText("已保存。点上面的「重启」后生效。")).toBeTruthy();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("picks the model from the runtime's list, accepts a typed one and goes back to the default", async () => {
+    const models = vi.fn(async () => modelList);
+    const updateSettings = vi.fn(async (_id: string, settings: { model?: string | null }) => ({
+      ...agent,
+      model: settings.model ?? null,
+    }));
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const picker = await screen.findByRole("combobox", { name: "模型" });
+    await waitFor(() => expect(picker.textContent).toContain("运行时默认"));
+
+    fireEvent.click(picker);
+    // 运行时默认那一项写明现在实际是哪个模型
+    expect(screen.getByRole("option", { name: /运行时默认.*现在是 GPT A/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /^gpt-b/ }));
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(agent.id, { model: "gpt-b" }));
+    expect(await screen.findByText(/^已保存。从下一次回复开始生效/)).toBeTruthy();
+
+    // 手填：打字时不存，按回车才存；离开输入框时同样的值不再发一次
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /^手动输入/ }));
+    const typed = screen.getByRole("textbox", { name: "模型名" });
+    fireEvent.change(typed, { target: { value: " my/custom-model " } });
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(typed, { key: "Enter" });
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { model: "my/custom-model" }),
+    );
+    await waitFor(() => expect((typed as HTMLInputElement).value).toBe("my/custom-model"));
+    fireEvent.blur(typed);
+    await screen.findByText(/^已保存。/);
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /^运行时默认/ }));
+    await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { model: null }));
+
+    // 刷新：让 Server 重新拉一次
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(models).toHaveBeenLastCalledWith(agent.id, true));
+  });
+
+  it("picks a reasoning effort that follows the chosen model and saves it with the model", async () => {
+    const codexModels: LocalAgentModelsResponse = {
+      source: "runtime",
+      models: [
+        { id: "gpt-a", isDefault: true, efforts: ["low", "high"], defaultEffort: "high" },
+        { id: "gpt-b", efforts: ["xhigh"], defaultEffort: "xhigh" },
+      ],
+      efforts: ["none", "minimal", "low", "medium", "high", "xhigh"],
+      // ~/.codex/config.toml 没设 model_reasoning_effort：跟随 CLI 就是模型的默认档
+      cliEffort: { layers: [], fallback: "model" },
+    };
+    const updateSettings = vi.fn(
+      async (_id: string, settings: { model?: string | null; effort?: string | null }) => {
+        current = { ...current, ...settings };
+        return current;
+      },
+    );
+    let current: LocalAgent = { ...agent, provider: "codex" };
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "codex" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => codexModels,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const effort = await screen.findByRole("combobox", { name: "思考强度" });
+    // 不指定时直接写出 CLI 会用哪一档
+    expect(effort.textContent).toBe("高 · high（跟随 CLI）");
+    fireEvent.click(effort);
+    // 运行时默认模型 gpt-a 只有 low、high 两档，并写明默认档
+    expect(
+      screen.getByRole("option", {
+        name: /跟随 CLI：现在是 高 · high.*配置里没设，用 gpt-a 的默认档/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /xhigh/ })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: /^低 · low/ }));
+    // 只发改了的那一项：审计只记「思考强度」这一笔
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { effort: "low" }),
+    );
+
+    // 换到 gpt-b：low 它不支持，跟着换成它支持的档，和模型一起存，不留跑不起来的组合
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /^gpt-b/ }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, {
+        model: "gpt-b",
+        effort: "xhigh",
+      }),
+    );
+    expect(screen.queryByText(/当前模型不支持/)).toBeNull();
+    expect(screen.getByRole("combobox", { name: "思考强度" }).textContent).toContain("xhigh");
+  });
+
+  it("shows a loading line while the model list is read, with the effort field already in place", async () => {
+    let resolve: (value: LocalAgentModelsResponse) => void = () => undefined;
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "copilot", effort: "max" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: vi.fn(),
+          rename: vi.fn(),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: () => new Promise((done) => (resolve = done)),
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "模型与思考强度" })).toBeTruthy();
+    expect(screen.getByText(/正在向 CLI 读取模型列表/)).toBeTruthy();
+    const effort = screen.getByRole("combobox", { name: "思考强度" });
+    expect(effort.hasAttribute("disabled")).toBe(true);
+    expect(effort.textContent).toContain("max");
+    resolve({
+      source: "runtime",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      models: [{ id: "gemini", isDefault: true, efforts: ["low", "xhigh"] }],
+    });
+    await waitFor(() => expect(screen.queryByText(/正在向 CLI 读取模型列表/)).toBeNull());
+    // 已存的 max 新列表里没有：留着并提示，让人自己换
+    expect(screen.getByText(/当前模型不支持 max/)).toBeTruthy();
+  });
+
+  it("hides the reasoning effort for runtimes that cannot switch it", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "opencode" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.findByRole("combobox", { name: "模型" });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("运行时默认"),
+    );
+    expect(screen.queryByRole("combobox", { name: "思考强度" })).toBeNull();
+  });
+
+  it("shows the model the last turn in this room actually used, even on the runtime default", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        lastModel={{ id: "claude-opus-5-5", effort: "high", at: "2026-11-26T00:00:00.000Z" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const note = await screen.findByText(/这个房间上一轮实际用的是/);
+    expect(note.textContent).toContain("Opus 5.5（claude-opus-5-5）");
+    expect(note.textContent).toContain("思考强度");
+  });
+
+  it("sets Claude's auto-compact threshold and cache duration, defaulting to 400k", async () => {
+    let current: LocalAgent = agent;
+    const updateSettings = vi.fn(
+      async (
+        _id: string,
+        settings: { compactWindow?: number | "auto" | null; cacheTtl?: "5m" | "1h" | null },
+      ) => {
+        current = { ...current, ...settings };
+        return current;
+      },
+    );
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const compact = await screen.findByRole("combobox", { name: "自动压缩" });
+    // 没设过：显示默认 40 万；缓存时长跟随 Claude Code
+    expect(compact.textContent).toContain("40 万 token（默认）");
+    const ttl = screen.getByRole("combobox", { name: "缓存时长" });
+    expect(ttl.textContent).toContain("跟随 Claude Code（默认）");
+    // 不是主 Agent：不提示按 1 小时
+    expect(screen.queryByRole("note")).toBeNull();
+
+    fireEvent.click(ttl);
+    fireEvent.click(screen.getByRole("option", { name: /^1 小时/ }));
+    // 选 1 小时：注明写缓存更贵，并且立即保存
+    expect(screen.getByRole("note").textContent).toContain("1.25 倍变成 2 倍");
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { cacheTtl: "1h" }),
+    );
+    fireEvent.click(compact);
+    fireEvent.click(screen.getByRole("option", { name: /^自定义/ }));
+    // 选「自定义…」先不存，等填好数字
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const custom = screen.getByRole("spinbutton", { name: "自定义压缩阈值（token）" });
+    fireEvent.change(custom, { target: { value: "50000" } });
+    fireEvent.blur(custom);
+    expect(screen.getByText(/填 100,000～2,000,000 之间的整数/)).toBeTruthy();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    fireEvent.change(custom, { target: { value: "300000" } });
+    fireEvent.keyDown(custom, { key: "Enter" });
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { compactWindow: 300_000 }),
+    );
+    expect(await screen.findByText(/^已保存。从下一次回复开始生效/)).toBeTruthy();
+    // 存好了还留在自定义框里
+    expect(screen.getByRole("spinbutton", { name: "自定义压缩阈值（token）" })).toBeTruthy();
+
+    // 改回默认档：存成「没设过」
+    fireEvent.click(screen.getByRole("combobox", { name: "自动压缩" }));
+    fireEvent.click(screen.getByRole("option", { name: /40 万 token（默认）/ }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { compactWindow: null }),
+    );
+    expect(updateSettings).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells that the room's lead agent caches for 1 hour when following Claude Code", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        lead
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const ttl = await screen.findByRole("combobox", { name: "缓存时长" });
+    expect(screen.getByRole("note").textContent).toContain("本房间的主 Agent");
+    fireEvent.click(ttl);
+    expect(screen.getByRole("option", { name: /跟随 Claude Code/ }).textContent).toContain(
+      "主 Agent 默认 1 小时",
+    );
+    // 人手动选了 5 分钟：以人选的为准，不再提示
+    fireEvent.click(screen.getByRole("option", { name: /^5 分钟/ }));
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("only shows the context settings for Claude", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "codex" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.findByRole("combobox", { name: "模型" });
+    expect(screen.queryByRole("combobox", { name: "自动压缩" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "缓存时长" })).toBeNull();
+  });
+
+  it("shows why the model list could not be fetched and still allows typing one", async () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, model: "legacy-model" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => ({
+            source: "preset",
+            models: [],
+            efforts: [],
+            error: "spawn codex ENOENT",
+          }),
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/没能从运行时拉到模型列表（spawn codex ENOENT）/)).toBeTruthy();
+    // 设置里的模型不在列表里：直接显示在手填框里
+    expect((screen.getByRole("textbox", { name: "模型名" }) as HTMLInputElement).value).toBe(
+      "legacy-model",
+    );
+  });
+
+  it("rolls a failed save back to the saved value and says why", async () => {
+    const updateSettings = vi.fn(async () => {
+      throw new Error("设置文件写不进去");
+    });
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const steer = screen.getByRole("checkbox", { name: /人发的消息自动引导/ }) as HTMLInputElement;
+    fireEvent.click(steer);
+    expect(steer.checked).toBe(true);
+    expect(await screen.findByText("保存失败：设置文件写不进去。已恢复原来的设置。")).toBeTruthy();
+    expect(steer.checked).toBe(false);
+
+    const picker = await screen.findByRole("combobox", { name: "模型" });
+    await waitFor(() => expect(picker.textContent).toContain("运行时默认"));
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: /^gpt-b/ }));
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("运行时默认"),
+    );
+  });
+
+  it("sends one save at a time and only the latest of quick changes", async () => {
+    const calls: Array<{ settings: { mcpDisabled?: string[] }; resolve: () => void }> = [];
+    let current: LocalAgent = agent;
+    const updateSettings = vi.fn(
+      (_id: string, settings: { mcpDisabled?: string[] }) =>
+        new Promise<LocalAgent>((resolve) => {
+          calls.push({
+            settings,
+            resolve: () => {
+              current = { ...current, ...settings };
+              resolve(current);
+            },
+          });
+        }),
+    );
+    render(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const rea = await screen.findByRole("checkbox", { name: /rea/ });
+    const chrome = screen.getByRole("checkbox", { name: /chrome-devtools/ });
+    fireEvent.click(rea);
+    expect(await screen.findByText("保存中…")).toBeTruthy();
+    // 第一个还没回来：后面几下只记最新的一次
+    fireEvent.click(chrome);
+    fireEvent.click(rea);
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    calls[0]!.resolve();
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(2));
+    expect(calls[1]!.settings).toEqual({ mcpDisabled: ["chrome-devtools"] });
+    calls[1]!.resolve();
+    expect(await screen.findByText(/^已保存。/)).toBeTruthy();
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    expect((rea as HTMLInputElement).checked).toBe(true);
+    expect((chrome as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("formats token counts", () => {
+    expect(formatTokens(800)).toBe("800");
+    expect(formatTokens(12_000)).toBe("1.2 万");
+    expect(formatTokens(350_000)).toBe("35 万");
+  });
+
+  it("restarts or stops the agent right from its settings, and starts it again once stopped", async () => {
+    const act = vi.fn(async () => undefined);
+    const props = {
+      mcpServers: vi.fn(async () => listed),
+      updateSettings: vi.fn(async () => agent),
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act,
+      canManage: true,
+      logs: vi.fn(async () => ["[hive] 已加入 #build"]),
+      remove: vi.fn(async () => undefined),
+      models: vi.fn(async () => modelList),
+    };
+    const { rerender } = render(
+      <AgentSettingsDialog agent={agent} local={props} onClose={() => undefined} />,
+    );
+    expect(screen.getByText("运行中 · 版本未上报 · 空闲")).toBeTruthy();
+    // 「重启」等它空闲；「立即重启」要先确认
+    expect(screen.getByRole("button", { name: "立即重启" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重启" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith(agent.id, "restart"));
+    fireEvent.click(screen.getByRole("button", { name: "下线" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith(agent.id, "stop"));
+
+    rerender(
+      <AgentSettingsDialog
+        agent={{ ...agent, status: "stopped" }}
+        local={props}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "重启" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "启动" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith(agent.id, "start"));
+
+    // 日志和删除也在这里（不再单独放一块本机 Agent 列表）
+    fireEvent.click(screen.getByRole("button", { name: "日志" }));
+    expect(await screen.findByText(/已加入 #build/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    const confirm = screen.getByRole("alert");
+    fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(props.remove).toHaveBeenCalledWith(agent.id));
+  });
+
+  it("换新会话：不用下线，点了说明结果；已安排时变灰、换好后恢复；失败的原因留在弹窗里；不在房间里就不给这个按钮", async () => {
+    let outcome: boolean | Error = false;
+    const onNewSession = vi.fn(async () => {
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    });
+    const props = {
+      mcpServers: vi.fn(async () => listed),
+      updateSettings: vi.fn(async () => agent),
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act: vi.fn(async () => undefined),
+      canManage: true,
+      logs: vi.fn(async () => []),
+      remove: vi.fn(async () => undefined),
+      models: vi.fn(async () => modelList),
+    };
+    const { rerender } = render(
+      <AgentSettingsDialog agent={agent} local={props} onClose={() => undefined} />,
+    );
+    // 不在房间里打开的（没有传换新会话的入口）：不给这个按钮
+    expect(screen.queryByRole("button", { name: "换新会话" })).toBeNull();
+
+    const dialog = (pending: boolean) => (
+      <AgentSettingsDialog
+        agent={agent}
+        local={props}
+        newSessionPending={pending}
+        onNewSession={onNewSession}
+        onClose={() => undefined}
+      />
+    );
+    rerender(dialog(false));
+    // 空闲：马上换好
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    await waitFor(() => expect(onNewSession).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("已换新会话：下一轮从新会话开始，聊天记录都保留。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // 它手上有任务：已安排，做完再换；这期间不能再点
+    outcome = true;
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    await waitFor(() => expect(onNewSession).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByText("已安排换新会话：手上的任务都做完就换，之后从新会话开始。"),
+    ).toBeTruthy();
+    // 按钮只写「已安排」，安排了什么写在下面那行里：这一行不会比平时宽
+    expect((screen.getByRole("button", { name: "已安排" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    // 服务端也标了已安排，手上的任务做完后清掉：按钮恢复
+    rerender(dialog(true));
+    rerender(dialog(false));
+    expect(screen.getByText("已换新会话：下一轮从新会话开始，聊天记录都保留。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // 不在线这类原因：留在弹窗里，按钮还能再点
+    outcome = new Error("rd-claude 现在不在线，启动它之后再换新会话。");
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("现在不在线");
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("changes access with the same three levels as joining, prefilling the room workspace and waiting for a busy turn", async () => {
+    const readOnly = { ...agent, access: "read-only", cwd: null, busy: true } as LocalAgent;
+    const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({
+      ...readOnly,
+      ...settings,
+      accessPendingRestart: true,
+      restartWhenIdle: true,
+    }));
+    const props = {
+      mcpServers: vi.fn(async () => listed),
+      updateSettings,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act: vi.fn(async () => undefined),
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      models: async () => modelList,
+    };
+    const { rerender } = render(
+      <AgentSettingsDialog
+        agent={readOnly}
+        local={props}
+        roomWorkspace="/work/web"
+        onClose={() => undefined}
+      />,
+    );
+    const group = screen.getByRole("radiogroup", { name: "权限" });
+    const radios = within(group).getAllByRole("radio");
+    // 顺序、文案和接入时第 2 步一样，「推荐」在完全访问上
+    expect(radios.map((radio) => radio.querySelector("strong")?.textContent)).toEqual([
+      "只读",
+      "工作区",
+      "完全访问",
+    ]);
+    expect(radios[2]!.textContent).toContain("推荐");
+    expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+    // 只读没有工作目录，也没有保存按钮
+    expect(screen.queryByRole("textbox", { name: "工作目录" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "保存并重启" })).toBeNull();
+
+    // 方向键和点选一样只选中，不自动保存；工作目录先填房间工作区
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(radios[2]!);
+    const cwd = screen.getByRole("textbox", { name: "工作目录" }) as HTMLInputElement;
+    expect(cwd.value).toBe("/work/web");
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // 取消：回到原来的档位
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(radios[2]!);
+    fireEvent.change(screen.getByRole("textbox", { name: "工作目录" }), {
+      target: { value: "~/project" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存并重启" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(agent.id, { access: "full", cwd: "~/project" }),
+    );
+    rerender(
+      <AgentSettingsDialog
+        agent={await updateSettings.mock.results[0]!.value}
+        local={props}
+        roomWorkspace="/work/web"
+        onClose={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/新权限在这一轮结束后生效/)).toBeTruthy();
+  });
+
+  it("shows the access of a stopped agent, saves without restarting it, and keeps it read-only without management access", async () => {
+    const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({
+      ...agent,
+      status: "stopped" as const,
+      ...settings,
+    }));
+    const props = {
+      mcpServers: vi.fn(async () => listed),
+      updateSettings,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act: vi.fn(async () => undefined),
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      models: async () => modelList,
+    };
+    const stopped = { ...agent, status: "stopped" } as LocalAgent;
+    const { rerender } = render(
+      <AgentSettingsDialog agent={stopped} local={props} onClose={() => undefined} />,
+    );
+    const group = screen.getByRole("radiogroup", { name: "权限" });
+    fireEvent.click(within(group).getByRole("radio", { name: /只读/ }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(agent.id, { access: "read-only" }),
+    );
+    expect(await screen.findByText("已保存，下次启动时按新权限运行。")).toBeTruthy();
+    expect(props.act).not.toHaveBeenCalled();
+
+    rerender(
+      <AgentSettingsDialog
+        agent={agent}
+        local={{ ...props, canManage: false }}
+        onClose={() => undefined}
+      />,
+    );
+    for (const radio of within(screen.getByRole("radiogroup", { name: "权限" })).getAllByRole(
+      "radio",
+    )) {
+      expect((radio as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+});

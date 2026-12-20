@@ -1,0 +1,1255 @@
+/* 「Agent 运行时」顶上的 MCP 与技能总览 */
+.runtime-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runtime-overview-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.runtime-overview h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.runtime-overview .runtime-config-tabs {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.runtime-skills-filter {
+  flex: 0 1 220px;
+  margin-left: auto;
+}
+
+.runtime-skills .runtime-skills-filter {
+  margin-left: 0;
+  flex: none;
+  max-width: 320px;
+}
+
+/* position: relative 让格子里的 sr-only 说明以它为定位框，不把外面的弹窗撑出横向滚动 */
+.runtime-overview-scroll {
+  position: relative;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.runtime-overview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.runtime-overview-table th,
+.runtime-overview-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-light);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.runtime-overview-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-panel, var(--bg-main));
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.runtime-overview-table th[scope="row"],
+.runtime-overview-table thead th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: 240px;
+  background: var(--bg-panel, var(--bg-main));
+  text-align: left;
+}
+
+.runtime-overview-table thead th:first-child {
+  z-index: 2;
+}
+
+.runtime-overview-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.runtime-overview-table th[scope="row"] small.error {
+  display: block;
+  white-space: normal;
+  color: var(--danger);
+}
+
+.runtime-overview-toggle {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.runtime-overview-toggle input[type="checkbox"] {
+  margin: 0;
+}
+
+.runtime-overview-cell.unsupported,
+.runtime-overview-na {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+.runtime-overview-add {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.runtime-skills-filter + .runtime-overview-add {
+  margin-left: 0;
+}
+
+.runtime-overview-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.runtime-overview-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--text-sm);
+}
+
+.runtime-overview-targets legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.runtime-overview-targets label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* 配置面板里的「技能」 */
+.runtime-skill-desc {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: normal;
+}
+
+.runtime-skill-viewer {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.runtime-skill-viewer pre {
+  max-height: 320px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle, var(--bg-main));
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.runtime-skill-dirs {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.runtime-skill-dirs ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.runtime-skill-viewer small {
+  flex-basis: auto;
+}
+
+/* 「MCP 与技能」大面板（runtime-hub.tsx） */
+.runtime-hub-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.runtime-hub-tabs button {
+  padding: 6px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.runtime-hub-tabs button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.runtime-hub-tabs button.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.runtime-hub-body {
+  padding-top: 16px;
+  font-size: var(--text-base);
+}
+
+.runtime-hub .runtime-overview {
+  gap: 12px;
+}
+
+.runtime-hub .runtime-overview-intro {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: 1.6;
+}
+
+.runtime-hub .runtime-config-tabs button {
+  padding: 5px 14px;
+  font-size: var(--text-sm);
+}
+
+.runtime-hub .runtime-overview-scroll {
+  max-height: none;
+}
+
+.runtime-hub .runtime-overview-table {
+  font-size: var(--text-base);
+}
+
+.runtime-hub .runtime-overview-table th,
+.runtime-hub .runtime-overview-table td {
+  padding: 10px 12px;
+}
+
+.runtime-hub .settings-note {
+  font-size: var(--text-base);
+}
+
+/* 发现 / 安装：卡片商店 */
+.runtime-store {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.runtime-store-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+}
+
+.runtime-store-search {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+.runtime-store-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.runtime-store-categories button {
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.runtime-store-categories button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.runtime-store-categories button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.runtime-store-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runtime-store-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xl);
+  background: var(--bg-main);
+  transition: border-color var(--duration-fast) ease-out;
+}
+
+.runtime-store-card:hover {
+  border-color: var(--border);
+}
+
+.runtime-store-card-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.runtime-store-card-head > div,
+.runtime-drawer-head > div {
+  min-width: 0;
+}
+
+.runtime-store-card h4,
+.runtime-drawer-head h3 {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-store-card small,
+.runtime-drawer-head small {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.runtime-store-card p {
+  flex: 1;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: 1.55;
+}
+
+.runtime-store-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: hsl(var(--store-hue) 62% 46%);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.runtime-store-icon.large {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  font-size: 21px;
+}
+
+.runtime-store-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.runtime-store-tags span {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.runtime-store-card-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+}
+
+.runtime-store-installed {
+  color: var(--success);
+  font-size: var(--text-sm);
+}
+
+.runtime-store-empty,
+.runtime-store-foot {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 安装抽屉：从大面板右边滑出，只盖住面板 */
+.runtime-drawer-layer {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.runtime-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: var(--bg-scrim);
+  cursor: default;
+  animation: fade-in var(--duration) ease-out;
+}
+
+.runtime-drawer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100%);
+  height: 100%;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
+  outline: none;
+  animation: runtime-drawer-in var(--duration) var(--ease-out);
+}
+
+@keyframes runtime-drawer-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+.runtime-drawer-head {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  align-items: center;
+  padding: 18px 14px 16px 24px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.runtime-drawer-head > div {
+  flex: 1;
+}
+
+.runtime-drawer-close svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.runtime-drawer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  padding: 18px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: var(--text-base);
+  line-height: 1.6;
+}
+
+.runtime-drawer-desc,
+.runtime-drawer-requires {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.runtime-drawer-requires {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--text);
+}
+
+.runtime-drawer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.runtime-drawer-form section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.runtime-drawer-form h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.runtime-drawer-nothing {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.runtime-drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-drawer-field > span {
+  color: var(--text);
+}
+
+.runtime-drawer-field em {
+  color: var(--danger);
+  font-style: normal;
+}
+
+.runtime-drawer-field small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-drawer-field a,
+.runtime-drawer-details a {
+  width: fit-content;
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+
+.runtime-drawer-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.runtime-drawer-targets button {
+  padding: 7px 14px 7px 34px;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  cursor: pointer;
+}
+
+/* 左边的小圆点表示开关：开着是实心勾 */
+.runtime-drawer-targets button::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--border-heavy);
+  border-radius: 50%;
+  transform: translateY(-50%);
+}
+
+.runtime-drawer-targets button[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.runtime-drawer-targets button[aria-checked="true"]::before {
+  border-color: var(--accent);
+  background: var(--accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 8.2 2.6 2.6L12 5.4' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 12px no-repeat;
+}
+
+.runtime-drawer-why,
+.runtime-drawer-details {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-drawer-why summary,
+.runtime-drawer-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.runtime-drawer-why ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.runtime-drawer-details {
+  padding-top: 4px;
+  border-top: 1px solid var(--border-light);
+}
+
+.runtime-drawer-details dl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 0;
+}
+
+.runtime-drawer-details dt {
+  margin-top: 6px;
+  color: var(--text);
+}
+
+.runtime-drawer-details dd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+
+.runtime-drawer-details code {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.runtime-drawer-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.runtime-drawer-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 14px 24px;
+  border-top: 1px solid var(--border-light);
+}
+
+.runtime-drawer-note {
+  flex: 1 1 200px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-drawer-done {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.runtime-drawer-success,
+.runtime-drawer-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+}
+
+.runtime-drawer-success {
+  background: var(--success-soft);
+}
+
+.runtime-drawer-success strong {
+  color: var(--success);
+}
+
+.runtime-drawer-failed {
+  background: var(--danger-soft);
+}
+
+.runtime-drawer-failed strong {
+  color: var(--danger);
+}
+
+.runtime-drawer-success p,
+.runtime-drawer-failed p {
+  margin: 0;
+  color: var(--text);
+}
+
+.runtime-drawer-restarts {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.runtime-drawer-restarts li.ok strong {
+  color: var(--success);
+}
+
+.runtime-drawer-restarts li.skip strong {
+  color: var(--warning);
+}
+
+.runtime-drawer-restarts li.error {
+  color: var(--danger);
+}
+
+/* 装好后测能不能用：一行状态，有问题时给原因和「再测一次」 */
+.runtime-drawer-try {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.runtime-drawer-try input {
+  margin-top: 3px;
+}
+
+.runtime-drawer-try span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.runtime-drawer-try small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-drawer-check {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 12px 16px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.runtime-drawer-check.idle {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.runtime-drawer-check.problem {
+  border-color: transparent;
+  background: var(--warning-soft);
+}
+
+.runtime-drawer-check p {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.runtime-drawer-check small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-check-status {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-weight: 600;
+}
+
+.runtime-drawer-check.ok .runtime-check-status {
+  color: var(--success);
+}
+
+.runtime-drawer-check.problem .runtime-check-status {
+  color: var(--warning);
+}
+
+.runtime-check-mark {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.runtime-check-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border);
+  border-top-color: var(--text-secondary);
+  border-radius: 50%;
+  animation: runtime-check-spin 0.8s linear infinite;
+}
+
+@keyframes runtime-check-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runtime-check-spinner {
+    animation: none;
+  }
+}
+
+/* 已安装表：只有出了问题的那一行在名字旁边标出来，正常的什么都不显示 */
+.runtime-overview-name-cell {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.runtime-overview-problem {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+/* 表格行里的小按钮：和勾选框一样高，有问题的那行不比别的行高 */
+.runtime-overview-name-cell .btn.btn {
+  --btn-height: 20px;
+  --btn-pad: 6px;
+  flex: none;
+}
+
+/* 窄屏：名字单独一行，状态和「再测一次」放在下面，名字不被挤没 */
+@media (max-width: 720px) {
+  .runtime-overview-name-cell {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .runtime-overview-name-cell > .runtime-overview-name {
+    flex-basis: 100%;
+  }
+}
+
+/* 从角标点进来时定位到的那一行：底色叠在不透明底上，粘住的名字列不透出后面的格子 */
+.runtime-overview-table tr.focused th[scope="row"],
+.runtime-overview-table tr.focused td {
+  background:
+    linear-gradient(var(--warning-soft), var(--warning-soft)), var(--bg-panel, var(--bg-main));
+}
+
+@media (max-width: 720px) {
+  .runtime-store-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .runtime-store-search {
+    max-width: none;
+  }
+
+  .runtime-drawer-head {
+    padding-left: 16px;
+  }
+
+  .runtime-drawer-body,
+  .runtime-drawer-foot {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}
+
+/* 发现 / 安装 → 技能（runtime-skill-store.tsx） */
+.runtime-hub-kinds {
+  margin-bottom: 16px;
+}
+
+.skill-store-start {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text-secondary);
+}
+
+.skill-store-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.skill-store-start p,
+.skill-store-count {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.skill-store-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  list-style: none;
+}
+
+.skill-store-row {
+  display: grid;
+  /* 每行各自是 grid：安装量、已装两列给固定宽，上下对齐 */
+  grid-template-columns: auto minmax(0, 1fr) 104px 150px auto;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+}
+
+.skill-store-row + .skill-store-row {
+  border-top: 1px solid var(--border-light);
+}
+
+.skill-store-row:hover {
+  background: var(--bg-hover);
+}
+
+.skill-store-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.skill-store-main strong,
+.skill-store-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-store-main strong {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+.skill-store-main small {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.skill-store-badge {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+}
+
+.skill-store-installs {
+  text-align: right;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.runtime-drawer.wide {
+  width: min(640px, 100%);
+}
+
+.skill-drawer-origin {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--success-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.skill-drawer-origin.warn {
+  background: var(--warning-soft);
+}
+
+.skill-drawer-origin a {
+  color: var(--accent);
+}
+
+.skill-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skill-drawer-section h4,
+.skill-drawer-md summary {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.skill-drawer-md summary {
+  cursor: pointer;
+}
+
+.skill-drawer-warn {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--text-sm);
+}
+
+.skill-drawer-files {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.skill-drawer-files li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+}
+
+.skill-drawer-files li + li {
+  border-top: 1px solid var(--border-light);
+}
+
+.skill-drawer-files code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.skill-drawer-files li.skipped code {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+.skill-drawer-tags {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+}
+
+.skill-drawer-tags em {
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-style: normal;
+}
+
+.skill-drawer-tags em.script {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.skill-drawer-tags em.binary {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.skill-drawer-tags small {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-drawer-md pre {
+  max-height: 320px;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-drawer-targets-note,
+.skill-drawer-results {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.skill-drawer-targets-note li.muted {
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 720px) {
+  .skill-store-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .skill-store-installs,
+  .skill-store-row > .runtime-store-installed,
+  .skill-store-row > span:empty {
+    display: none;
+  }
+}
+
+/* 要在浏览器里登录的远程 MCP：每个 CLI 一行，没登录的给登录命令（安装抽屉、「已安装」表都用） */
+.mcp-signin {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.mcp-signin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-signin-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mcp-signin-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.mcp-signin-head strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mcp-signin-state {
+  color: var(--text-secondary);
+}
+
+.mcp-signin-row.ok .runtime-check-mark {
+  color: var(--success);
+}
+
+.mcp-signin-row.needed .runtime-check-mark,
+.mcp-signin-row.failed .runtime-check-mark {
+  color: var(--warning);
+}
+
+.mcp-signin-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 4px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+/* 命令和按钮缩进到 CLI 名字下面 */
+.mcp-signin-action,
+.mcp-signin .mcp-signin-reason {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.mcp-signin-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 窄的时候命令占满一行、「在终端登录」换到下一行，命令不被截断 */
+.mcp-signin-action .cli-copy-command {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.mcp-signin .mcp-signin-reason,
+.mcp-signin .mcp-signin-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.mcp-signin .mcp-signin-note.error {
+  color: var(--danger);
+}
+
+/* 「已安装」表：还有 CLI 没登录时，那一行下面多一行登录方法；横向滚动时贴着左边不跟着滚走 */
+.runtime-overview-table tr.with-signin > th,
+.runtime-overview-table tr.with-signin > td {
+  border-bottom: none;
+}
+
+.runtime-overview-table .runtime-overview-signin-row > td {
+  padding-top: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+.runtime-overview-signin {
+  position: sticky;
+  left: 8px;
+  box-sizing: border-box;
+  /* 表比屏幕宽、横向能滚时，100% 是整张表的宽度：再按屏幕宽限一下，免得右边被裁掉 */
+  width: min(520px, 100%, calc(100vw - 56px));
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+}

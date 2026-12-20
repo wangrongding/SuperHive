@@ -1,0 +1,697 @@
+/* 窗口底部的状态栏：左边是状态，右边是常用的快捷设置；低调、不抢主界面（参考 VS Code / Orca，高 26px） */
+.status-bar {
+  container: status-bar / inline-size;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-top: 1px solid var(--border-light);
+  background: var(--bg-sidebar);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.status-bar-group {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.status-bar-group.start {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.status-bar-group.end {
+  flex: 0 0 auto;
+}
+
+.status-item {
+  min-width: 0;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-item:hover,
+.status-item.active {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.status-item > svg,
+.status-theme-glyph {
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.status-theme-glyph {
+  display: inline-flex;
+}
+
+.status-theme-glyph svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.status-item-label {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 出了问题的个数：只在大于 0 时出现 */
+.status-item-badge {
+  flex: none;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--warning);
+  color: var(--bg-main);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-item-meta {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.status-item-meta::before {
+  content: "·";
+  margin-right: 5px;
+  font-family: var(--font-sans);
+}
+
+.status-connection .status-item-meta::before {
+  content: none;
+}
+
+.status-item-meta.warning,
+.status-item.warning {
+  color: var(--warning);
+}
+
+/* 桌面端没等到开发版、用自己的数据另起了一个：Hive 后面跟一句「桌面端自带」（整项是 warning 色） */
+.status-connection-own::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--text-tertiary);
+}
+
+/* 桌面端比 Server 旧（不挡）：跟在后面的那句用次要文字色，不像 Server 落后那样标黄 */
+.status-item.info .status-connection-own {
+  color: var(--text-secondary);
+}
+
+.status-item.danger {
+  color: var(--danger);
+}
+
+.status-item .key-combo kbd {
+  min-width: 14px;
+  height: 15px;
+  padding: 0 3px;
+  border-width: 1px;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  line-height: 13px;
+}
+
+.status-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.status-dot.ok {
+  background: var(--success);
+}
+
+.status-dot.pending {
+  background: var(--warning);
+  opacity: 0.75;
+}
+
+.status-dot.warning {
+  background: var(--warning);
+}
+
+.status-dot.danger {
+  background: var(--danger);
+}
+
+/*
+ * IM 能更新授权：渠道名后面跟一句主题色的「可更新授权」，图标右上角一个主题色小点；
+ * 比「要处理」的橙字加角标低一档。窄屏只剩图标时靠小点看出来
+ */
+.status-im-hint {
+  color: var(--accent);
+}
+
+.status-im-hint::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--text-tertiary);
+}
+
+.status-im-mark {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+
+.status-im-mark > svg {
+  opacity: 0.85;
+}
+
+.status-im-pip {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+
+/* 桌面端新版本：沿用更新弹窗，入口换成状态栏的样子 */
+.desktop-update-status .desktop-update-dot {
+  display: inline-flex;
+  color: var(--success);
+}
+
+/* ---------- 向上弹出的小面板 ---------- */
+.status-popover {
+  position: fixed;
+  z-index: 1100;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: min(480px, calc(100dvh - 60px));
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  color: var(--text);
+  font-size: var(--text-sm);
+  outline: none;
+  animation: status-popover-in 120ms ease-out;
+}
+
+@keyframes status-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-popover {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .status-popover {
+  animation: none;
+}
+
+.status-popover-title {
+  margin: 2px 6px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.status-popover-section + .status-popover-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-light);
+}
+
+.status-popover-section h3 {
+  margin: 4px 6px 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+.status-choice {
+  display: grid;
+}
+
+.status-choice button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px 4px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-choice button:hover,
+.status-choice button:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.status-choice button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.status-choice-check {
+  width: 16px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.status-choice-text {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+
+.status-choice-text small {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  white-space: normal;
+}
+
+.status-popover-note {
+  margin: 4px 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.status-popover-note.pre {
+  white-space: pre-line;
+  color: var(--text-tertiary);
+}
+
+.status-popover-note.error {
+  color: var(--danger);
+}
+
+/* 版本偏差（见 version-skew.ts）：一段说明 + 出口（换成自带的 / 复制命令 / 检查更新），左边对齐排成一列 */
+.status-skew {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 6px 8px 4px;
+}
+
+.status-skew .status-popover-note {
+  margin: 0;
+}
+
+.status-skew .cli-copy-command {
+  width: 100%;
+}
+
+.status-skew .cli-copy-command .agent-cli-command {
+  display: block;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 老版本 Server 不说安装方式：npx 起的、全局装的各一条 */
+.status-skew-legacy {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+}
+
+.status-popover .mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.status-popover-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--border-light);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-popover-link:hover,
+.status-popover-link:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+  outline: none;
+}
+
+.status-popover-link.subtle {
+  display: grid;
+  justify-content: start;
+  gap: 2px;
+  margin-top: 0;
+  color: var(--text-tertiary);
+}
+
+.status-popover-link.subtle small {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.status-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 4px 8px;
+  font-size: var(--text-xs);
+}
+
+.status-facts dt {
+  color: var(--text-tertiary);
+}
+
+.status-facts dd {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text);
+}
+
+.status-facts dd.warning {
+  color: var(--warning);
+}
+
+.status-meter {
+  width: 80px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  /* 跟着文字色走：深色主题里 --bg-muted 和弹层底色几乎一样，进度条底色就看不见了 */
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.status-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.status-meter.warning span {
+  background: var(--warning);
+}
+
+.status-switches .settings-switch-row {
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.status-switches .settings-switch-row:hover,
+.status-switches .settings-switch-row:focus-visible {
+  background: var(--bg-hover);
+}
+
+/* ---------- 宽度不够时逐级收起 ---------- */
+@container status-bar (max-width: 1100px) {
+  .status-item .status-item-text,
+  .status-lead .status-item-meta {
+    display: none;
+  }
+}
+
+@container status-bar (max-width: 900px) {
+  .status-proxy .status-item-label,
+  .status-keep-awake .status-item-label,
+  .status-notifications .status-item-label,
+  .status-im .status-item-label,
+  .status-owner-password .status-item-label,
+  .status-connection .status-item-meta,
+  .status-connection-own {
+    display: none;
+  }
+}
+
+@container status-bar (max-width: 640px) {
+  .status-lead,
+  .status-send {
+    display: none;
+  }
+}
+
+/* 手机和很窄的窗口：不显示状态栏，这些设置都还在「设置」里 */
+@media (max-width: 720px) {
+  .status-bar {
+    display: none;
+  }
+}
+
+/*
+ * 选主 Agent 的列表：列表自己限高滚动（约 6.5 项，露半行提示还能往下滚），弹层不跟着滚，
+ * 上面的主 Agent 信息和「切换主 Agent」开关一直看得见。
+ * position: relative 让列表成为里面绝对定位元素的包含块——以前行里的读屏文字（.sr-only）
+ * 绝对定位到弹层上，溢出列表的那些把弹层撑出一大截空白，聚焦当前项时弹层还会滚过去
+ */
+.status-lead-choices {
+  --lead-row: 30px;
+  position: relative;
+  display: grid;
+  max-height: calc(var(--lead-row) * 6.5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.status-lead-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--lead-row);
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-lead-option:hover:not([aria-disabled="true"]),
+.status-lead-option:focus-visible,
+.status-lead-option.active {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+/* 离线的：变灰、不能选（悬停提示写明原因） */
+.status-lead-option[aria-disabled="true"] {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.status-lead-option[aria-disabled="true"] .status-lead-avatar {
+  opacity: 0.5;
+}
+
+.status-lead-option .status-lead-avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 8px;
+}
+
+.status-lead-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-lead-state {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.status-lead-option.busy .status-lead-state {
+  color: var(--warning);
+}
+
+/* 过滤框：小号输入框，占满面板宽度 */
+.status-lead-filter {
+  width: 100%;
+  margin: 2px 0 4px;
+}
+
+/* 自动设的主 Agent：名字后面一个小标签，窄了也不收起 */
+.status-lead-auto {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+/* 没有主 Agent 时的建议人选：一行名字 + 「设为主 Agent」 */
+.status-lead-suggest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.status-lead-suggest > span {
+  display: grid;
+  gap: 2px;
+  font-weight: var(--weight-medium);
+}
+
+.status-lead-suggest small {
+  color: var(--text-tertiary);
+  font-weight: normal;
+  font-size: var(--text-xs);
+}
+
+/* 主 Agent 弹层：「切换主 Agent」开关展开后箭头朝下，列表就在开关下面 */
+.status-lead-toggle svg {
+  transition: transform 120ms ease;
+}
+
+.status-lead-toggle.open svg {
+  transform: rotate(90deg);
+}
+
+.status-lead-switch-list {
+  margin-top: 4px;
+}
+
+/* 上下文一行：进度条 · 百分比 · 用量/阈值 */
+.status-context-line {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  cursor: default;
+}
+
+/* 缓存剩余时间：小标签，临期警示色、过期危险色 */
+.status-cache-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.status-cache-chip.ok {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.status-cache-chip.warning {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+}
+
+.status-cache-chip.expired {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+/* 「换成桌面端自带的 Server？」确认框里的几段说明和开机自启的勾选框（见 takeover-confirm.tsx） */
+.takeover-confirm {
+  display: grid;
+  gap: 10px;
+}
+
+.takeover-confirm-line {
+  display: block;
+}
+
+.takeover-confirm-strong {
+  color: var(--text-primary);
+}
+
+.takeover-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.takeover-confirm-check .checkbox {
+  margin-top: 4px;
+}

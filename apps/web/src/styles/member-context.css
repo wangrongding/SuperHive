@@ -1,0 +1,9 @@
+/* 成员第二行里的上下文和缓存：和角色描述同一行的普通文字。中间的点跟着外面的灰色 */
+.member-context {
+  cursor: default;
+}
+
+/* 上下文那段：快到压缩阈值时变橙。缓存那段只写还剩的时间，过期就不显示，不用提醒 */
+.member-context-size.warning {
+  color: var(--warning);
+}

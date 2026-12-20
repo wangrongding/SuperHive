@@ -1,0 +1,1623 @@
+/* ---------- 限时邀请：有效期选择、邀请弹窗、成员期限与续期、访问入口页 ---------- */
+/* 有效期：与设置页同款的分段选择器（灰色轨道 + 白色滑块），自定义时展开步进器与单位 */
+.duration-picker {
+  display: grid;
+  gap: 10px;
+}
+
+.duration-segments,
+.duration-unit {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  padding: 3px;
+  background: var(--bg-hover);
+}
+
+.duration-segments > button,
+.duration-unit > button {
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 0 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.duration-segments > button:hover,
+.duration-unit > button:hover {
+  color: var(--text);
+}
+
+.duration-segments > button.on,
+.duration-unit > button.on {
+  background: var(--bg-main);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.duration-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  animation: pop-in var(--duration-fast) var(--ease-out);
+}
+
+/*
+ * 自定义时长：<Input> 的前后缀放 −/+（同一个方框），和旁边「小时 / 天」的分段条一样高（38px）。
+ * .control.control 自己定义了 --control-height，要多一层选择器才压得过
+ */
+.duration-custom > .control.duration-stepper {
+  --control-height: 38px;
+  --control-pad: 4px;
+  width: 128px;
+}
+
+.duration-stepper-step {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+}
+
+.duration-stepper-step:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.duration-stepper-step:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.duration-unit {
+  width: 120px;
+}
+
+.duration-preview {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* ---------- 邀请弹窗 ---------- */
+.invite-dialog {
+  position: relative;
+  width: min(var(--dialog-width), 100%);
+  max-height: var(--dialog-max-height);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: var(--radius-2xl);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-dialog);
+  animation: pop-in var(--duration) var(--ease-out);
+}
+
+/* 邀请成员、加入别人的房间：里面有「附近的 SuperHive」的名单，比一般表单弹窗宽一档 */
+.invite-members-dialog,
+.join-remote-dialog {
+  --dialog-width: 960px;
+}
+
+.invite-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px 28px 8px;
+}
+
+.invite-dialog-header > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.invite-dialog-header h2 {
+  color: var(--text);
+  font-size: var(--text-xl, 20px);
+  font-weight: var(--weight-semibold);
+}
+
+.invite-dialog-header p {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.invite-dialog-header b {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.invite-dialog-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 28px 28px;
+}
+
+.invite-switch small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.invite-switch {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: 16px 0 0;
+  background: transparent;
+  text-align: left;
+}
+
+.invite-switch > span {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.invite-switch strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.invite-switch[aria-checked="true"] .switch-control {
+  background: var(--button-primary-bg);
+}
+
+.invite-switch[aria-checked="true"] .switch-control b {
+  transform: translateX(16px);
+}
+
+/* 改权限时凭别的访客的链接进来的人：「再邀请别人」打不开，整行灰着 */
+.invite-switch:disabled {
+  opacity: 0.55;
+}
+
+.invite-created {
+  /* minmax(0, 1fr) 与 min-width: 0：不换行的长链接不能把卡片和弹窗撑宽 */
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  background: var(--bg-elevated);
+  animation: pop-in var(--duration) var(--ease-out);
+}
+
+.invite-created-copy {
+  justify-self: start;
+}
+
+.invite-created > code {
+  overflow-wrap: anywhere;
+}
+
+.invite-created > small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 带入我的 Agent：装了客户端的不用开终端，一行说明加一个按钮，和上面的命令用细线隔开 */
+.guest-agent-client {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.invite-created-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.invite-created-head strong {
+  color: var(--success);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.invite-created-head small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ---------- 邀请链接列表 ---------- */
+.invite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invite-list h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.invite-list h3 span {
+  min-width: 20px;
+  border-radius: var(--radius-pill);
+  padding: 0 7px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.invite-list ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.invite-empty {
+  border: 1px dashed var(--border-heavy);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.invite-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+}
+
+.invite-item.expired,
+.invite-item.revoked {
+  background: transparent;
+}
+
+.invite-item.revoked .invite-item-copy {
+  opacity: 0.6;
+}
+
+.invite-item-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.invite-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.invite-dot.expired {
+  background: var(--warning);
+}
+
+.invite-dot.revoked {
+  background: var(--text-tertiary);
+}
+
+.invite-item-copy {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+
+.invite-item-copy strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* 发给谁 / 邀请链接 后面跟着什么时候到期，淡一点 */
+.invite-item-deadline {
+  margin-left: 8px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular, 400);
+}
+
+.invite-item-copy small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.invite-item-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.invite-renew {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.invite-renew > span {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.invite-toggle {
+  align-self: flex-start;
+}
+
+/*
+ * ---------- 邀请成员（InviteDialog）：先定权限，再选邀请谁 ----------
+ * 标题一行：邀请成员 # 房间、两个页签（邀请 / 已发的邀请）、关闭。
+ * 「邀请」页从上到下：对方进来后可以（权限开关、有效期、一句就近的说明）→ 邀请附近的人 → 邀请链接。
+ * 面板本身不滚动：内容放不下时只让附近的人名单那一块变矮、自己滚（名单是这一列里唯一能缩的）。
+ * 靠上放（不上下居中）：名单到了、切页签、生成链接时高度变了，标题和页签不跟着上下跳
+ */
+@media (min-width: 721px) {
+  .room-dialog-layer.invite-members-layer {
+    place-items: start center;
+  }
+}
+
+.invite-members-dialog {
+  /* 窗口高的时候往下挪一点，别贴着顶；矮窗口（最小 640）一点不挪，高度全留给内容 */
+  --invite-top: clamp(0px, calc((100dvh - 720px) * 0.3), 64px);
+  margin-top: var(--invite-top);
+  max-height: calc(var(--dialog-max-height) - var(--invite-top));
+}
+
+.invite-members-dialog .invite-dialog-header {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 18px 22px 14px 24px;
+}
+
+.invite-dialog-header > .invite-dialog-titles {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.invite-dialog-titles h2 {
+  white-space: nowrap;
+}
+
+.invite-room-tag {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  padding: 1px 9px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invite-members-dialog .dialog-close {
+  margin: 0 -6px 0 0;
+}
+
+/* 两个页签：和设置页小号分段同款的灰色轨道 */
+.invite-dialog-header > .invite-tabs,
+.invite-tabs {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  padding: 2px;
+  background: var(--bg-hover);
+}
+
+.invite-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 0 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.invite-tabs > button:hover {
+  color: var(--text);
+}
+
+.invite-tabs > button.on {
+  background: var(--bg-main);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.invite-tab-count {
+  min-width: 18px;
+  border-radius: var(--radius-pill);
+  padding: 0 5px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.invite-guest-note {
+  flex-basis: 100%;
+  margin: -4px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+/* 正文：一列从上往下排，内容放得下时没有能拖的滚动（scrollHeight == clientHeight）；放不下时才退回自己滚 */
+.invite-members-dialog .invite-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overscroll-behavior: none;
+  padding: 2px 24px 20px;
+}
+
+.invite-views {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 看「已发的邀请」时给列表留够地方（主视图很矮时，比如局域网关着、访客） */
+.invite-views:has(> .invite-list) {
+  min-height: 300px;
+}
+
+.invite-main {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.invite-main > * {
+  flex: none;
+}
+
+/* 看「已发的邀请」时主视图只是藏起来、照样占着高度：两个页签一样高，切过去面板不跳 */
+.invite-main.covered {
+  visibility: hidden;
+}
+
+.invite-members-dialog .invite-list {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+/* ---------- 对方进来后可以 ---------- */
+.invite-terms {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+}
+
+.invite-terms-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.invite-terms-head h3 {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.invite-terms-head small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.invite-perms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 20px;
+}
+
+.invite-perms-none {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.invite-perm {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 一个权限：小号滑块 + 短名字，整块可点 */
+.invite-perm-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 2px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.invite-perm-switch .switch-control {
+  width: 30px;
+  height: 18px;
+}
+
+.invite-perm-switch .switch-control b {
+  width: 14px;
+  height: 14px;
+}
+
+.invite-perm-switch:hover .switch-control {
+  background: var(--text-tertiary);
+}
+
+.invite-perm-switch[aria-checked="true"] .switch-control {
+  background: var(--button-primary-bg);
+}
+
+/* 开着时滑块用按钮字色：暗色下底是浅灰，白滑块看不出来 */
+.invite-perm-switch[aria-checked="true"] .switch-control b {
+  background: var(--button-primary-text);
+  transform: translateX(12px);
+}
+
+.invite-perm-switch[aria-checked="false"] > span {
+  color: var(--text-secondary);
+}
+
+/* ⓘ：比旁边的字淡，挨着名字 */
+.invite-info {
+  margin-left: -2px;
+}
+
+.invite-info svg {
+  color: var(--text-tertiary);
+}
+
+.invite-terms-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.invite-terms-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.invite-terms-cap {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+/* 「直接让 Agent 干活」就近的一句：关着时淡淡的说明，开着时换成警示色的图标 */
+.invite-terms-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.invite-terms-note > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.invite-terms-note.warn {
+  color: var(--text-secondary);
+}
+
+.invite-terms-note.warn > svg {
+  color: var(--warning);
+}
+
+/*
+ * 有效期的小号：分段和设置页小号同高，点「自定义」时步进器接在同一行后面，不换行（面板高度不跳）；
+ * 放不下时先截掉最后的「几点到期」，窄屏才换行
+ */
+.invite-terms-row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.duration-picker.compact {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.duration-picker.compact .duration-custom {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.duration-picker.compact .duration-custom > * {
+  flex: none;
+}
+
+.duration-picker.compact .duration-preview {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .invite-terms-row,
+  .duration-picker.compact,
+  .duration-picker.compact .duration-custom {
+    flex-wrap: wrap;
+  }
+}
+
+.duration-segments.compact {
+  display: inline-grid;
+  padding: 2px;
+}
+
+.duration-segments.compact > button,
+.duration-picker.compact .duration-unit > button {
+  min-height: 26px;
+  padding: 0 11px;
+}
+
+.duration-picker.compact .duration-custom {
+  gap: 6px;
+  animation: none;
+}
+
+.duration-picker.compact .duration-custom > .control.duration-stepper {
+  --control-height: 30px;
+  --control-pad: 2px;
+  width: 104px;
+}
+
+.duration-picker.compact .duration-stepper-step {
+  width: 24px;
+  height: 24px;
+}
+
+.duration-picker.compact .duration-unit {
+  width: auto;
+  padding: 2px;
+}
+
+/* ---------- 邀请链接：一行标题、一行地址或链接；右边地址分段和按钮 ---------- */
+.invite-link {
+  display: grid;
+  grid-template-areas:
+    "title choice actions"
+    "line choice actions";
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 10px 12px 10px 14px;
+  background: var(--bg-subtle);
+}
+
+/* 定高：生成前的说明换成带勾的「已复制」时这一行不变高 */
+.invite-link-title {
+  display: flex;
+  grid-area: title;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  height: 22px;
+  line-height: 22px;
+}
+
+.invite-link-title strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.invite-link-title small {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invite-link-title .invite-link-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--success);
+}
+
+.invite-link-status > svg {
+  flex: none;
+}
+
+.invite-link .share-address-choice {
+  grid-area: choice;
+}
+
+/* 第二行：选中的地址和谁能打开 / 只有局域网时的 Tailscale 提示 / 生成后的链接，一样高 */
+.invite-link .share-address-hint,
+.invite-link-line,
+.invite-link-url {
+  grid-area: line;
+  min-width: 0;
+  min-height: 20px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invite-link .share-address-hint {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.invite-link .share-address-hint > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.invite-link .share-address-hint code {
+  flex: none;
+  overflow-wrap: normal;
+}
+
+.invite-link-url {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.invite-link-actions {
+  display: flex;
+  grid-area: actions;
+  gap: 6px;
+}
+
+/* ---------- 附近的人放在邀请面板里：名单是唯一能缩的一块 ---------- */
+.invite-members-dialog .nearby-panel {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.invite-members-dialog .nearby-panel > * {
+  flex: none;
+}
+
+.invite-members-dialog .nearby-panel > .nearby-panel-body {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.invite-members-dialog .nearby-panel-body > * {
+  flex: none;
+}
+
+/* 至少露两行，再矮就让外面的正文去滚 */
+.invite-members-dialog .nearby-panel-body > .nearby-peers {
+  flex: 0 1 auto;
+  min-height: 84px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/*
+ * 矮窗口（桌面端最小 640 高）：标题、各块的内边距、名单的行都收紧一点，附近 5 个人也能一屏放下、不用滚
+ */
+@media (max-height: 720px) {
+  .invite-members-dialog .invite-dialog-header {
+    padding-top: 12px;
+    padding-bottom: 8px;
+  }
+
+  .invite-members-dialog .invite-dialog-header h2 {
+    font-size: var(--text-lg, 17px);
+  }
+
+  .invite-members-dialog .invite-dialog-body {
+    padding-bottom: 14px;
+  }
+
+  .invite-main {
+    gap: 8px;
+  }
+
+  .invite-terms {
+    gap: 6px;
+    padding-block: 9px;
+  }
+
+  .invite-link {
+    padding-block: 6px;
+  }
+
+  .invite-members-dialog .nearby-panel-toggle {
+    padding-block: 6px;
+  }
+
+  .invite-members-dialog .nearby-peer {
+    padding-block: 4px;
+  }
+
+  .invite-members-dialog .nearby-panel-foot {
+    min-height: 28px;
+    padding-top: 2px;
+  }
+
+  .invite-members-dialog .nearby-panel-body {
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+}
+
+/* 窄屏：页签换到标题下面一行；邀请链接那一行的地址分段和按钮排到第三行 */
+@media (max-width: 640px) {
+  .invite-members-dialog .invite-dialog-header {
+    padding: 16px 16px 10px 18px;
+  }
+
+  .invite-members-dialog .invite-tabs {
+    order: 3;
+    width: 100%;
+  }
+
+  .invite-members-dialog .invite-tabs > button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .invite-members-dialog .invite-dialog-body {
+    padding: 2px 16px 16px;
+  }
+
+  .invite-link {
+    grid-template-areas:
+      "title title"
+      "line line"
+      "choice actions";
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+
+  .invite-link .share-address-choice {
+    justify-self: start;
+  }
+
+  .invite-link-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .invite-link:has(.share-address-choice) .invite-link-actions {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .invite-dialog-header {
+    padding: 20px 18px 6px;
+  }
+
+  .invite-dialog-body {
+    padding: 12px 18px 20px;
+  }
+
+  .duration-segments {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-radius: var(--radius-lg);
+  }
+
+  .invite-item-main {
+    flex-wrap: wrap;
+  }
+
+  .invite-item-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+/* ---------- 成员列表里的访客 ---------- */
+.member-row {
+  position: relative;
+}
+
+.guest-badge {
+  color: var(--text-tertiary);
+}
+
+.guest-badge.soon {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+
+.guest-badge.ended {
+  color: var(--danger);
+}
+
+/* 名字右侧的小按钮（@ 他、Agent 的设置），悬停成员行或键盘聚焦时才出现 */
+.guest-actions {
+  display: inline-flex;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.guest-actions-trigger {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast),
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.member:hover .guest-actions-trigger,
+.member:focus-within .guest-actions-trigger {
+  opacity: 1;
+}
+
+.guest-actions-trigger:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .guest-actions-trigger {
+    opacity: 1;
+  }
+}
+
+/* 离线行整体半透明，按钮悬停时才出现 */
+.member.muted .guest-actions-trigger {
+  opacity: 0;
+}
+
+.member.muted:hover .guest-actions-trigger {
+  opacity: 1;
+}
+
+/* 触屏没有悬停：离线行的入口也一直露着，不然点不到 */
+@media (hover: none) {
+  .member.muted .guest-actions-trigger {
+    opacity: 1;
+  }
+}
+
+/* 叠加在 .login-card 上；login.css 在后面加载，必须提高优先级，否则会沿用两栏布局把内容挤成一列竖排 */
+.login-card.access-card {
+  max-width: 460px;
+  min-height: 0;
+  grid-template-columns: 1fr;
+}
+
+.access-retry,
+.access-owner-link {
+  align-self: flex-start;
+  justify-self: start;
+  margin-top: 12px;
+}
+
+/* 「房主登录」是整行的次要按钮，不是文字链接：没设密码时也一样，点开再写明去哪设 */
+.access-owner-link.btn-block {
+  align-self: stretch;
+  justify-self: stretch;
+  margin-top: 20px;
+}
+
+/* 房主密码表单：两个输入框之间留出间距 */
+.login-form-panel form input:not([hidden]) + label {
+  margin-top: 16px;
+}
+
+.login-form-panel .access-owner-form {
+  margin-top: 20px;
+}
+
+/* 没设房主密码时「房主登录」里写明去哪设：正文小一档的次要色，照着找路径 */
+.login-form-panel .access-owner-hint {
+  margin-top: 20px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.login-form-panel .access-field-error {
+  margin-top: 6px;
+  color: var(--danger);
+}
+
+.login-form-panel .access-insecure {
+  margin-top: 12px;
+}
+
+/* ---------- 本机 Agent 设置（MCP 开关） ---------- */
+.agent-settings-trigger svg {
+  display: block;
+}
+
+.agent-mcp-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-mcp-list li {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  transition: opacity var(--duration-fast);
+}
+
+.agent-mcp-list li.off {
+  opacity: 0.6;
+}
+
+.agent-mcp-list label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.agent-mcp-list input[type="checkbox"] {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+
+.agent-mcp-list input[type="checkbox"]:disabled + .agent-mcp-copy {
+  cursor: default;
+}
+
+.agent-mcp-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-mcp-copy strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.agent-mcp-copy small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.agent-mcp-heavy {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+
+.agent-mcp-estimate {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agent-mcp-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.agent-settings-dialog {
+  --dialog-width: 800px;
+}
+
+.agent-settings-dialog .invite-dialog-body {
+  gap: 14px;
+}
+
+.agent-settings-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-settings-dialog .agent-settings-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.agent-settings-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-settings-dialog .agent-settings-field h4 {
+  margin-top: 0;
+}
+
+.agent-settings-dialog .agent-mcp-list label {
+  align-items: center;
+  padding-block: 8px;
+}
+
+.agent-settings-dialog .agent-mcp-list input[type="checkbox"] {
+  margin-top: 0;
+}
+
+.agent-settings-dialog .agent-mcp-copy {
+  flex: 1;
+  grid-template-columns: minmax(100px, 1fr) auto minmax(0, 1.4fr);
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.agent-settings-dialog .agent-mcp-size {
+  text-align: right;
+}
+
+.agent-settings-dialog .agent-mcp-details {
+  display: contents;
+}
+
+.agent-settings-dialog .agent-mcp-separator {
+  display: none;
+}
+
+.agent-settings-dialog .agent-auto-steer > span {
+  min-width: 0;
+}
+
+.agent-settings-dialog .agent-run-control {
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+}
+
+.agent-settings-dialog .agent-run-status {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+}
+
+.agent-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-settings-dialog .agent-run-hint {
+  font-size: var(--text-xs);
+}
+
+.agent-settings-dialog .invite-dialog-header h2 {
+  overflow-wrap: anywhere;
+}
+
+.agent-settings-dialog p {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .agent-settings-dialog {
+    --dialog-max-height: calc(100dvh - 8px);
+    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .agent-settings-dialog .agent-settings-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-settings-dialog .agent-mcp-copy {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .agent-settings-dialog .agent-mcp-size {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+}
+
+@media (max-height: 600px) {
+  .agent-settings-dialog {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .agent-settings-dialog .invite-dialog-body {
+    overflow-y: visible;
+  }
+}
+
+/* 选模型：Agent 设置、「换个模型重试」共用 */
+.model-picker {
+  display: grid;
+  gap: 8px;
+}
+
+/* 列表还在读：CLI 起一次要几秒，转圈加一句话，别让人以为卡住了 */
+.model-picker-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.model-picker-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border-heavy);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: model-picker-spin 0.8s linear infinite;
+}
+
+@keyframes model-picker-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-picker-spinner {
+    animation: none;
+  }
+}
+
+/* Agent 设置：权限（和模型区块同样的外框；三档横排，窄屏竖排） */
+.agent-access {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+}
+
+.agent-access h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.access-selector.compact {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.access-selector.compact button {
+  /* 三张卡片等高：多出来的高度留在底部，标题和说明不被拉开 */
+  align-content: start;
+  column-gap: 10px;
+  padding: 10px 12px;
+}
+
+.access-selector button:disabled {
+  cursor: default;
+}
+
+.access-selector button:disabled:hover {
+  background: transparent;
+}
+
+.access-selector button.active:disabled:hover {
+  background: var(--bg-subtle);
+}
+
+.agent-access .local-launch-cwd > span {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.agent-access .openclaw-access-note {
+  margin: 0;
+}
+
+.agent-access-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.agent-access-footer .agent-save-status {
+  flex: 1 1 240px;
+}
+
+.agent-access-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 600px) {
+  .access-selector.compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Agent 设置：模型 */
+.agent-model {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+}
+
+.agent-model h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* 上一轮实际用的模型：选「运行时默认」时也知道到底是哪个 */
+.agent-model-current {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+/* 思考强度：Agent 设置、「换个模型重试」共用 */
+.effort-picker,
+.retry-effort {
+  display: grid;
+  gap: 6px;
+}
+
+/* 「跟随 CLI」下面的来源和补充说明：一条一行 */
+.effort-follow-hint {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-model h4,
+.retry-effort-label {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+/* Agent 设置：改了就存，区块底部那行说明兼保存状态（保存中、已保存、失败原因），不另占位置 */
+.agent-save-status {
+  display: block;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.agent-save-status.saved {
+  color: var(--success);
+}
+
+.agent-save-status.error {
+  color: var(--danger);
+}
+
+.agent-auto-steer .agent-auto-steer-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.agent-auto-steer .agent-auto-steer-title .agent-save-status {
+  display: inline;
+}
+
+/* Agent 设置：Claude 的自动压缩阈值、缓存时长 */
+.agent-context .agent-mcp-hint {
+  line-height: 1.5;
+}
+
+.agent-context .agent-mcp-hint.warning {
+  color: var(--warning);
+}
+
+.agent-context-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.agent-context-custom input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Agent 设置：人发的消息自动引导 */
+.agent-auto-steer {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.agent-auto-steer input[type="checkbox"] {
+  margin-top: 3px;
+}
+
+.agent-auto-steer span {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-auto-steer strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agent-auto-steer small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+/* Agent 设置里的运行状态与重启 / 停止 / 启动 */
+.agent-run-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+}
+
+.agent-run-status {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-run-status strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agent-run-status small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.agent-remove-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-radius: var(--radius-lg);
+  padding: 8px 12px;
+  font-size: var(--text-sm);
+}
+
+.agent-remove-confirm span {
+  flex: 1;
+  min-width: 12em;
+}
+
+/* 表单里的报错和按钮之间留点空 */
+.login-form-panel form .room-dialog-error {
+  margin-top: 12px;
+}

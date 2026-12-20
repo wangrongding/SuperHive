@@ -1,0 +1,355 @@
+:root {
+  --sl-font:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI",
+    "Microsoft YaHei", system-ui, sans-serif;
+  --sl-font-mono:
+    ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* 文档和首页共用纸白、石墨和蜂蜜色。小字取主题强调色，实色巢心配深色字。 */
+  --docs-honey: #f2b947;
+  --docs-ink: #1c1d1a;
+  --sl-color-accent-low: #3e321d;
+  --sl-color-accent: #efbb59;
+  --sl-color-accent-high: #f3c671;
+  --sl-color-white: #f4f4f0;
+  --sl-color-gray-1: #ebebe7;
+  --sl-color-gray-2: #bdbeb7;
+  --sl-color-gray-3: #9a9c94;
+  --sl-color-gray-4: #70726b;
+  --sl-color-gray-5: #343532;
+  --sl-color-gray-6: #262724;
+  --sl-color-black: #111210;
+  --sl-color-bg: #171816;
+  --sl-color-bg-sidebar: #1d1e1b;
+  --sl-color-bg-nav: var(--sl-color-bg);
+  --docs-button-bg: var(--sl-color-white);
+  --docs-button-text: var(--docs-ink);
+  --docs-button-hover: #ffffff;
+  --docs-image-bg: #f2f2ee;
+  /* 滚动条滑块：和网页（apps/web tokens.css）同一套半透明值 */
+  --docs-scrollbar-thumb: rgb(255 255 255 / 0.18);
+  --docs-scrollbar-thumb-hover: rgb(255 255 255 / 0.34);
+  --sl-content-width: 48rem;
+  --sl-sidebar-width: 17rem;
+  --sl-line-height: 1.85;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #faedcf;
+  --sl-color-accent: #805200;
+  --sl-color-accent-high: #694300;
+  --sl-color-white: var(--docs-ink);
+  --sl-color-gray-1: #262724;
+  --sl-color-gray-2: #555750;
+  --sl-color-gray-3: #686a62;
+  --sl-color-gray-4: #878980;
+  --sl-color-gray-5: #e5e6df;
+  --sl-color-gray-6: #f0f1ec;
+  --sl-color-gray-7: #f6f6f2;
+  --sl-color-black: #ffffff;
+  --sl-color-bg: #fbfbf9;
+  --sl-color-bg-sidebar: #f6f6f2;
+  --sl-color-bg-nav: var(--sl-color-bg);
+  --docs-button-bg: var(--docs-ink);
+  --docs-button-text: #ffffff;
+  --docs-button-hover: #383934;
+  --docs-scrollbar-thumb: rgb(0 0 0 / 0.18);
+  --docs-scrollbar-thumb-hover: rgb(0 0 0 / 0.34);
+}
+
+html {
+  scroll-padding-top: 6rem;
+  /* 长短页面来回切换时，页面滚动条出现、消失不带着整页左右跳 */
+  scrollbar-gutter: stable;
+}
+
+/*
+ * 滚动条：和网页一致，只在常驻滚动条的平台（Windows、Linux、macOS 设成「始终显示」）换成细滚动条：
+ * 10px 宽、滑块四周留 2px 透明边、圆角半透明、悬停加深，轨道透明，不要上下箭头。
+ * 由 Head.astro 里的探测脚本写 <html data-scrollbars="classic|overlay">；macOS 默认的悬浮滚动条保持系统原样，
+ * 写了 ::-webkit-scrollbar 它就会变成常显。
+ * scrollbar-width / scrollbar-color 只给 Firefox：新版 Chrome 两套都设时以标准属性为准，会丢掉这些样式。
+ */
+:root[data-scrollbars="classic"]::-webkit-scrollbar,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-track,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-track,
+:root[data-scrollbars="classic"]::-webkit-scrollbar-corner,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--docs-scrollbar-thumb) padding-box;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb:hover,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb:hover,
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb:active,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb:active {
+  background-color: var(--docs-scrollbar-thumb-hover);
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-button,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* 代码块的横向滚动条：Expressive Code 自带一套（4px 透明边、按代码主题取色），常驻滚动条时改成和全站一致 */
+:root[data-scrollbars="classic"] .expressive-code pre::-webkit-scrollbar,
+:root[data-scrollbars="classic"] .expressive-code pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-scrollbars="classic"] .expressive-code pre::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--docs-scrollbar-thumb) padding-box;
+}
+
+:root[data-scrollbars="classic"] .expressive-code pre::-webkit-scrollbar-thumb:hover {
+  background-color: var(--docs-scrollbar-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--docs-scrollbar-thumb) transparent;
+  }
+}
+
+.site-title {
+  align-items: center;
+  gap: var(--sl-nav-gap);
+  font-size: var(--sl-text-h4);
+  font-weight: 600;
+  color: var(--sl-color-white);
+  letter-spacing: -0.035em;
+  text-decoration: none;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.site-title > svg {
+  flex-shrink: 0;
+}
+
+.site-title > span {
+  overflow: hidden;
+}
+
+/* 小屏以及桌面菜单刚展开时，给中英文站名留足空间。 */
+@media (max-width: 25rem), (50rem <= width < 55rem) {
+  header.header {
+    --sl-nav-gap: 0.5rem;
+  }
+
+  .site-title {
+    gap: 0.375rem;
+    font-size: 1rem;
+  }
+}
+
+@media (max-width: 21rem) {
+  :root {
+    --sl-nav-pad-x: 0.5rem;
+  }
+
+  .site-title > svg {
+    width: 1.5rem;
+  }
+}
+
+@media (max-width: 19.5rem) {
+  :root[data-has-sidebar] .site-title > svg {
+    display: none;
+  }
+}
+
+/* 顶栏和侧栏菜单里的 GitHub 图标与搜索、主题按钮同色，不用强调色 */
+:is(.social-icons, .hive-header-social) a {
+  color: var(--sl-color-gray-2);
+}
+
+:is(.social-icons, .hive-header-social) a:hover {
+  color: var(--sl-color-white);
+  opacity: 1;
+}
+
+.sidebar-content a[aria-current="page"] {
+  color: var(--sl-color-white);
+  background-color: var(--sl-color-gray-5);
+}
+
+.sl-markdown-content :is(h2, h3) {
+  letter-spacing: -0.025em;
+  line-height: 1.5;
+}
+
+.sl-markdown-content h2 {
+  margin-top: 2.6rem;
+}
+
+.sl-markdown-content img {
+  height: auto;
+  border-radius: 0.75rem;
+  background: var(--docs-image-bg);
+}
+
+.sl-markdown-content table {
+  font-size: 0.92rem;
+}
+
+.pagination-links {
+  gap: 0.75rem;
+}
+
+.pagination-links > a {
+  padding: 0.75rem 1rem;
+  font-size: var(--sl-text-sm);
+  line-height: 1.5;
+  box-shadow: none;
+}
+
+.pagination-links .link-title {
+  font-size: var(--sl-text-base);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.pagination-links svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+#starlight__search input:focus {
+  --pagefind-ui-border: var(--sl-color-gray-4);
+}
+
+/* 正文、首页演示和导航菜单共用键盘短线。搜索结果沿用 Starlight 的选中底色。
+   强制配色会移除背景图，保留系统键盘轮廓。 */
+@media (forced-colors: none) {
+  :focus-visible,
+  #starlight__search .pagefind-ui__search-clear:focus,
+  #starlight__search :is(.pagefind-ui__result-title, .pagefind-ui__result-nested):focus-within {
+    outline: none;
+  }
+
+  :is(a[href], button, summary, select, [tabindex="0"]):focus-visible:not(img) {
+    background-image: linear-gradient(currentColor 0 0) !important;
+    background-position: center bottom !important;
+    background-size: min(50%, 32px) 2px !important;
+    background-repeat: no-repeat !important;
+  }
+
+  /* 截图会遮住自己的背景图层，把键盘标记放到图片下面。 */
+  .sl-markdown-content img.zoomable:focus-visible {
+    box-shadow: 0 3px var(--sl-color-accent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pagination-links > a {
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease,
+      box-shadow 200ms ease,
+      translate 200ms ease;
+  }
+
+  .pagination-links > a:hover {
+    box-shadow: 0 10px 28px -20px rgb(0 0 0 / 0.45);
+    translate: 0 -2px;
+  }
+
+  .sl-markdown-content a {
+    transition:
+      color 150ms ease,
+      text-decoration-color 150ms ease;
+  }
+
+  :is(.pagination-links > a, .cm-step, .cm-toggle) {
+    transition-property: color, background-color, border-color, box-shadow, translate, scale;
+    transition-duration: 150ms;
+  }
+
+  :is(.pagination-links > a, .cm-step, .cm-toggle):active {
+    scale: 0.98;
+  }
+
+  /* 站内跳转用浏览器原生的跨页面过渡：顶栏和侧栏不动，正文淡入并轻微上移 */
+  @view-transition {
+    navigation: auto;
+  }
+
+  header.header {
+    view-transition-name: docs-header;
+  }
+
+  .sidebar-pane {
+    view-transition-name: docs-sidebar;
+  }
+
+  ::view-transition-old(root) {
+    animation: docs-page-out 160ms ease both;
+  }
+
+  ::view-transition-new(root) {
+    animation: docs-page-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* 文档标题随刷新入场，侧栏、目录和正文锚点保持原位。 */
+  :root[data-has-sidebar] main h1 {
+    animation: docs-title-in 620ms cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
+  }
+
+  /* 滚动入场：只有脚本给首屏以下的元素挂上 docs-reveal-item 才会先隐藏 */
+  .docs-reveal .docs-reveal-item {
+    transition:
+      opacity 450ms ease,
+      translate 450ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition-delay: var(--docs-reveal-delay, 0ms);
+  }
+
+  .docs-reveal .docs-reveal-item:not(.is-revealed, :focus-within, :target, :has(:target)) {
+    opacity: 0;
+
+    /* 浏览器定位目录锚点时会计入位移，标题及其外层只做原位淡入。 */
+    &:not(.sl-heading-wrapper, h2, h3) {
+      translate: 0 14px;
+    }
+  }
+}
+
+@keyframes docs-title-in {
+  from {
+    opacity: 0.15;
+    translate: -1.25rem 0;
+  }
+}
+
+@keyframes docs-page-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes docs-page-in {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+
+.sl-markdown-content img.docs-shot {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.75rem;
+  background: none;
+  box-shadow: 0 10px 30px -18px rgb(0 0 0 / 0.35);
+}

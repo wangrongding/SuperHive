@@ -1,0 +1,634 @@
+/* 附件：输入框上方的待发队列，以及消息里的图片与文件卡片 */
+.composer-box.drag-active {
+  box-shadow:
+    var(--shadow-composer),
+    0 0 0 2px var(--border-heavy);
+  background: var(--bg-subtle);
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px 0;
+  list-style: none;
+}
+
+.composer-attachment {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  max-width: 240px;
+  padding: 0 30px 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.composer-attachment.image {
+  width: 56px;
+  padding: 0;
+  background: var(--bg-muted);
+}
+
+.composer-attachment-preview {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.composer-attachment.image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer-attachment.uploading.image img {
+  opacity: 0.55;
+}
+
+.composer-attachment.error {
+  border-color: var(--danger);
+}
+
+.composer-attachment-icon,
+.message-file-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+}
+
+.composer-attachment-copy,
+.message-file-copy {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+
+.composer-attachment-copy strong,
+.message-file-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-copy small,
+.message-file-copy small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment.error small,
+.message-file-copy small.danger {
+  color: var(--danger);
+}
+
+.composer-attachment-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: var(--bg-active);
+}
+
+.composer-attachment-progress span {
+  display: block;
+  height: 100%;
+  background: var(--button-primary-bg);
+  transition: width var(--duration-fast) linear;
+}
+
+.composer-attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--button-primary-bg);
+  color: var(--button-primary-text);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.composer-attachment-remove:hover {
+  opacity: 1;
+}
+
+/* 图片附件：「重试」压在缩略图底部居中 */
+.composer-attachment.image .btn.composer-attachment-retry {
+  position: absolute;
+  right: 0;
+  bottom: 4px;
+  left: 0;
+  width: fit-content;
+  margin-inline: auto;
+}
+
+.composer-attach {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  transition: background var(--duration-fast);
+}
+
+.composer-attach:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.composer-footer > .composer-notice {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-footer > .composer-hint {
+  flex: 1 1 auto;
+}
+
+/* 消息里的附件 */
+.message-attachments {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: min(100%, 520px);
+}
+
+.message-images {
+  display: grid;
+  gap: 6px;
+}
+
+.message-images.count-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.message-images.count-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.message-image {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 80px;
+  max-height: 360px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  cursor: zoom-in;
+}
+
+.message-images:not(.count-1) .message-image {
+  aspect-ratio: 1 !important;
+}
+
+.message-image:disabled {
+  cursor: default;
+}
+
+.message-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.message-images.count-1 .message-image {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.message-images.count-1 .message-image img {
+  object-fit: contain;
+}
+
+.message-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(100%, 320px);
+  padding: 8px 12px 8px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-main);
+  transition: background var(--duration-fast);
+}
+
+.message-file:hover {
+  background: var(--bg-hover);
+}
+
+.message-file .message-file-icon {
+  background: var(--bg-subtle);
+}
+
+.attachment-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 56px 72px 72px;
+  background: rgb(0 0 0 / 0.85);
+  cursor: zoom-out;
+  overscroll-behavior: contain;
+  touch-action: none;
+}
+
+.attachment-lightbox-stage {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  place-items: center;
+  overflow: hidden;
+}
+
+.attachment-lightbox img {
+  /* 默认整张图放进可视区：网格里的百分比高度不起作用（网格行高随内容），直接按视口减去四周留白算 */
+  max-width: min(100%, calc(100vw - 144px));
+  max-height: calc(100vh - 128px);
+  max-height: calc(100dvh - 128px);
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+  cursor: zoom-in;
+  transition: transform 120ms var(--ease-out);
+  user-select: none;
+}
+
+.attachment-lightbox img.zoomed {
+  cursor: grab;
+  transition: none;
+}
+
+.attachment-lightbox img.wheeling {
+  transition: none;
+}
+
+.attachment-lightbox img.zoomed:active {
+  cursor: grabbing;
+}
+
+.attachment-lightbox-status {
+  color: rgb(255 255 255 / 0.8);
+}
+
+.attachment-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.attachment-lightbox-nav:hover,
+.attachment-lightbox-toolbar button:not(:disabled):hover,
+.attachment-lightbox-close:hover {
+  background: rgb(255 255 255 / 0.28);
+}
+
+.attachment-lightbox-nav.prev {
+  left: 16px;
+}
+
+.attachment-lightbox-nav.next {
+  right: 16px;
+}
+
+.attachment-lightbox-toolbar {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  display: flex;
+  max-width: calc(100% - 32px);
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--radius-pill);
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: var(--text-sm);
+  transform: translateX(-50%);
+  cursor: default;
+}
+
+.attachment-lightbox-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.attachment-lightbox-name {
+  min-width: 0;
+  max-width: 280px;
+  overflow: hidden;
+  color: rgb(255 255 255 / 0.75);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-lightbox-toolbar button {
+  min-width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+  font-size: 16px;
+}
+
+.attachment-lightbox-toolbar button:disabled {
+  opacity: 0.35;
+}
+
+.attachment-lightbox-zoom {
+  font-size: var(--text-xs) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .attachment-lightbox {
+    padding: 48px 8px 72px;
+  }
+
+  .attachment-lightbox img {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 120px);
+  }
+
+  .attachment-lightbox-nav {
+    top: auto;
+    bottom: 18px;
+    margin-top: 0;
+  }
+
+  .attachment-lightbox-name {
+    display: none;
+  }
+}
+
+.attachment-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+}
+
+/* 文本、Markdown、PDF 附件的页面内预览 */
+.file-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.55);
+  overscroll-behavior: contain;
+}
+
+/* 弹窗尽量大：长文档、宽表格、代码都要地方，正文本身另有最大宽度（见 doc-markdown.css） */
+.file-preview {
+  display: flex;
+  width: min(1200px, 94vw, 100%);
+  height: min(92vh, 1000px, 100%);
+  height: min(92dvh, 1000px, 100%);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
+}
+
+/* 放大：几乎铺满窗口，HTML 页面、宽表格和代码不再挤在中间 */
+.file-preview-backdrop.maximized {
+  padding: 12px;
+}
+
+.file-preview-backdrop.maximized .file-preview {
+  width: 100%;
+  height: 100%;
+}
+
+.file-preview-size svg,
+.file-preview-close svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.file-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-preview-title {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.file-preview-title strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview-title small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 停靠在右侧栏：铺满这一栏，不要弹窗的圆角、阴影；顶栏和对话区顶栏一样高 */
+.preview-docked .members-panel .file-preview {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg-main);
+  box-shadow: none;
+}
+
+.preview-docked .members-panel .file-preview-header {
+  min-height: var(--header-height);
+  gap: 8px;
+  padding: 6px 10px 6px 14px;
+}
+
+/* 同一个人又发了同名文件：点一下换成新版本 */
+
+.file-preview-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.file-preview-text {
+  padding: 16px 20px;
+}
+
+/* 代码文件：代码块铺满，不再套一层外边距 */
+.file-preview-text:not(.markdown) pre {
+  margin: 0;
+}
+
+/* HTML 预览：iframe 里是服务端给的 sandbox 页面，背景固定白色，和一般网页一样 */
+.file-preview-page {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  background: #fff;
+}
+
+.file-preview-views {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md);
+}
+
+/* 「页面 / 源码」分段切换：一组单选，不是按钮 */
+.file-preview-views button {
+  min-height: 28px;
+  border: 0;
+  border-radius: 0;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.file-preview-views button:hover {
+  background: var(--bg-hover);
+}
+
+.file-preview-views button + button {
+  border-left: 1px solid var(--border-heavy);
+}
+
+.file-preview-views button.active {
+  background: var(--bg-active);
+  font-weight: var(--weight-medium);
+}
+
+/* 音视频：在弹窗里居中播放，按原比例缩放，不裁切 */
+.file-preview-video {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  background: #000;
+  object-fit: contain;
+}
+
+.file-preview-audio {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  padding: 32px 24px;
+  place-items: center;
+}
+
+.file-preview-audio audio {
+  width: min(560px, 100%);
+}
+
+.file-preview-pdf {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  background: var(--bg-main);
+}
+
+.file-preview-status {
+  margin: 0;
+  padding: 16px 20px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.file-preview-status.danger {
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .file-preview-backdrop {
+    padding: 0;
+  }
+
+  .file-preview {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+  }
+}

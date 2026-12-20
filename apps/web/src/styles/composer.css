@@ -1,0 +1,637 @@
+/* 输入框、提及菜单与回到底部按钮 */
+.composer {
+  position: relative;
+  width: min(100% - 48px, var(--thread-width));
+  --radius-composer: var(--radius-xl);
+  flex: 0 0 auto;
+  margin: 0 auto;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-composer);
+  background: var(--bg-main);
+  box-shadow:
+    0 0 0 1px var(--chat-line),
+    0 3px 12px rgb(0 0 0 / 0.06);
+  transition: box-shadow var(--duration);
+}
+
+:root[data-theme="dark"] .composer-box {
+  background: var(--bg-elevated);
+}
+
+.composer-box:focus-within {
+  box-shadow:
+    0 0 0 1px var(--border-heavy),
+    0 3px 12px rgb(0 0 0 / 0.08);
+}
+
+/* 输入框本身无法给局部文字上色：文字画在背后的高亮层上，textarea 只保留光标与选区 */
+.composer-input {
+  position: relative;
+}
+
+.composer-highlight,
+.composer textarea {
+  padding: 15px 20px 3px;
+  font-family: inherit;
+  font-size: var(--text-message);
+  line-height: 24px;
+  letter-spacing: normal;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+  scrollbar-gutter: stable;
+}
+
+.composer-highlight {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.composer-highlight mark {
+  background: transparent;
+  color: var(--accent);
+}
+
+.composer textarea {
+  position: relative;
+  width: 100%;
+  min-height: 54px;
+  max-height: 40vh;
+  display: block;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+  resize: none;
+}
+
+/* 预览时藏起来（display: block 会盖过 hidden 属性） */
+.composer textarea[hidden],
+.composer-highlight[hidden] {
+  display: none;
+}
+
+.composer textarea::selection {
+  background: var(--accent-soft);
+}
+
+/* 聚焦样式由外层胶囊统一呈现 */
+.composer textarea:focus-visible {
+  outline: none;
+}
+
+.composer textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 8px 10px;
+}
+
+.composer-footer > .composer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 发送提示可以点：打开设置里的「发送消息」；保持提示的灰色小字，悬停才显出按钮底 */
+.composer-hint > .composer-hint-button {
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+  overflow: hidden;
+  font-weight: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* 发送提示里的快捷键：一个键一个小键帽，符号放大到看得清 */
+.composer-footer .key-combo kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-bottom-width: 1px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.composer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.char-count {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.char-count.danger {
+  color: var(--danger);
+}
+
+.composer-send {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--button-primary-bg);
+  color: var(--button-primary-text);
+  transition:
+    background var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.composer-send:hover:not(:disabled) {
+  background: var(--button-primary-hover);
+}
+
+.composer-send:disabled {
+  background: var(--bg-active);
+  color: var(--text-tertiary);
+}
+
+/* 发送并引导：@ 到的 Agent 正在执行任务时才出现 */
+.composer-steer {
+  height: 32px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: var(--radius-pill);
+  padding: 0 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.composer-steer:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.composer-steer:disabled {
+  opacity: 0.5;
+}
+
+/* 翻阅历史时在输入框上方单独占一行。不能覆盖最后一行消息的「更多」等操作。 */
+.jump-to-bottom,
+.jump-pill {
+  display: block;
+  height: 36px;
+  margin: 4px auto 8px;
+  border: 0;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-popover);
+  animation: pop-in var(--duration) var(--ease-out);
+}
+
+.jump-to-bottom {
+  width: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.jump-pill {
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+/* 两个入口都跳到最新消息，有新消息时只显示带条数的按钮。中间还有悬停提示。 */
+.jump-to-bottom:has(~ .jump-pill) {
+  display: none;
+}
+
+.jump-to-bottom:hover,
+.jump-pill:hover {
+  background: var(--bg-subtle);
+}
+
+/* ---------- @ 提及菜单 ---------- */
+.mention-menu {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(340px, 100%);
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  animation: pop-in var(--duration) var(--ease-out);
+}
+
+/* 输入框上方有一排胶囊（26px 高、下面空 8px）时，候选菜单盖住它，照旧贴着输入框弹出 */
+.composer:has(> .typing) > .mention-menu {
+  bottom: calc(100% + 8px - 34px);
+}
+
+.mention-menu-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 10px 14px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.mention-menu-heading span {
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.mention-options {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px 6px;
+}
+
+.mention-option {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+}
+
+.mention-option.active {
+  background: var(--bg-hover);
+}
+
+.mention-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.mention-member-copy {
+  min-width: 0;
+  display: grid;
+  flex: 1;
+}
+
+.mention-member-copy strong,
+.mention-member-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-member-copy strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+.mention-member-copy small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.mention-empty {
+  padding: 14px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.mention-menu-footer {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--border-light);
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.mention-menu-footer kbd {
+  border: 0;
+  background: var(--bg-hover);
+  font-family: var(--font-sans);
+  font-size: 10px;
+}
+
+:root[data-density="compact"] .composer-highlight,
+:root[data-density="compact"] .composer textarea {
+  padding-top: 13px;
+}
+
+@media (max-width: 720px) {
+  .composer {
+    width: calc(100% - 20px);
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .composer-highlight,
+  .composer textarea {
+    padding: 15px 16px 0;
+    font-size: 16px;
+  }
+
+  .composer-footer {
+    padding: 0 6px 6px 16px;
+  }
+
+  .composer-footer > span:first-child {
+    visibility: hidden;
+  }
+
+  .mention-menu {
+    width: 100%;
+  }
+
+  .mention-menu-footer {
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+}
+
+/* 正在回答 Agent 的提问：发送时带上回复关系，服务端据此把答案交回提问的 Agent */
+.composer-answering {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.composer-answering strong {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.composer-answering span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-answering .btn {
+  margin-left: auto;
+}
+
+/* ---------- 输入框里的 Markdown 着色：只改颜色、用描边模拟加粗，字宽不变，光标不会错位 ---------- */
+.composer-highlight .md-mark,
+.composer-highlight .md-fence {
+  color: var(--text-tertiary);
+}
+
+.composer-highlight .md-heading,
+.composer-highlight .md-strong {
+  text-shadow: 0.4px 0 0 currentColor;
+}
+
+.composer-highlight .md-heading {
+  color: var(--text);
+}
+
+.composer-highlight .md-emphasis {
+  color: var(--text-secondary);
+}
+
+.composer-highlight .md-strike {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+.composer-highlight .md-code {
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.composer-highlight .md-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-soft);
+}
+
+.composer-highlight .md-quote {
+  color: var(--text-secondary);
+}
+
+/* 预览：和消息里的 Markdown 同一套样式，点一下回到编辑 */
+.composer-preview {
+  min-height: 54px;
+  overflow-y: auto;
+  padding: 12px 20px 4px;
+  cursor: text;
+  font-size: var(--text-message);
+  line-height: 1.6;
+}
+
+.composer-preview:focus-visible {
+  outline: none;
+}
+
+.composer-preview-empty {
+  margin: 0;
+  color: var(--text-tertiary);
+}
+
+.composer-tool {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.composer-tool:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.composer-tool.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 所见即所得输入框：正文排版沿用消息的 .message-body，发出去是什么样，写的时候就是什么样 */
+.rich-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 54px;
+  max-height: max(176px, 40vh);
+  overflow-y: auto;
+  padding: 0;
+  cursor: text;
+  scrollbar-gutter: stable;
+}
+
+.rich-composer.expanded {
+  min-height: max(176px, 50vh);
+  max-height: max(176px, 70vh);
+}
+
+/* EditorContent 的包装层和编辑器本体都纵向撑满：内容只有一行时编辑器也占满整个框，
+   框内任意位置点下去都能落进 contenteditable 聚焦，不再只有顶部一小条是有效热区 */
+.rich-composer > div {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.rich-composer .rich-composer-content {
+  flex: 1;
+  min-height: 24px;
+  margin: 0;
+  outline: none;
+  line-height: 24px;
+  white-space: pre-wrap;
+  /* 内边距放在可编辑元素自己身上（与 textarea 一致）：点到内边距也算点到编辑器，整个框都是聚焦热区 */
+  padding: 15px 20px 3px;
+}
+
+.rich-composer .rich-composer-content p,
+.rich-composer .rich-composer-content ul,
+.rich-composer .rich-composer-content ol,
+.rich-composer .rich-composer-content blockquote,
+.rich-composer .rich-composer-content table,
+.rich-composer .rich-composer-content hr {
+  margin: 6px 0;
+}
+
+.rich-composer .rich-composer-content > :first-child {
+  margin-top: 0;
+}
+
+.rich-composer .rich-composer-content > :last-child {
+  margin-bottom: 0;
+}
+
+.rich-composer .rich-composer-content pre {
+  margin: 6px 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-code);
+  box-shadow: inset 0 0 0 1px var(--border-light);
+}
+
+.rich-composer .composer-mention {
+  color: var(--accent);
+}
+
+.rich-composer .rich-composer-content p.is-editor-empty:first-child {
+  position: relative;
+}
+
+.rich-composer .rich-composer-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-inline: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.rich-composer .ProseMirror-selectednode {
+  outline: 2px solid var(--accent-soft);
+}
+
+:root[data-density="compact"] .rich-composer {
+  padding-top: 13px;
+}
+
+@media (max-width: 720px) {
+  .rich-composer .rich-composer-content {
+    padding: 15px 16px 3px;
+    font-size: 16px;
+  }
+}
+
+/* 任务列表：勾选框和文字一行 */
+.rich-composer ul[data-type="taskList"] {
+  padding-left: 4px;
+  list-style: none;
+}
+
+.rich-composer ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.rich-composer ul[data-type="taskList"] li > label {
+  flex: none;
+  margin-top: 1px;
+}
+
+.rich-composer ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.rich-composer ul[data-type="taskList"] li > div > p {
+  margin: 0;
+}
+
+/* 展开按钮：图标 + 文字，一眼看得出是干嘛的 */
+.composer-tool.composer-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 只用手指打字时（touch-input.ts，组件上加 finger-typing）：回车换行、点按钮发送。
+   键盘快捷键提示不渲染；提示原来占着中间那段，收起后发送按钮自己靠右，「展开」留在附件旁边；
+   发送按钮是唯一的发送入口，放大到 44px 好点 */
+.composer-footer.finger-typing > .composer-actions {
+  margin-left: auto;
+}
+
+.composer-footer.finger-typing .composer-send {
+  width: 44px;
+  height: 44px;
+}
+
+/* 手机、平板只用手指时：输入框底部的小按钮放大一档，好点 */
+@media (hover: none) and (pointer: coarse) {
+  .composer-tool {
+    height: 36px;
+    min-width: 36px;
+  }
+}

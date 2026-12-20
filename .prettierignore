@@ -1,0 +1,17 @@
+dist
+coverage
+node_modules
+.astro
+pnpm-lock.yaml
+packages/superhive/web
+packages/superhive/skills
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+ChatGPT.md
+.superhive-dev
+apps/desktop/.stage
+apps/desktop/out
+apps/desktop/screenshots
+apps/desktop/test-results
+apps/desktop/playwright-report

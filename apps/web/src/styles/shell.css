@@ -1,0 +1,2827 @@
+/* 应用外壳：左侧房间栏、中间对话区、右侧成员/白板面板（参考 ChatGPT 桌面端的三栏布局） */
+.app-shell {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-main);
+}
+
+.workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--panel-width);
+}
+
+.workspace.members-collapsed {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+.workspace.members-collapsed .members-panel {
+  display: none;
+}
+
+/* 左侧房间栏也可以收起，与右侧面板各自独立 */
+.workspace.rooms-collapsed {
+  grid-template-columns: minmax(0, 1fr) var(--panel-width);
+}
+
+.workspace.rooms-collapsed.members-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.rooms-collapsed .rooms-panel {
+  display: none;
+}
+
+.panel {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 抽屉的关闭按钮只在窄屏出现；.btn 自带 display，这里多带一层选择器才压得住 */
+:is(.rooms-panel, .members-panel) .btn.panel-close {
+  display: none;
+  margin-left: auto;
+}
+
+/* ---------- 左侧栏 ---------- */
+.rooms-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px;
+  padding-left: max(8px, env(safe-area-inset-left));
+  background: var(--bg-sidebar);
+}
+
+.sidebar-header {
+  height: var(--header-height);
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 8px;
+}
+
+.brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand strong {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.connection {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.connection > span:first-child {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.connection.online > span:first-child {
+  background: var(--success);
+}
+
+.connection.connecting > span:first-child {
+  border: 1.5px solid var(--warning);
+  border-top-color: transparent;
+  background: transparent;
+  animation: spin 900ms linear infinite;
+}
+
+.connection.offline {
+  color: var(--danger);
+}
+
+.connection.offline > span:first-child {
+  background: var(--danger);
+}
+
+/* 在线时只保留状态点，异常时才显示文字 */
+.connection.online .connection-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.sidebar-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  padding: 6px 4px 8px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.sidebar-action {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-base);
+  text-align: left;
+  transition: background var(--duration-fast);
+}
+
+.sidebar-action:hover {
+  background: var(--bg-hover);
+}
+
+/* 搜索、跳转以及底部工具栏 */
+.sidebar-action-row {
+  display: flex;
+  gap: 2px;
+}
+
+.sidebar-action-row > .sidebar-action {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 半行宽的入口：文字放不下时省略，不压到别的东西上 */
+.sidebar-action-row
+  > .sidebar-action
+  > span:not(.sidebar-badge, .sidebar-shortcut, .sidebar-icon-wrap) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 图标右上角的角标：只标要人处理的个数（故障待处理、定时任务没正常完成、进展里的阻塞、连接器授权失效），一个图标最多一个
+   （rd #782：原来定时任务的待执行、没正常完成两个数并成一条，从图标中间伸到下一个图标跟前，读着像「51」）。
+   左边缘钉在同一个点：一位数是个圆，圆心落在图标右上角稍外一点（往右、往上各 1.5px，少压图标）；两位数、99+ 从这里往右长，落进和下一个图标之间的空里，
+   最右边的连接器长到 99+ 也还在侧栏的内边距里，不被裁。实心琥珀底配深色字，深浅两套主题下都清楚
+   （原来是淡琥珀底配琥珀字：浅色下字的对比度只有 3.3:1，深色下底色和侧栏几乎一样、发糊）；外面一圈侧栏底色，把压住的图标线条隔开 */
+.sidebar-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.sidebar-icon-badge {
+  position: absolute;
+  top: -9px;
+  left: 10px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--badge-warning-bg);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+  color: var(--badge-warning-text);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  line-height: 15px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* 最右边那个（连接器）从角标的左边缘往右只剩 22.5px：按钮里 16px 加侧栏内边距 8px，再扣掉外圈 1.5px。
+   一位数、两位数照旧；长到 99+ 时整体往左让出多的那一点（translate 的百分比按角标自己的宽算），不被侧栏边裁掉。
+   触屏上格子宽，用不着让，见下面 hover: none 那段 */
+.sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
+  translate: min(0px, calc(22px - 100%));
+}
+
+/* 工具固定在房间列表下方，桌面和触屏都保留文字。 */
+.sidebar-tools {
+  flex: none;
+  padding-block: 6px;
+  border-top: 1px solid var(--border-light);
+}
+
+.sidebar-tools > .sidebar-tool {
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  height: 50px;
+  padding: 0;
+}
+
+.sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+  flex: none;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
+
+@media (hover: none) {
+  .sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
+    translate: none;
+  }
+
+  .sidebar-tools > .sidebar-tool {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 52px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 0;
+  }
+
+  /* 带上 span 压过上面「半行宽的入口」那条省略号规则 */
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    max-width: none;
+    overflow: visible;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 13px;
+    text-align: center;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 10.5px;
+  }
+}
+
+/* 平板（触屏、宽于 720px，侧栏是停靠着的一栏）：一行放不下五个带名字的入口——260px 的侧栏里一格不到 48px，
+   「定时任务」折成两行（rd 在 9.7 寸 iPad 上提的，rd #12914）。改成两行、图标在上名字在下：底下铺 6 列，一个入口占 2 列，
+   一行 3 个、一格 80px，13px 的名字（中英文）都不折行，两行一共比原来多占 54px。
+   「加入别人的房间」挪走以后（rd #313）有「故障」时 5 个、没有时 4 个，都不留空格子：5 个时第二行的两个各占半行，
+   4 个时排成 2 列 2 行 */
+@media (hover: none) and (min-width: 721px) {
+  .sidebar-tools {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .sidebar-tools > .sidebar-tool {
+    grid-column: span 2;
+    min-width: 0;
+  }
+
+  /* 按 button 数（of-type）：每个入口后面跟着一个藏起来的悬停说明 <span>，nth-child 会把它也数进去 */
+  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4),
+  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4) ~ .sidebar-tool,
+  .sidebar-tools
+    > .sidebar-tool:first-of-type:nth-last-of-type(5)
+    ~ .sidebar-tool:nth-of-type(n + 4) {
+    grid-column: span 3;
+  }
+
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 13px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 13px;
+  }
+}
+
+/* 手机抽屉里照旧一行：名字 11px 提到 12px，最多五格（有「故障」时）一格 55px 上下，12px 的四个字（48px）放得下；
+   英文沿用触屏的字号 */
+@media (hover: none) and (max-width: 720px) {
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 12px;
+    line-height: 14px;
+  }
+}
+
+/* 触屏：侧栏里没有要复制的字（房间名、「房间列表」这类说明、计数），手指划过时不要选中一片——
+   想拖把手没对准、划到房间行上，也不再变成选字（rd #12916）。对话区的消息正文不在这里，照旧能选能复制 */
+@media (hover: none) {
+  .rooms-panel {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* 桌面英文入口按两列排列，避免 Connect IM 和 Connectors 都截成 Connect… */
+@media (hover: hover) {
+  :root[lang="en"] .sidebar-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool {
+    grid-column: auto;
+    flex-direction: row;
+    gap: 6px;
+    height: 36px;
+    min-height: 36px;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool:has(.sidebar-icon-badge) {
+    gap: 15px;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 12px;
+    flex: initial;
+  }
+
+  :root[lang="en"] .sidebar-search > .sidebar-action:first-child {
+    gap: 4px;
+    padding-right: 2px;
+  }
+}
+
+/* 搜索和快速跳转分别保留原来的快捷键。 */
+.sidebar-search {
+  align-items: center;
+  margin-bottom: 6px;
+  border: 1px solid var(--chat-line);
+  border-radius: var(--radius-lg);
+  background: var(--chat-paper);
+}
+
+.sidebar-search .sidebar-action {
+  gap: 6px;
+  height: 34px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.sidebar-search .sidebar-goto {
+  position: relative;
+  flex: none;
+  gap: 2px;
+}
+
+.sidebar-goto::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 16px;
+  border-left: 1px solid var(--chat-line);
+}
+
+.sidebar-action .icon {
+  color: var(--text-secondary);
+}
+
+.sidebar-section-label {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 6px 4px 6px 12px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.sidebar-section-label .attention-filter {
+  order: 1;
+}
+
+.room-actions {
+  margin-left: auto;
+  display: flex;
+}
+
+.room-actions .sidebar-action {
+  height: 32px;
+  padding-inline: 6px;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.panel-meta {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 置顶区和其余房间放在同一个滚动区里一起滚，置顶再多也不会挤小下面的列表 */
+.room-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 4px 8px;
+  overscroll-behavior: contain;
+  /* 展开归档、置顶变多出现滚动条时，房间名和状态标记不跟着挪 */
+  scrollbar-gutter: stable;
+}
+
+/* 横屏手机等高度不足时仍留出一个可用的房间列表。 */
+@media (max-height: 520px) {
+  .rooms-panel {
+    overflow-y: auto;
+  }
+
+  .room-scroll {
+    min-height: 88px;
+  }
+}
+
+/* 置顶区：和按活跃度排的房间之间隔一条线 */
+.room-list.pinned {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+/* 按 IM 平台分的房间组（飞书）：当成一项和别的房间一起按活跃度排（也能整组置顶），
+   组头和房间行一样高，组里的房间缩进一级，不再用分隔线隔开 */
+.room-group {
+  position: relative;
+  border-radius: var(--radius-md);
+}
+
+.room-group-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  transition: background var(--duration-fast);
+}
+
+.room-group-head:hover {
+  background: var(--bg-hover);
+}
+
+/* 组头：左边的箭头落在房间行左侧留白里，平台图标和不分组房间的「#」对齐；折叠后右边汇总藏起来的房间状态 */
+.room-group-toggle {
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  padding: 0 10px 0 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-base);
+  text-align: left;
+}
+
+.room-group-chevron {
+  width: 14px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast);
+}
+
+.room-group-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* 「你的 Agent 在别人的服务器上」的组头也用这个箭头：折叠时一样转过去，不然收起了看着还像展开的 */
+.room-group.collapsed .room-group-chevron,
+.remote-server-group.collapsed .room-group-chevron {
+  transform: rotate(-90deg);
+}
+
+/* 组头已经写了「飞书」：组里每一行不再重复挂飞书小标签，名字能多露几个字（单独置顶的照旧带） */
+.room-group .room-item-feishu {
+  display: none;
+}
+
+/* 图标 12px 加 4px 间隙：「飞书」两个字和缩进一级的组内房间的「#」对齐 */
+.room-group-title {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+}
+
+.room-group-title .feishu-logo {
+  flex: 0 0 auto;
+}
+
+.room-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-group-title .panel-meta {
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
+.room-group-toggle .room-item-pin {
+  margin-left: 8px;
+}
+
+.room-group-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+/* 组里的房间往右缩进一级：选中、悬停的底色跟着缩进，右边的在线数和标记照旧贴着右边 */
+.room-group-rooms {
+  padding-left: 16px;
+}
+
+/* 折叠后藏起来的房间里有几个有未读：和房间行的蓝点同色，带个数 */
+.room-group-unread {
+  min-width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* 「⋯」和拖动把手只给触屏：鼠标有右键，整组置顶后直接拖组头 */
+.room-group-head .btn.room-group-more,
+.room-group-head .room-drag-handle {
+  display: none;
+}
+
+@media (hover: none) {
+  .room-group-toggle {
+    height: 44px;
+  }
+
+  .room-group-head .btn.room-group-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-right: 2px;
+  }
+
+  .room-group-head {
+    -webkit-touch-callout: none;
+  }
+
+  /* 整组置顶：把手常显在最左边，箭头往右让一格 */
+  .room-group.pinned .room-group-head .room-drag-handle {
+    display: grid;
+  }
+
+  .room-group.pinned .room-group-toggle {
+    padding-left: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-group-chevron {
+    transition: none;
+  }
+}
+
+.room-item-pin {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.room-item.active .room-item-pin {
+  color: var(--chat-amber);
+}
+
+.room-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  transition: background var(--duration-fast);
+}
+
+.room-item:hover {
+  background: var(--bg-hover);
+}
+
+/* 当前房间常亮底色；右侧状态和其它房间一样，齿轮只在悬停或键盘聚焦时出现，
+   鼠标点进房间后按钮留着的焦点不算（用 :focus-visible 而不是 :focus-within） */
+.room-item.active {
+  background: var(--chat-selected);
+  box-shadow: inset 3px 0 var(--chat-marker);
+}
+
+.room-item:has(.room-unread) .room-item-name {
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+}
+
+.room-item.active .room-item-name {
+  color: var(--chat-amber);
+  font-weight: var(--weight-semibold);
+}
+
+.room-item-main {
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  /* 左边多留 4px 给置顶房间悬停时出现的拖动把手，所有房间统一缩进，名字对齐 */
+  padding: 0 10px 0 14px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+}
+
+/* 房间名占满标记左侧，分支和人数放在悬停提示中 */
+.room-item-label {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.chat-title-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+  font-family: var(--font-mono);
+}
+
+/* 不撑满整行：飞书标签紧跟在名字右边；名字太长时它先收缩、出省略号 */
+.room-item-name {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 房间名一行：绑了飞书群时名字右边跟一个「飞书」小标签；名字太长先省略名字，标签不被挤掉 */
+.room-item-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 字号、行高、颜色和下面一行的分支标签一致，外面加一圈细边框成小标签 */
+.room-item-feishu {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.room-item-feishu svg {
+  flex: 0 0 auto;
+}
+
+/* 名字至少露出 5 个字宽（「# 」加四个汉字），再放不下先省略标签里的字 */
+.room-item-title > .room-item-name {
+  min-width: 5em;
+}
+
+/* 别人的房间：名字右边只有一个淡的 ↗ 小图标，不加边框、不写地址（对方 Hive 是谁在悬停里），行高和本机房间一样。
+   列表里另有同名房间时（.named）图标后写短服务器名，太长省略，房间名不跟着挤；
+   对方窗口里正开着这个房间时带个小圆点，显示的是上次的数时带个小时钟 */
+.room-item-remote {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.room-item-remote svg {
+  flex: 0 0 auto;
+}
+
+/* 只剩图标时紧跟在名字后面：名字不用再留出 5 个字宽（那是给长标签让位的），太长照旧省略 */
+.room-item.remote-room .room-item-title > .room-item-name {
+  min-width: 0;
+}
+
+/* 写了服务器名时先缩它，缩到只剩图标和两三个字再缩房间名 */
+.room-item-remote.named {
+  flex: 0 1000 auto;
+  min-width: 3.5em;
+  overflow: hidden;
+}
+
+.room-item-remote-name {
+  min-width: 0;
+  max-width: 10em;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+}
+
+/* 你带进这个房间的 Agent 有不在线的：右边一个小而淡的头像，右下角是状态点（连接中黄、离线灰）；
+   不止一个时后面写个数。都在线时不画，正常状态不占地方 */
+.room-agents-away {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.room-agents-away-avatar {
+  position: relative;
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+}
+
+.room-agents-away-avatar > .provider-logo,
+.room-agents-away-avatar > .icon {
+  width: 10px;
+  height: 10px;
+  opacity: 0.7;
+  filter: grayscale(1);
+}
+
+.room-agents-away .local-agent-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+
+.room-item-remote .remote-server-open-dot {
+  margin-left: 1px;
+}
+
+.room-item.archived .room-item-name,
+.room-item.remote-room.ended .room-item-name {
+  color: var(--text-tertiary);
+}
+
+.room-item-meta {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--duration-fast);
+}
+
+.room-unread {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* 房间里有任务在跑：转圈；有失败、等人回答等需要处理的：橙色计数 */
+.room-task {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transition: opacity var(--duration-fast);
+}
+
+.room-task-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.room-task.attention {
+  min-width: 16px;
+  height: 16px;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  padding: 0 4px;
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-task-spinner {
+    animation: none;
+    border-right-color: currentColor;
+    opacity: 0.7;
+  }
+}
+
+.room-item-manage {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--duration-fast);
+}
+
+.room-item:hover .room-item-manage,
+.room-item:has(:focus-visible) .room-item-manage {
+  opacity: 1;
+}
+
+/* 给管理按钮留位置，未读、任务和图钉跟着向左让。 */
+.room-item:has(.room-item-manage):is(:hover, :has(:focus-visible)) .room-item-main {
+  padding-right: 36px;
+}
+
+.room-item-manage:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.room-archived-toggle {
+  align-self: flex-start;
+  margin: 0 0 6px 4px;
+}
+
+.sidebar-user {
+  position: relative;
+  padding: 6px 0 8px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+.sidebar-user-chip {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  transition: background var(--duration-fast);
+}
+
+.sidebar-user-chip:hover,
+.sidebar-user-chip[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.sidebar-user-chip > .icon {
+  color: var(--text-tertiary);
+}
+
+/* 桌面端查到新版时，头像上面多一行不打扰的入口 */
+.desktop-update-entry {
+  width: 100%;
+  height: 32px;
+  margin-bottom: 2px;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.desktop-update-entry:hover {
+  background: var(--accent-soft);
+}
+
+.sidebar-action.desktop-update-entry > .desktop-update-dot {
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+}
+
+.sidebar-action.desktop-update-entry .icon {
+  color: var(--accent);
+}
+
+.desktop-update-meta,
+.desktop-update-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.desktop-update-heading {
+  margin: 14px 0 6px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.desktop-update-notes {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-sm);
+}
+
+.desktop-update-reason {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+/*
+ * 下载进度条：渐变填充 + 一道流光从左往右扫 + 头部一个发光的点在呼吸；不知道进度时（校验中、等 Agent）
+ * 一道光来回扫；完成时填满换成完成色、再闪一下。颜色跟着 --progress-tone 走，卡片按状态改它。
+ * 系统或设置里开了「减少动态效果」时全都不动（见文件末尾）。
+ */
+.desktop-update-progress {
+  --progress-tone: var(--accent);
+  --progress: 0%;
+  position: relative;
+  height: 6px;
+  margin: 0 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--progress-tone) 16%, var(--bg-muted));
+}
+
+.desktop-update-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress);
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--progress-tone) 45%, transparent),
+    var(--progress-tone)
+  );
+  box-shadow: 0 0 10px color-mix(in srgb, var(--progress-tone) 35%, transparent);
+  transition: width 0.4s var(--ease-out);
+}
+
+/* 流光：一道斜着的亮光在已下载的那一段里从左扫到右 */
+.desktop-update-progress-shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgb(255 255 255 / 0.55) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: desktop-update-shine 1.8s ease-in-out infinite;
+}
+
+/* 头部：一个发光的点，在进度的最前面呼吸 */
+.desktop-update-progress-head {
+  position: absolute;
+  top: 50%;
+  left: var(--progress);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--progress-tone) 35%, #fff);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--progress-tone) 55%, transparent),
+    0 0 12px 3px color-mix(in srgb, var(--progress-tone) 60%, transparent);
+  transition: left 0.4s var(--ease-out);
+  animation: desktop-update-breathe 1.6s ease-in-out infinite;
+}
+
+/* 不知道进度：底下淡淡一层，一道光来回扫 */
+.desktop-update-progress.is-indeterminate .desktop-update-progress-fill {
+  width: 100%;
+  background: transparent;
+  box-shadow: none;
+}
+
+.desktop-update-progress.is-indeterminate .desktop-update-progress-shine {
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--progress-tone) 55%,
+    color-mix(in srgb, var(--progress-tone) 40%, #fff) 75%,
+    transparent
+  );
+  animation: desktop-update-sweep 1.4s ease-in-out infinite;
+}
+
+/* 完成：填满、换成完成色，亮光扫过一次 */
+.desktop-update-progress.is-done {
+  --progress-tone: var(--success);
+}
+
+.desktop-update-progress.is-done .desktop-update-progress-shine {
+  animation: desktop-update-shine 0.9s ease-out 0.15s 1 both;
+}
+
+@keyframes desktop-update-shine {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes desktop-update-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@keyframes desktop-update-breathe {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-update-progress-fill,
+  .desktop-update-progress-head {
+    transition: none;
+  }
+
+  .desktop-update-progress-shine,
+  .desktop-update-progress-head {
+    animation: none;
+  }
+
+  .desktop-update-progress:not(.is-indeterminate) .desktop-update-progress-shine {
+    display: none;
+  }
+
+  /* 不动的时候用斜条纹表示「在进行」，不会被看成已经满了 */
+  .desktop-update-progress.is-indeterminate .desktop-update-progress-shine {
+    width: 100%;
+    opacity: 0.55;
+    background: repeating-linear-gradient(-45deg, var(--progress-tone) 0 5px, transparent 5px 10px);
+    transform: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .desktop-update-progress-fill,
+:root[data-reduce-motion="true"] .desktop-update-progress-head {
+  transition: none;
+}
+
+:root[data-reduce-motion="true"] .desktop-update-progress-shine,
+:root[data-reduce-motion="true"] .desktop-update-progress-head {
+  animation: none;
+}
+
+:root[data-reduce-motion="true"]
+  .desktop-update-progress:not(.is-indeterminate)
+  .desktop-update-progress-shine {
+  display: none;
+}
+
+:root[data-reduce-motion="true"]
+  .desktop-update-progress.is-indeterminate
+  .desktop-update-progress-shine {
+  width: 100%;
+  opacity: 0.55;
+  background: repeating-linear-gradient(-45deg, var(--progress-tone) 0 5px, transparent 5px 10px);
+  transform: none;
+}
+
+.desktop-update-size {
+  margin-left: 6px;
+  opacity: 0.75;
+  font-weight: 400;
+}
+
+.identity-avatar {
+  width: 30px;
+  height: 30px;
+}
+
+.identity-copy {
+  min-width: 0;
+  display: grid;
+  flex: 1;
+}
+
+.identity-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+/* ---------- 中间对话区 ---------- */
+.chat-panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chat-paper);
+  color: var(--chat-ink);
+}
+
+/* 对话和桌面端终端的容器：浏览器里没有终端，这两层不参与排版，和以前完全一样 */
+.chat-body,
+.chat-main {
+  display: contents;
+}
+
+/* 桌面端：对话（chat-main）和终端面板上下排；终端在右侧时左右排 */
+.chat-body[data-terminal] {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-body[data-terminal]:has(> .terminal-panel[data-position="right"]:not([hidden])) {
+  flex-direction: row;
+}
+
+.chat-body[data-terminal] > .chat-main {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-header {
+  container: chat-header / inline-size;
+  border-bottom: 1px solid var(--border-light);
+  height: var(--header-height);
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 20px;
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+
+.chat-title {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 房间名和状态行抢地方时按各自长度一起缩（状态行稍快），谁也不会被挤没；房间名至少留几个字 */
+.chat-title h1 {
+  min-width: min(100%, 4.5em);
+  flex: 0 1 auto;
+  overflow: hidden;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-title h1::before {
+  margin-right: 2px;
+  content: "#";
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+/* 标题下的状态行：在线人数、工作区、分支图标和「保持在线」标签都按中线对齐，
+   不靠基线——分支图标和标签的基线和文字对不上，会上下错开。
+   放不下时按重要程度先后缩成省略号：人数和消息数 → 工作区名 → 分支名 */
+.chat-title-meta {
+  min-width: 0;
+  display: inline-flex;
+  flex: 0 1.5 auto;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* 有分支时状态行至少留出分支图标和几个字，不会被长房间名整个挤掉 */
+.chat-title-meta:has(.chat-title-branch) {
+  min-width: 4em;
+}
+
+.chat-title-sep,
+.keep-awake-badge {
+  flex: 0 0 auto;
+}
+
+.chat-title-counts,
+.chat-title-workspace-name,
+.chat-title-branch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-title-counts {
+  flex: 0 1000 auto;
+}
+
+.chat-title-workspace {
+  min-width: 0;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-title-workspace-name {
+  flex: 0 100 auto;
+}
+
+.chat-title-workspace .chat-title-branch {
+  min-width: 3em;
+  flex: 0 1 auto;
+}
+
+.chat-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 「更多」菜单只在窄档出现，收着被藏起来的按钮 */
+.header-button.header-more {
+  display: none;
+}
+
+.header-button.header-more[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/*
+ * 顶栏按自己的宽度逐级收起（不看窗口宽度，左右侧栏开合时一样适用），英文文案最长，档位按英文定：
+ * 1. 先藏「几人在线 · 几条消息」；
+ * 2. 按钮只留图标（数量角标保留），名字和说明交给悬停提示；中文文字短，晚一档才收；
+ * 3. 新话题、分享收进「更多」菜单（再窄连「代码」也收），状态行只留分支；
+ * 4. 房间名和状态行上下叠放。
+ * 收进菜单的按钮带 data-overflow，菜单打开时按它们当前是否隐藏来列项。
+ */
+@container chat-header (max-width: 820px) {
+  .chat-title-counts,
+  .chat-title-workspace-name:has(~ .chat-title-branch),
+  .chat-title-workspace > .chat-title-sep {
+    display: none;
+  }
+}
+
+@container chat-header (max-width: 660px) {
+  .header-button-label {
+    display: none;
+  }
+}
+
+/* 中文按钮文字短，多留一档带文字的宽度 */
+@container chat-header (min-width: 560px) {
+  .chat-title-workspace .chat-title-branch {
+    padding: 3px 6px;
+    background: var(--chat-muted);
+    border-radius: var(--radius-xs);
+  }
+
+  .chat-title-workspace .worktree-switcher-toggle {
+    height: 24px;
+  }
+
+  .chat-title-workspace .worktree-switcher-toggle:is(:hover, .active) {
+    background: var(--bg-active);
+  }
+
+  :root:lang(zh) .header-button-label {
+    display: revert;
+  }
+}
+
+@container chat-header (max-width: 500px) {
+  .header-button:is(
+    [data-overflow="new-topic"],
+    [data-overflow="share"],
+    [data-overflow="terminal"]
+  ) {
+    display: none;
+  }
+
+  .header-button.header-more {
+    display: inline-flex;
+  }
+}
+
+/* 小屏手机：「代码」也收进「更多」 */
+@container chat-header (max-width: 360px) {
+  .header-button[data-overflow="workspace"] {
+    display: none;
+  }
+}
+
+/* 再窄（手机，或右侧栏拖得很宽）：房间名和状态行上下叠放，各占一整行 */
+@container chat-header (max-width: 440px) {
+  .chat-title {
+    flex-direction: column;
+    gap: 0;
+    align-items: flex-start;
+  }
+
+  .chat-title h1,
+  .chat-title-meta {
+    max-width: 100%;
+  }
+
+  .chat-title h1 {
+    font-size: var(--text-base);
+  }
+
+  .chat-title-meta {
+    font-size: 11px;
+  }
+}
+
+.header-button {
+  height: 36px;
+  min-width: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast),
+    transform var(--duration-fast) var(--ease-out);
+}
+
+.header-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 显示 / 隐藏侧栏这类布局开关：开着时只把图标加深，不加底，免得整排都像选中 */
+.header-button[aria-pressed="true"]:not(.desktop-only) {
+  color: var(--text);
+}
+
+/* 打开了某个面板或进入了某种模式（产物、代码、分享）：加深的底和字，跟整体黑白灰配色一致 */
+.header-button.active,
+.header-button.share-fab[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.header-button.active .icon,
+.header-button.share-fab[aria-pressed="true"] .icon {
+  color: inherit;
+}
+
+/* 按下时轻轻一沉，点击有反馈 */
+.header-button:not(:disabled):active,
+.side-tabs button:active {
+  transform: scale(0.96);
+}
+
+.header-button:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+  background: transparent;
+}
+
+.members-drawer-toggle {
+  display: none;
+}
+
+/* 横幅提醒：错误、通知授权、预算暂停，统一居中于对话宽度 */
+.chat-notices {
+  width: min(100% - 32px, var(--thread-width));
+  display: grid;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin: 4px auto 0;
+}
+
+.error-banner,
+.notification-prompt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-subtle);
+  font-size: var(--text-sm);
+  animation: pop-in var(--duration) var(--ease-out);
+}
+
+.error-banner {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.error-banner span {
+  flex: 1;
+}
+
+.notification-prompt > .icon {
+  color: var(--text-secondary);
+}
+
+.notification-prompt.budget-prompt {
+  background: var(--warning-soft);
+}
+
+.notification-prompt.budget-prompt > .icon {
+  color: var(--warning);
+}
+
+.notification-prompt p {
+  min-width: 0;
+  flex: 1;
+  color: var(--text-secondary);
+}
+
+.notification-prompt strong {
+  display: block;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.notification-prompt-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+/* ---------- 右侧成员 / 白板面板 ---------- */
+.members-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-sidebar);
+}
+
+/* 停靠的预览与对话同底色，保留分界。成员栏和房间栏靠底色区分，拖动时由把手画线。 */
+.preview-docked .members-panel {
+  border-left: 1px solid var(--border-light);
+}
+
+.side-panel-heading {
+  container: side-panel-heading / inline-size;
+  height: var(--header-height);
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.side-tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+}
+
+/* 选中标签底下的滑块（位置由 App.tsx 的 fitSideTabs 量出）：切换标签时平滑滑过去 */
+.side-tabs::before {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: var(--tab-indicator-width, 0);
+  border-radius: var(--radius-pill);
+  background: var(--bg-main);
+  content: "";
+  transform: translateX(var(--tab-indicator-x, 0));
+}
+
+/* 系统强制配色会抹平底色差，改用系统色区分两侧栏和选中的页签。 */
+@media (forced-colors: active) {
+  .rooms-panel {
+    border-right: 1px solid CanvasText;
+  }
+
+  .members-panel {
+    border-left: 1px solid CanvasText;
+  }
+
+  .side-tabs::before {
+    box-sizing: border-box;
+    border: 1px solid ButtonText;
+  }
+}
+
+:root[data-theme="dark"] .side-tabs::before {
+  background: var(--bg-active);
+}
+
+.side-tabs.tab-indicator-ready::before {
+  transition:
+    transform 260ms var(--ease-out),
+    width 260ms var(--ease-out);
+}
+
+.side-tabs button {
+  height: 30px;
+  display: inline-flex;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  /* 几个标签（成员 / 白板 / 定时 / 产物）挤在窄侧栏里：左右留白收紧一些 */
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  transition:
+    background var(--duration),
+    color var(--duration),
+    transform var(--duration-fast) var(--ease-out);
+}
+
+/* 标签栏会裁掉外侧的焦点框，把键盘焦点留在标签内。 */
+.side-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* 放不下时（见 fitSideTabs）：未选中的标签只显示图标与计数，选中的照常带文字 */
+.side-tabs.compact button:where(:not(.active)) {
+  flex: 0 0 auto;
+}
+
+/* 四个标签时仍可能放不下：选中标签的文字可以省略，计数始终完整 */
+.side-tabs.compact button.active {
+  min-width: 0;
+}
+
+.side-tabs.compact button.active .side-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-tabs .side-tab-count {
+  flex: none;
+}
+
+.side-tabs.compact button:not(.active) .side-tab-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.side-tabs button:hover {
+  color: var(--text);
+}
+
+/* 选中的底由上面的滑块画，标签本身只把文字、图标和计数加深，跟整体的黑白灰配色一致 */
+.side-tabs button {
+  position: relative;
+  z-index: 1;
+}
+
+.side-tabs button.active {
+  color: var(--text);
+}
+
+.side-tabs button.active .icon {
+  color: var(--text);
+}
+
+.side-tabs button.active .side-tab-count:not(.warning) {
+  color: var(--text);
+}
+
+.side-tab-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-tab-count.warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* 窗口按钮或抽屉关闭键占去大半行时，图标和计数上下排，避免数字挤进相邻标签。
+   高度只跟可用宽度变化，fitSideTabs 测量时切换 compact 不会再次触发 ResizeObserver。 */
+@container side-panel-heading (max-width: 232px) {
+  .side-tabs {
+    border-radius: var(--radius-xl);
+  }
+
+  .side-tabs::before,
+  .side-tabs button {
+    border-radius: var(--radius-lg);
+  }
+
+  .side-tabs button {
+    height: 40px;
+  }
+
+  .side-tabs.compact button {
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    padding-inline: 2px;
+  }
+
+  .side-tabs.compact button.active .side-tab-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .side-tabs.compact .side-tab-count {
+    padding-inline: 2px;
+    line-height: 14px;
+  }
+
+  .side-tabs.compact .side-tab-count:not(.warning) {
+    background: transparent;
+  }
+}
+
+.member-list,
+.whiteboard-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 8px 12px;
+  scrollbar-gutter: stable;
+}
+
+/* 进展和成员共用侧栏底色，分组标题与说明也保持相同的对比度。 */
+.whiteboard-scroll {
+  --text-tertiary: var(--chat-meta);
+}
+
+.member-section {
+  display: flex;
+  align-items: center;
+  padding: 13px 10px 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.member-summary {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 4px;
+  margin-inline: 8px;
+}
+
+.member-summary .member-section {
+  padding: 0;
+}
+
+.member-list[data-details] .member-limit {
+  display: none;
+}
+
+.member-section:not(:first-child) {
+  margin-top: 8px;
+}
+
+.member-section > span {
+  margin-left: 5px;
+  font-weight: 400;
+}
+
+.member {
+  width: 100%;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+}
+
+/* 成员行的「⋯」只给触屏：鼠标有右键 */
+.member-row > .btn.member-more {
+  display: none;
+}
+
+/* 触屏：「⋯」排在这一行最右边，打开和右键一样的成员菜单；长按整行也行，按住时不弹系统菜单 */
+@media (hover: none) {
+  .member-row {
+    display: flex;
+    align-items: center;
+    -webkit-touch-callout: none;
+  }
+
+  .member-row > .member {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .member-row > .btn.member-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+}
+
+button.member:hover,
+div.member[role="button"]:hover {
+  background: var(--bg-hover);
+}
+
+div.member[role="button"] {
+  cursor: pointer;
+}
+
+.member .avatar {
+  width: 27px;
+  height: 27px;
+}
+
+.member.has-task {
+  min-height: 56px;
+}
+
+.member.has-task .avatar {
+  width: 30px;
+  height: 30px;
+}
+
+.member-limit {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--warning);
+}
+
+.member-work {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.member-work span:first-child {
+  flex: none;
+  max-width: 100%;
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+.member-work.waiting span:first-child {
+  color: var(--warning);
+}
+
+.member-work span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.member-work span + span {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 可以展开全员详情，桌面默认也能悬停或用键盘聚焦，原位查看单个成员。 */
+@media (hover: hover) {
+  .member-list:not([data-details]) .member:not(:hover, :focus-within) .member-info,
+  .member-list:not([data-details])
+    .member:is(:hover, :focus-within):has(.member-info:not(:empty))
+    .member-work {
+    height: 0;
+    margin-top: 0;
+  }
+
+  .member-info,
+  .member .member-work {
+    line-height: 16px;
+  }
+
+  .member:not(.has-task):has(.member-info) {
+    padding-block: 2px;
+  }
+}
+
+@media (hover: none) {
+  .btn.member-details-toggle {
+    --btn-height: 36px;
+  }
+
+  .member-list:not([data-details]) .member-info {
+    display: none;
+  }
+
+  .member {
+    min-height: 48px;
+    padding: 5px;
+  }
+}
+
+.member-copy {
+  min-width: 0;
+  display: grid;
+  flex: 1;
+}
+
+.member-copy strong,
+.member-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-copy strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+.member-copy small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.member-mention-trigger {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+}
+
+.member.muted {
+  color: var(--text-secondary);
+}
+
+.member.muted .avatar {
+  opacity: 0.55;
+}
+
+.offline-label {
+  padding: 14px 8px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+/* 成员列表底部：邀请人类与接入 Agent */
+.member-invite {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-inline: 8px;
+  padding: 8px 0;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-light);
+}
+
+.member-invite-action {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  transition: background var(--duration-fast);
+}
+
+.member-invite-action:hover {
+  background: var(--bg-hover);
+}
+
+.member-invite-action > .icon {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.member-invite-action > span {
+  min-width: 0;
+  display: grid;
+}
+
+.member-invite-action strong,
+.member-invite-action small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-invite-action strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+:root[lang="en"] .member-invite-action {
+  gap: 4px;
+  padding-inline: 2px;
+}
+
+:root[lang="en"] .member-invite-action strong {
+  font-size: var(--text-sm);
+  white-space: normal;
+}
+
+.member-invite-action small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 抽屉模式的遮罩 */
+.panel-scrim {
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+  display: none;
+  border: 0;
+  padding: 0;
+  background: var(--bg-scrim);
+  animation: fade-in 150ms ease-out;
+}
+
+@keyframes drawer-left {
+  from {
+    transform: translateX(-24px);
+    opacity: 0;
+  }
+}
+
+@keyframes drawer-right {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+/* 中等宽度：右侧面板改为抽屉，由顶栏按钮打开 */
+@media (max-width: 1100px) {
+  .workspace,
+  .workspace.members-collapsed {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+
+  .workspace.rooms-collapsed,
+  .workspace.rooms-collapsed.members-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .header-button.desktop-only {
+    display: none;
+  }
+
+  .members-drawer-toggle {
+    display: inline-flex;
+  }
+
+  .members-panel,
+  .workspace.members-collapsed .members-panel {
+    position: fixed;
+    z-index: 50;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(max(320px, var(--panel-width)), 88vw);
+    display: none;
+    box-shadow: var(--shadow-dialog);
+    overscroll-behavior: contain;
+  }
+
+  .members-panel.mobile-open,
+  .workspace.members-collapsed .members-panel.mobile-open {
+    display: flex;
+    animation: drawer-right 220ms var(--ease-out);
+  }
+
+  /* 停靠着文件预览：抽屉一直显示，靠预览自己的 × 关掉（窄屏放不下第三栏，只能盖在对话上） */
+  .workspace.preview-docked .members-panel {
+    display: flex;
+  }
+
+  .members-panel .btn.panel-close {
+    display: inline-flex;
+  }
+
+  .panel-scrim {
+    display: block;
+  }
+}
+
+/* 窄屏：左侧栏同样改为抽屉 */
+@media (max-width: 720px) {
+  .workspace,
+  .workspace.members-collapsed,
+  .workspace.rooms-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 窄屏房间栏本来就是抽屉，收起按钮让位给打开抽屉的按钮 */
+  .rooms-toggle {
+    display: none !important;
+  }
+
+  .mobile-only {
+    display: inline-flex !important;
+  }
+
+  .rooms-panel {
+    position: fixed;
+    z-index: 50;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(300px, 86vw);
+    display: none;
+    box-shadow: var(--shadow-dialog);
+    overscroll-behavior: contain;
+  }
+
+  .rooms-panel.mobile-open,
+  .workspace.rooms-collapsed .rooms-panel.mobile-open {
+    display: flex;
+    animation: drawer-left 220ms var(--ease-out);
+  }
+
+  .rooms-panel .btn.panel-close {
+    display: inline-flex;
+  }
+
+  .sidebar-header {
+    padding-top: env(safe-area-inset-top);
+    height: calc(var(--header-height) + env(safe-area-inset-top));
+  }
+
+  .room-item-manage {
+    opacity: 1;
+  }
+
+  /* 齿轮一直露着：给它让出位置。让整块按钮收窄，而不是给某一项加外边距，否则任务转圈、待处理数会被齿轮盖住 */
+  .room-item:has(.room-item-manage) .room-item-main,
+  .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible)) .room-item-main {
+    padding-right: 38px;
+  }
+
+  .chat-title h1::before {
+    content: none;
+  }
+
+  .chat-header {
+    gap: 4px;
+    padding: 0 6px;
+    padding-top: env(safe-area-inset-top);
+    height: calc(var(--header-height) + env(safe-area-inset-top));
+  }
+
+  .header-button {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .chat-notices {
+    width: calc(100% - 20px);
+  }
+
+  .notification-prompt {
+    flex-wrap: wrap;
+  }
+
+  .notification-prompt-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+/* 「⋯」只给触屏：鼠标有右键和悬停出现的齿轮 */
+.room-item .btn.room-item-more {
+  display: none;
+}
+
+/* 触屏没有右键和悬停：每行右边一个「⋯」打开房间菜单（里面有「管理房间…」），齿轮不再单放；
+   长按整行也能打开同一份菜单，按住时不选字、不弹系统菜单 */
+@media (hover: none) {
+  .room-item .btn.room-item-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-right: 2px;
+  }
+
+  .room-item .room-item-manage {
+    display: none;
+  }
+
+  .room-item .room-item-main,
+  .room-item:has(.room-item-manage) .room-item-main,
+  .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible)) .room-item-main {
+    height: auto;
+    min-height: 44px;
+    padding-right: 4px;
+  }
+
+  .room-item {
+    -webkit-touch-callout: none;
+  }
+}
+
+/* ---------- 房间拖拽排序：其他房间（整组置顶的组也是一项）平滑让位，被拖的那项浮起跟手 ---------- */
+.room-list .room-item,
+.room-list .room-group {
+  transition:
+    background var(--duration-fast),
+    transform 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.room-item.dragging,
+.room-group.dragging {
+  z-index: 3;
+  background: var(--bg-elevated);
+  box-shadow:
+    0 8px 24px rgb(0 0 0 / 0.18),
+    0 0 0 1px var(--border);
+  cursor: grabbing;
+}
+
+.room-item.dragging .room-item-main,
+.room-group.dragging .room-group-toggle {
+  cursor: grabbing;
+}
+
+.room-list.reordering .room-item:not(.dragging),
+.room-list.reordering .room-group:not(.dragging) {
+  pointer-events: none;
+}
+
+.room-drag-handle {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 14px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--duration-fast);
+  cursor: grab;
+  touch-action: none;
+}
+
+.room-drag-handle svg {
+  fill: currentColor;
+}
+
+.room-item:hover .room-drag-handle,
+.room-item.dragging .room-drag-handle {
+  opacity: 1;
+}
+
+/* 触屏没有悬停：把手常显，从把手拖 */
+@media (hover: none) {
+  .room-drag-handle {
+    opacity: 0.6;
+  }
+}
+
+body.room-dragging,
+body.room-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-list .room-item,
+  .room-list .room-group {
+    transition: background var(--duration-fast);
+  }
+}
+
+/* 房间列表、成员列表的右键菜单 */
+.context-menu {
+  position: fixed;
+  z-index: 1100;
+  display: grid;
+  min-width: 180px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
+  outline: none;
+}
+
+.context-menu-title {
+  overflow: hidden;
+  padding: 6px 10px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 消息的「更多」贴着按钮展开。矮窗口只滚选项，保留消息编号和作者。 */
+.context-menu:has(> .context-menu-options) {
+  grid-template-rows: max-content minmax(0, 1fr);
+}
+
+.context-menu-options {
+  display: grid;
+  grid-auto-rows: max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.context-menu-item {
+  display: flex;
+  /* 窄屏菜单放不下时，右边的提示换到下一行靠右，不把左边的文字挤成一个词一行 */
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu-item small {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.context-menu-item.active:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.context-menu-item.danger {
+  color: var(--danger);
+}
+
+.context-menu-item:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+/* ---------- 动效：侧栏展开收起、右侧面板切换 tab ---------- */
+
+/* 切换右侧面板的 tab：新内容轻轻浮入 */
+.members-panel [role="tabpanel"] {
+  animation: side-panel-enter var(--duration) var(--ease-out);
+}
+
+@keyframes side-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/*
+ * 展开 / 收起左右侧栏（见 ui-utils.ts 的 animateLayout，用 View Transitions）：侧栏从边上滑入滑出，
+ * 对话区平滑变宽变窄。对话区只用新画面、按左上角对齐裁切，不做新旧交叉淡化，文字不会被拉伸变形。
+ * 名字只在动画期间挂（根元素带 data-layout-transition）：有名字的元素各自成一层，平时也挂着的话，
+ * 后画的对话区会盖住房间栏分隔线伸进来的那 4px，鼠标对准线中间抓空（panel-resizer.css 的 .panel-resizer.rooms）
+ */
+@media (min-width: 1101px) {
+  :root[data-layout-transition] .rooms-panel {
+    view-transition-name: rooms-panel;
+  }
+
+  :root[data-layout-transition] .chat-panel {
+    view-transition-name: chat-panel;
+  }
+
+  :root[data-layout-transition] .members-panel {
+    view-transition-name: members-panel;
+  }
+}
+
+::view-transition-group(*) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--ease-out);
+}
+
+::view-transition-group(chat-panel) {
+  overflow: hidden;
+}
+
+::view-transition-old(chat-panel) {
+  display: none;
+}
+
+::view-transition-new(chat-panel) {
+  width: 100%;
+  height: 100%;
+  animation: none;
+  object-fit: none;
+  object-position: left top;
+}
+
+::view-transition-new(members-panel):only-child {
+  animation: panel-slide-in-right 240ms var(--ease-out);
+}
+
+::view-transition-old(members-panel):only-child {
+  animation: panel-slide-out-right 200ms var(--ease-out) forwards;
+}
+
+::view-transition-new(rooms-panel):only-child {
+  animation: panel-slide-in-left 240ms var(--ease-out);
+}
+
+::view-transition-old(rooms-panel):only-child {
+  animation: panel-slide-out-left 200ms var(--ease-out) forwards;
+}
+
+@keyframes panel-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+
+@keyframes panel-slide-out-right {
+  to {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+
+@keyframes panel-slide-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-32px);
+  }
+}
+
+@keyframes panel-slide-out-left {
+  to {
+    opacity: 0;
+    transform: translateX(-32px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .members-panel [role="tabpanel"] {
+    animation: none;
+  }
+
+  .side-tabs.tab-indicator-ready::before {
+    transition: none;
+  }
+
+  .header-button:not(:disabled):active,
+  .side-tabs button:active {
+    transform: none;
+  }
+}
+
+/* 客户端里打开过的别人的服务器：你进得去的房间并进上面的房间列表（名字右边带对方 Hive 的标签），
+   留在这里的只有你的 Agent 在的房间，按服务器分组（组头能折叠，和飞书分组一样）：
+   房间名下面写哪个 Agent、在不在线，点一下到设置里 */
+.remote-servers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light);
+}
+
+.remote-servers-title {
+  padding: 0 14px 4px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.remote-server-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  transition: background var(--duration-fast);
+}
+
+.remote-server-head:hover {
+  background: var(--bg-hover);
+}
+
+.remote-server-toggle {
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  padding: 0 10px 0 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-server-title {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.remote-server-title > .icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.remote-server-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-server-title .panel-meta {
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
+/* 旧的数：窗口没开着、或对方页面有一阵没汇报。时间写短，窄了先截它 */
+.remote-server-stale {
+  min-width: 0;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remote-server-stale > .icon {
+  flex: 0 0 auto;
+}
+
+.remote-server-open-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--success, #22a06b);
+}
+
+.remote-server-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.remote-server-rooms {
+  padding-left: 16px;
+}
+
+/* 房间行本身是个按钮：去掉按钮自己的样子，和本机房间行一样 */
+.remote-server-rooms .room-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-server-rooms .room-item.active {
+  background: var(--bg-active);
+}
+
+/* 有人 @ 你：和「提及我」入口上的角标同一个颜色 */
+.room-task.mention {
+  min-width: 16px;
+  height: 16px;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  padding: 0 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 只有你的 Agent 在的房间，房间名下面一行：哪个 Agent 在，不在线的写状态。和房间行的分支标签同一行位置，但是普通字体 */
+.remote-agents {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.room-item-main:has(.remote-agents) {
+  height: auto;
+  min-height: 36px;
+  padding-block: 5px;
+}
+
+.remote-agent {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.remote-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-agent-status {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+/* 几个 Agent 整排写下：名字不缩成「boo…」，放不下时改写「rd-bee 等 3 个」（.summary，那时名字才省略） */
+.remote-agents.full > .remote-agent {
+  flex: 0 0 auto;
+}
+
+.remote-agents.full .remote-agent-name {
+  overflow: visible;
+}
+
+/* 忘掉的按钮平时不占位置（组头一行要放服务器名字和旧数据的时间）：悬停、键盘聚焦时出现在右边，
+   和本机房间行的齿轮一样，这时给标题让出位置 */
+.remote-server-remove {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.remote-server-head:hover .remote-server-remove,
+.remote-server-head:has(.remote-server-remove:focus-visible) .remote-server-remove {
+  opacity: 1;
+}
+
+.remote-server-head:has(.remote-server-remove):is(:hover, :has(.remote-server-remove:focus-visible))
+  .remote-server-toggle {
+  padding-right: 36px;
+}
+
+.remote-server-confirm {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-right: 4px;
+}
+
+@media (hover: none) {
+  .remote-server-toggle {
+    height: 44px;
+  }
+
+  /* 触屏没有悬停：忘掉的按钮常显，占住右边的位置 */
+  .remote-server-remove {
+    position: static;
+    opacity: 1;
+    transform: none;
+    margin-right: 4px;
+  }
+}
+
+.join-remote-name {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+/* 「加入别人的房间」面板：这个链接会把你带到哪里（服务器、房间、到期时间），下面一句说用什么身份进去 */
+.join-remote-summary {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.join-remote-summary dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.join-remote-summary dl > div {
+  display: contents;
+}
+
+.join-remote-summary dt {
+  color: var(--text-tertiary);
+}
+
+.join-remote-summary dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.join-remote-host {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.join-remote-muted {
+  color: var(--text-tertiary);
+}
+
+.join-remote-summary p {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.join-remote-note {
+  color: var(--text-secondary);
+}
+
+/* 加入后会换掉这台服务器上原来的访客身份 */
+.join-remote-summary p.join-remote-warning {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.join-remote-agent {
+  display: grid;
+  gap: 12px;
+}
+
+/* 加入面板里收着的名字：「你在对方房间里的名字  alice  改名」 */
+.join-remote-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+}
+
+.join-remote-name-row strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+label.join-remote-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+/* 手指操作时菜单项加高一点好点；右侧的键盘快捷键提示用不上，收起来 */
+@media (hover: none) and (pointer: coarse) {
+  .context-menu-item {
+    min-height: 40px;
+  }
+
+  .context-menu-shortcut {
+    display: none;
+  }
+}

@@ -1,0 +1,41 @@
+node_modules
+dist/
+coverage/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+*.tsbuildinfo
+.astro/
+apps/web/vite.config.js
+apps/web/vite.config.d.ts
+packages/superhive/web/
+packages/superhive/skills/
+# superhive 包是用哪份源码构建的（scripts/build-inputs.mjs 写，桌面端 stage 据此判断要不要重新构建）
+packages/superhive/.build-inputs.json
+
+ChatGPT.md
+.claude
+.ai-ins
+
+# 开发模式 supervisor 的运行状态
+.superhive-dev/
+
+# 本机运行数据（包含加密密钥、附件）与任务生成产物，不随源码提交
+/apps/server/data
+/output/
+
+# 桌面端：组装目录、打包产物、截图
+/apps/desktop/.stage/
+/apps/desktop/out/
+/apps/desktop/.cache/
+/apps/desktop/test-results/
+/apps/desktop/playwright-report/
+/apps/desktop/screenshots/
+
+# Agent 和本机调试的临时产物（截图、报告、开发版桌面端数据目录等），不进仓库
+.artifacts/
+
+# 文档站 CI 给旧 GitHub Pages 地址生成的跳转页
+/apps/docs/legacy-redirects/

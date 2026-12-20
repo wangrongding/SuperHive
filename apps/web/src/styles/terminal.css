@@ -1,0 +1,190 @@
+/* 桌面端内置终端：停靠在对话区底部或右侧，也能最大化铺满对话区；只在桌面端按需加载 */
+.terminal-panel {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 140px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-code);
+}
+
+.terminal-panel[hidden] {
+  display: none;
+}
+
+.terminal-resizer {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+/* 右侧：竖向分隔条在面板左边 */
+.terminal-panel[data-position="right"] {
+  min-width: 320px;
+  min-height: 0;
+  border-top: 0;
+  border-left: 1px solid var(--border);
+}
+
+.terminal-panel[data-position="right"] .terminal-resizer {
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  height: auto;
+  cursor: col-resize;
+}
+
+.terminal-panel[data-position="right"] .terminal-resizer:hover,
+.terminal-panel[data-position="right"] .terminal-resizer:focus-visible {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)) center / 2px 100% no-repeat;
+}
+
+/* 最大化：盖住整个对话区（对话照常在下面排着，草稿、滚动位置都不丢），顶栏保留 */
+.terminal-panel[data-maximized] {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  width: auto;
+  min-width: 0;
+  height: auto;
+  border-top: 0;
+  border-left: 0;
+}
+
+.terminal-resizer:hover,
+.terminal-resizer:focus-visible {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)) center / 100% 2px no-repeat;
+  outline: none;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-light);
+  scrollbar-width: none;
+}
+
+.terminal-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+
+.terminal-tab:hover {
+  background: var(--bg-hover);
+}
+
+.terminal-tab.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.terminal-tab.exited .terminal-tab-label {
+  opacity: 0.6;
+}
+
+.terminal-tab-label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.terminal-tab-index {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.terminal-tab-cwd {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-tab-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.terminal-tab-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.terminal-tabs-spacer {
+  flex: 1;
+}
+
+.terminal-error {
+  overflow: hidden;
+  color: var(--danger);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 4px 10px;
+}
+
+.terminal-host {
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-host[hidden] {
+  display: none;
+}
+
+.terminal-panel .xterm,
+.terminal-panel .xterm-viewport {
+  background-color: var(--bg-code) !important;
+}
+
+@media (max-width: 720px) {
+  .terminal-tab-cwd {
+    display: none;
+  }
+}
+
+/* 右侧时标签栏窄：只留序号和 shell 名 */
+.terminal-panel[data-position="right"]:not([data-maximized]) .terminal-tab-cwd {
+  display: none;
+}

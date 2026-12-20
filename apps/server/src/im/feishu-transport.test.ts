@@ -1,0 +1,1214 @@
+import { Readable } from "node:stream";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeishuItem } from "./feishu-content.js";
+import type { ImContextRequest, ImInbound, ImRich, ImTransport } from "./types.js";
+
+type RequestOptions = { method?: string; url: string; params?: Record<string, unknown> };
+
+const handlers: Record<string, (data: unknown) => unknown> = {};
+const request = vi.fn<(options: RequestOptions) => Promise<unknown>>();
+const chatGet = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({}));
+const resourceGet = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
+  getReadableStream: () => Readable.from([Buffer.from("img")]),
+}));
+type SendOptions = { data: { msg_type: string; content: string } };
+const messageCreate = vi.fn<(options: SendOptions) => Promise<unknown>>(async () => ({
+  code: 0,
+  data: { message_id: "om_sent" },
+}));
+const imageCreate = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
+  image_key: "img_v3_up",
+}));
+const registerApp = vi.fn<(options: Record<string, any>) => Promise<unknown>>(async () => ({}));
+/** SDK 的 Client、WSClient 被构造时拿到的参数（看有没有把我们自己的 logger 交进去） */
+const sdkParams: Array<Record<string, any>> = [];
+vi.mock("@larksuiteoapi/node-sdk", () => ({
+  registerApp: (options: Record<string, any>) => registerApp(options),
+  Client: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
+    request = (options: RequestOptions) => request(options);
+    im = {
+      chat: { get: (options: unknown) => chatGet(options) },
+      messageResource: { get: (options: unknown) => resourceGet(options) },
+      message: { create: (options: SendOptions) => messageCreate(options) },
+      image: { create: (options: unknown) => imageCreate(options) },
+    };
+  },
+  EventDispatcher: class {
+    register(map: Record<string, (data: unknown) => unknown>) {
+      Object.assign(handlers, map);
+      return this;
+    }
+  },
+  WSClient: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
+    start = async () => undefined;
+    close = () => undefined;
+  },
+  Domain: { Feishu: "feishu", Lark: "lark" },
+  LoggerLevel: { error: "error" },
+}));
+
+const { feishuDriver } = await import("./feishu.js");
+
+/** GET /messages/{id} 返回什么；thread 列表返回什么；哪些 id 拉取时报错 */
+const messages = new Map<string, FeishuItem[]>();
+const threads = new Map<string, FeishuItem[]>();
+const failures = new Map<string, unknown>();
+
+const BOT = "ou_bot";
+const T0 = new Date(2026, 10, 30, 9, 0).getTime();
+const at = (minutes: number) => String(T0 + minutes * 60_000);
+const user = (id: string, name?: string) => ({
+  id,
+  id_type: "open_id",
+  sender_type: "user",
+  ...(name ? { sender_name: name } : {}),
+});
+const text = (value: string) => ({ content: JSON.stringify({ text: value }) });
+
+function event(
+  message: Record<string, unknown> & { message_id: string },
+  senderId = "ou_owner",
+): unknown {
+  return {
+    sender: { sender_id: { open_id: senderId }, sender_type: "user" },
+    message: {
+      chat_id: "oc_1",
+      chat_type: "group",
+      message_type: "text",
+      content: JSON.stringify({ text: "hi" }),
+      ...message,
+    },
+  };
+}
+
+async function started(
+  events: {
+    contextWanted?: (message: ImInbound) => ImContextRequest | undefined;
+    nameOf?: (id: string) => string | undefined;
+  } = {},
+  config: Record<string, string> = {},
+) {
+  const transport: ImTransport = feishuDriver.createTransport({
+    config: { appId: "cli_app", ...config },
+    secret: "secret",
+    kv: { get: () => undefined, set: () => undefined, delete: () => undefined },
+  });
+  const received: ImInbound[] = [];
+  await transport.start({
+    onMessage: (message) => received.push(message),
+    onStatus: () => undefined,
+    ...events,
+  });
+  const emit = (value: unknown) => handlers["im.message.receive_v1"]!(value);
+  return { transport, received, emit };
+}
+
+const getCalls = () =>
+  request.mock.calls
+    .map(([options]) => options)
+    .filter((options) => /\/messages\/./.test(options.url));
+
+beforeEach(() => {
+  messages.clear();
+  threads.clear();
+  failures.clear();
+  request.mockReset();
+  chatGet.mockClear();
+  resourceGet.mockClear();
+  messageCreate.mockClear();
+  imageCreate.mockClear();
+  request.mockImplementation(async (options) => {
+    if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
+    const match = /\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(options.url);
+    if (match) {
+      const id = match[1]!;
+      if (failures.has(id)) throw failures.get(id);
+      return { code: 0, data: { items: messages.get(id) ?? [] } };
+    }
+    if (options.url === "/open-apis/im/v1/messages") {
+      const id = String(options.params?.container_id);
+      if (failures.has(id)) throw failures.get(id);
+      return { code: 0, data: { items: threads.get(id) ?? [], has_more: false } };
+    }
+    return { code: 0, data: {} };
+  });
+});
+
+describe("飞书转发的聊天记录", () => {
+  it("拉出每一条：原发送人的名字、时间、内容；@ 不叫醒房间里的 Agent，图片照常收下", async () => {
+    messages.set("om_fw", [
+      {
+        message_id: "om_fw",
+        msg_type: "merge_forward",
+        body: { content: "Merged and Forwarded Message" },
+      },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: user("ou_a", "张三"),
+        body: text("@_user_1 周五能发版吗"),
+        mentions: [{ key: "@_user_1", id: "ou_b", name: "helper" }],
+      },
+      {
+        message_id: "om_s2",
+        upper_message_id: "om_fw",
+        msg_type: "image",
+        create_time: at(2),
+        sender: user("ou_b"),
+        body: { content: JSON.stringify({ image_key: "img_1" }) },
+      },
+      {
+        message_id: "om_s0",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(0),
+        sender: { id: "cli_other", id_type: "app_id", sender_type: "app" },
+        body: text("构建失败"),
+      },
+    ]);
+    const { received, emit } = await started({
+      nameOf: (id) => (id === "ou_b" ? "李四" : undefined),
+    });
+    emit(
+      event({
+        message_id: "om_fw",
+        message_type: "merge_forward",
+        content: JSON.stringify({ content: "Merged and Forwarded Message" }),
+        mentions: [{ key: "@_user_1", id: { open_id: BOT }, name: "bot" }],
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const message = received[0]!;
+    expect(message.unsupported).toBeFalsy();
+    expect(message.text.split("\n")).toEqual([
+      "**转发的聊天记录（3 条，11-30）**",
+      "> **机器人** 09:00：构建失败",
+      "> **张三** 09:01：＠helper 周五能发版吗",
+      "> **李四** 09:02：[图片]",
+    ]);
+    expect(message.text).not.toContain("ou_");
+    // 记录里的图片按最外层那条转发的 id 下载（飞书不认子消息的 id）
+    expect(message.files).toEqual([{ kind: "image", key: "img_1", messageId: "om_fw" }]);
+    expect(getCalls()[0]).toMatchObject({
+      method: "GET",
+      url: "/open-apis/im/v1/messages/om_fw",
+      params: { with_sender_name: true, card_msg_content_type: "user_card_content" },
+    });
+  });
+
+  it("套着的记录：同一次返回里没有它的子消息时再拉一次；套得太深的只写一句", async () => {
+    const forward = (id: string, upper: string, minutes: number): FeishuItem => ({
+      message_id: id,
+      upper_message_id: upper,
+      msg_type: "merge_forward",
+      create_time: at(minutes),
+      sender: user("ou_a", "张三"),
+      body: { content: "Merged and Forwarded Message" },
+    });
+    const leaf = (id: string, upper: string, value: string): FeishuItem => ({
+      message_id: id,
+      upper_message_id: upper,
+      msg_type: "text",
+      create_time: at(5),
+      sender: user("ou_c", "王五"),
+      body: text(value),
+    });
+    messages.set("om_l1", [
+      { message_id: "om_l1", msg_type: "merge_forward" },
+      forward("om_l2", "om_l1", 1),
+    ]);
+    messages.set("om_l2", [
+      { message_id: "om_l2", msg_type: "merge_forward" },
+      leaf("om_x", "om_l2", "第二层"),
+      {
+        message_id: "om_x_img",
+        upper_message_id: "om_l2",
+        msg_type: "image",
+        create_time: at(5),
+        sender: user("ou_c", "王五"),
+        body: { content: JSON.stringify({ image_key: "img_l2" }) },
+      },
+      forward("om_l3", "om_l2", 6),
+    ]);
+    messages.set("om_l3", [
+      { message_id: "om_l3", msg_type: "merge_forward" },
+      leaf("om_y", "om_l3", "第三层"),
+      forward("om_l4", "om_l3", 7),
+    ]);
+    const { received, emit } = await started();
+    emit(event({ message_id: "om_l1", message_type: "merge_forward", content: "{}" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const value = received[0]!.text;
+    expect(value).toContain("> > **王五** 09:05：第二层");
+    expect(value).toContain("> > > **王五** 09:05：第三层");
+    // 第四层不再拉
+    expect(getCalls().map((call) => call.url.split("/").pop())).toEqual([
+      "om_l1",
+      "om_l2",
+      "om_l3",
+    ]);
+    expect(value).toMatch(/套得太深/);
+    // 里层记录里的图片也按最外层的 id 下载（拿里层记录的 id 飞书同样不认）
+    expect(received[0]!.files).toEqual([{ kind: "image", key: "img_l2", messageId: "om_l1" }]);
+  });
+
+  it("拉不出来（没权限、撤回）：照旧按不支持的「转发的聊天记录」回一句", async () => {
+    failures.set("om_fw", { response: { data: { code: 230002, msg: "no permission" } } });
+    const { received, emit } = await started();
+    emit(event({ message_id: "om_fw", message_type: "merge_forward", content: "{}" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toMatchObject({ unsupported: true, unsupportedKind: "forward" });
+  });
+
+  it("同一个会话按到达顺序交出：先到的转发还在拉，后到的文字排在它后面", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    messages.set("om_fw", [
+      { message_id: "om_fw", msg_type: "merge_forward" },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: user("ou_a", "张三"),
+        body: text("记录"),
+      },
+    ]);
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (options) => {
+      if (options.url.endsWith("/om_fw")) await gate;
+      return base(options);
+    });
+    const { received, emit } = await started();
+    emit(event({ message_id: "om_fw", message_type: "merge_forward", content: "{}" }));
+    emit(event({ message_id: "om_2", content: JSON.stringify({ text: "后到的" }) }));
+    // 别的会话不受影响
+    emit(
+      event({
+        message_id: "om_other",
+        chat_id: "oc_2",
+        content: JSON.stringify({ text: "别的群" }),
+      }),
+    );
+    expect(received.map((message) => message.externalId)).toEqual(["om_other"]);
+    release();
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    expect(received.map((message) => message.externalId)).toEqual(["om_other", "om_fw", "om_2"]);
+  });
+
+  it("私聊里转发记录后紧跟的一句留言：并成一条交出，留言在前、记录在后", async () => {
+    messages.set("om_fw", [
+      { message_id: "om_fw", msg_type: "merge_forward" },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: user("ou_a", "张三"),
+        body: text("记录"),
+      },
+    ]);
+    const { received, emit } = await started();
+    const p2p = { chat_id: "oc_p2p", chat_type: "p2p" };
+    emit(event({ ...p2p, message_id: "om_fw", message_type: "merge_forward", content: "{}" }));
+    emit(
+      event({ ...p2p, message_id: "om_note", content: JSON.stringify({ text: "帮我总结一下" }) }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 3000 });
+    // 用留言那条的 id：回复落在留言下面
+    expect(received[0]!.externalId).toBe("om_note");
+    expect(received[0]!.text).toMatch(
+      /^帮我总结一下\n\n\*\*转发的聊天记录（1 条，11-30）\*\*\n> \*\*张三\*\* 09:01：记录$/,
+    );
+  });
+  it("记录里机器人发的文字（卡片被拒后 Hive 改发的纯文字）去掉登录票；人发的带参数链接照原样", async () => {
+    messages.set("om_fw", [
+      { message_id: "om_fw", msg_type: "merge_forward" },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: text(
+          "build｜rd-claude 回复了：改好了\n网页查看 http://10.0.0.8:5188/?login=hoi_secret#build",
+        ),
+      },
+      {
+        message_id: "om_s2",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(2),
+        sender: user("ou_a", "张三"),
+        body: text("这个下载链接给你 https://dl.test/f?token=t_keep"),
+      },
+    ]);
+    const { received, emit } = await started();
+    emit(
+      event({
+        chat_id: "oc_p2p",
+        chat_type: "p2p",
+        message_id: "om_fw",
+        message_type: "merge_forward",
+        content: "{}",
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 3000 });
+    expect(received[0]!.text.split("\n")).toEqual([
+      "**转发的聊天记录（2 条，11-30）**",
+      "> **机器人** 09:01：build｜rd-claude 回复了：改好了",
+      "> 网页查看 http://10.0.0.8:5188/#build",
+      "> **张三** 09:02：这个下载链接给你 https://dl.test/f?token=t_keep",
+    ]);
+    expect(received[0]!.text).not.toMatch(/hoi_|login=/);
+  });
+});
+
+describe("飞书新版卡片、群名片", () => {
+  it("新版卡片简化内容只有「请升级」：按原始 JSON 再拉一次读出字", async () => {
+    messages.set("om_card", [
+      {
+        message_id: "om_card",
+        msg_type: "interactive",
+        body: {
+          content: JSON.stringify({
+            schema: "2.0",
+            header: { title: { tag: "plain_text", content: "部署完成" } },
+            body: { elements: [{ tag: "markdown", content: "**prod** 已上线" }] },
+          }),
+        },
+      },
+    ]);
+    const { received, emit } = await started();
+    emit(
+      event({
+        message_id: "om_card",
+        message_type: "interactive",
+        content: JSON.stringify({
+          title: null,
+          elements: [[{ tag: "text", text: "请升级至最新版本客户端，以查看内容" }]],
+        }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.text).toContain("部署完成");
+    expect(received[0]!.text).toContain("**prod** 已上线");
+    expect(received[0]!.unsupported).toBeFalsy();
+  });
+
+  it("群名片：写出群名", async () => {
+    chatGet.mockResolvedValueOnce({ data: { name: "发布群" } });
+    const { received, emit } = await started();
+    emit(
+      event({
+        message_id: "om_sc",
+        message_type: "share_chat",
+        content: JSON.stringify({ chat_id: "oc_9" }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.text).toContain("发布群");
+    expect(received[0]!.text).not.toContain("oc_9");
+  });
+});
+
+describe("飞书回复和话题的上下文", () => {
+  it("中枢不要上下文时不调接口，直接交出", async () => {
+    const contextWanted = vi.fn(() => undefined);
+    const { received, emit } = await started({ contextWanted });
+    emit(event({ message_id: "om_r", parent_id: "om_p", root_id: "om_p" }));
+    expect(received).toHaveLength(1);
+    expect(contextWanted).toHaveBeenCalledWith(
+      expect.objectContaining({ replyToExternalId: "om_p" }),
+    );
+    expect(getCalls()).toHaveLength(0);
+  });
+
+  it("回复别人的消息：读出被回复那条和最开始那条；被回复那条的图片要时一起收下", async () => {
+    messages.set("om_p", [
+      {
+        message_id: "om_p",
+        msg_type: "post",
+        create_time: at(2),
+        sender: user("ou_b", "李四"),
+        body: {
+          content: JSON.stringify({
+            title: "",
+            content: [
+              [
+                { tag: "text", text: "截图如下" },
+                { tag: "img", image_key: "img_p" },
+              ],
+            ],
+          }),
+        },
+      },
+    ]);
+    messages.set("om_root", [
+      {
+        message_id: "om_root",
+        msg_type: "text",
+        create_time: at(1),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: text("构建失败"),
+      },
+    ]);
+    const { received, emit } = await started({
+      contextWanted: () => ({ parent: true, root: true, files: true }),
+    });
+    emit(
+      event({
+        message_id: "om_r",
+        parent_id: "om_p",
+        root_id: "om_root",
+        content: JSON.stringify({ text: "@_user_1 看下" }),
+        mentions: [{ key: "@_user_1", id: { open_id: BOT }, name: "bot" }],
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const message = received[0]!;
+    expect(message.text).toBe("看下");
+    expect(message.mentionsBot).toBe(true);
+    expect(message.context?.items).toEqual([
+      expect.objectContaining({
+        externalId: "om_p",
+        relation: "parent",
+        sender: "李四",
+        senderId: "ou_b",
+        text: "截图如下[图片]",
+      }),
+      expect.objectContaining({
+        externalId: "om_root",
+        relation: "root",
+        sender: "机器人",
+        fromSelf: true,
+        text: "构建失败",
+      }),
+    ]);
+    expect(message.files).toEqual([{ kind: "image", key: "img_p", messageId: "om_p" }]);
+  });
+
+  it("话题：带上最近几条（不含这条之后发的、被回复的、最开始那条），更早的计数", async () => {
+    messages.set("om_root", [
+      {
+        message_id: "om_root",
+        msg_type: "text",
+        create_time: at(0),
+        sender: user("ou_a", "张三"),
+        body: text("要不要周五发版？"),
+      },
+    ]);
+    const reply = (id: string, minutes: number, value: string): FeishuItem => ({
+      message_id: id,
+      thread_id: "omt_1",
+      root_id: "om_root",
+      msg_type: "text",
+      create_time: at(minutes),
+      sender: user("ou_c", "王五"),
+      body: text(value),
+    });
+    threads.set("omt_1", [
+      reply("om_after", 9, "这条之后的"),
+      reply("om_r", 8, "@_user_1 怎么看"),
+      reply("om_t4", 4, "四"),
+      reply("om_t3", 3, "三"),
+      { ...reply("om_del", 2, ""), deleted: true },
+      reply("om_t2", 2, "二"),
+      reply("om_t1", 1, "一"),
+      reply("om_root", 0, "要不要周五发版？"),
+    ]);
+    const { received, emit } = await started({
+      contextWanted: () => ({ parent: true, thread: 2 }),
+    });
+    emit(
+      event({ message_id: "om_r", parent_id: "om_root", root_id: "om_root", thread_id: "omt_1" }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const context = received[0]!.context!;
+    expect(context.items.map((item) => `${item.relation}:${item.externalId}`)).toEqual([
+      "parent:om_root",
+      "thread:om_t4",
+      "thread:om_t3",
+    ]);
+    expect(context.omitted).toBe(2);
+    const list = request.mock.calls
+      .map(([options]) => options)
+      .find((options) => options.params?.container_id_type === "thread");
+    expect(list).toMatchObject({
+      url: "/open-apis/im/v1/messages",
+      params: { container_id: "omt_1", sort_type: "ByCreateTimeDesc", with_sender_name: true },
+    });
+  });
+
+  it("引用回复机器人发的文字、富文本：上下文里去掉登录票；话题里人发的带参数链接照原样", async () => {
+    messages.set("om_p", [
+      {
+        message_id: "om_p",
+        msg_type: "text",
+        create_time: at(1),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: text("改好了，网页查看：http://10.0.0.8:5188/?login=hoi_secret#build"),
+      },
+    ]);
+    messages.set("om_root", [
+      {
+        message_id: "om_root",
+        msg_type: "post",
+        create_time: at(0),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: {
+          content: JSON.stringify({
+            title: "",
+            content: [
+              [{ tag: "a", text: "网页查看", href: "http://10.0.0.8:5188/?login=hoi_root#build" }],
+            ],
+          }),
+        },
+      },
+    ]);
+    threads.set("omt_1", [
+      {
+        message_id: "om_t1",
+        thread_id: "omt_1",
+        msg_type: "text",
+        create_time: at(2),
+        sender: user("ou_c", "王五"),
+        body: text("用这个 https://h.test/?token=t_keep 试试"),
+      },
+    ]);
+    const { received, emit } = await started({
+      contextWanted: () => ({ parent: true, root: true, thread: 5 }),
+    });
+    emit(
+      event({
+        message_id: "om_r",
+        parent_id: "om_p",
+        root_id: "om_root",
+        thread_id: "omt_1",
+        content: JSON.stringify({ text: "这个链接打不开" }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const items = received[0]!.context!.items;
+    expect(items.map((item) => [item.relation, item.fromSelf ?? false, item.text])).toEqual([
+      ["parent", true, "改好了，网页查看：http://10.0.0.8:5188/#build"],
+      ["root", true, "[网页查看](http://10.0.0.8:5188/#build)"],
+      ["thread", false, "用这个 https://h.test/?token=t_keep 试试"],
+    ]);
+    expect(JSON.stringify(items)).not.toMatch(/hoi_|login=/);
+  });
+
+  it("没权限读群消息、被回复的已撤回：消息照常交出，写明为什么没读到", async () => {
+    failures.set("om_p", { response: { data: { code: 230027, msg: "no permission" } } });
+    const { received, emit } = await started({ contextWanted: () => ({ parent: true }) });
+    emit(event({ message_id: "om_r", parent_id: "om_p" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.context).toEqual({ items: [], unavailable: "denied" });
+
+    failures.set("om_p", { response: { data: { code: 230110, msg: "deleted" } } });
+    emit(event({ message_id: "om_r2", parent_id: "om_p" }));
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[1]!.context).toEqual({ items: [], unavailable: "deleted" });
+  });
+
+  it("被回复的是一段转发的聊天记录：整段展开当材料", async () => {
+    messages.set("om_fw", [
+      {
+        message_id: "om_fw",
+        msg_type: "merge_forward",
+        create_time: at(0),
+        sender: user("ou_a", "张三"),
+      },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: user("ou_c", "王五"),
+        body: text("原话"),
+      },
+    ]);
+    const { received, emit } = await started({ contextWanted: () => ({ parent: true }) });
+    emit(
+      event({
+        message_id: "om_r",
+        parent_id: "om_fw",
+        content: JSON.stringify({ text: "总结一下" }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.context?.items[0]).toMatchObject({ relation: "parent", long: true });
+    expect(received[0]!.context?.items[0]!.text).toContain("> **王五** 09:01：原话");
+  });
+});
+
+describe("飞书下载、补历史", () => {
+  it("图片、文件按记下的消息 id 下载（被回复的那条），没记的按收到的这条", async () => {
+    const { transport } = await started();
+    await transport.download!("om_r", { kind: "image", key: "img_p", messageId: "om_p" });
+    expect(resourceGet).toHaveBeenCalledWith({
+      params: { type: "image" },
+      path: { message_id: "om_p", file_key: "img_p" },
+    });
+    await transport.download!("om_x", { kind: "file", key: "file_1" });
+    expect(resourceGet).toHaveBeenLastCalledWith({
+      params: { type: "file" },
+      path: { message_id: "om_x", file_key: "file_1" },
+    });
+  });
+
+  it("补历史：带发送人名字和原始卡片参数，转发的聊天记录照样展开", async () => {
+    threads.set("oc_1", [
+      {
+        message_id: "om_fw",
+        msg_type: "merge_forward",
+        create_time: at(3),
+        sender: user("ou_a", "张三"),
+        body: { content: "Merged and Forwarded Message" },
+      },
+      {
+        message_id: "om_1",
+        msg_type: "text",
+        create_time: at(1),
+        sender: user("ou_a", "张三"),
+        body: text("早"),
+      },
+    ]);
+    messages.set("om_fw", [
+      { message_id: "om_fw", msg_type: "merge_forward" },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(2),
+        sender: user("ou_c", "王五"),
+        body: text("原话"),
+      },
+    ]);
+    const { transport } = await started();
+    const history = await transport.groupHistory!("oc_1", 0, 10);
+    expect(history.map((message) => message.externalId)).toEqual(["om_1", "om_fw"]);
+    expect(history[1]!.text).toContain("> **王五** 09:02：原话");
+    const list = request.mock.calls
+      .map(([options]) => options)
+      .find((options) => options.params?.container_id_type === "chat");
+    expect(list?.params).toMatchObject({
+      with_sender_name: true,
+      card_msg_content_type: "user_card_content",
+    });
+  });
+});
+
+describe("飞书卡片里的图片", () => {
+  const rich: ImRich = {
+    title: "helper 的回复",
+    tone: "reply",
+    body: "截图在这",
+    summary: "helper：截图在这",
+    images: [{ key: "img_v3_1", name: "shot.png", size: "1 KB", attachmentId: "att-1" }],
+  };
+  const sentTypes = () =>
+    messageCreate.mock.calls.map(([options]) => {
+      const content = JSON.parse(options.data.content) as Record<string, any>;
+      const tags = JSON.stringify(content).match(/"tag":"img"/g)?.length ?? 0;
+      return `${options.data.msg_type}${tags ? "+img" : ""}`;
+    });
+
+  it("上传图片拿 image_key；没拿到时带上飞书的原因报错", async () => {
+    const { transport } = await started();
+    const file = { name: "a.png", mime: "image/png", data: Buffer.from("png") };
+    await expect(transport.uploadImage!(file)).resolves.toBe("img_v3_up");
+    expect(imageCreate).toHaveBeenCalledWith({
+      data: { image_type: "message", image: file.data },
+    });
+    imageCreate.mockResolvedValueOnce({ code: 99991672, msg: "Access denied" });
+    await expect(transport.uploadImage!(file)).rejects.toThrow("Access denied");
+  });
+
+  it("带图的卡片被拒：去掉图片重发一次并告诉中枢另外发图；还不行才改发文字", async () => {
+    const { transport } = await started();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dropped = vi.fn();
+    await expect(
+      transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped }),
+    ).resolves.toBe("om_sent");
+    expect(sentTypes()).toEqual(["interactive+img"]);
+    expect(dropped).not.toHaveBeenCalled();
+
+    messageCreate.mockClear();
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "image key invalid" });
+    await transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped });
+    expect(sentTypes()).toEqual(["interactive+img", "interactive"]);
+    expect(dropped).toHaveBeenCalledTimes(1);
+
+    messageCreate.mockClear();
+    dropped.mockClear();
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "bad card" });
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "bad card" });
+    await transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped });
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+    expect(sentTypes()).toEqual(["interactive+img", "interactive", "text"]);
+    expect(dropped).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("飞书群里别的机器人", () => {
+  /** 别的机器人发的消息事件：open_id 是它的（ou_ 开头），sender_type 是 app */
+  const fromBot = (message: Record<string, unknown> & { message_id: string }, id = "ou_daily") => ({
+    ...(event(message) as Record<string, unknown>),
+    sender: { sender_id: { open_id: id }, sender_type: "app" },
+  });
+  const botItem = (id: string, name?: string) => ({
+    id: `cli_${id}`,
+    id_type: "app_id",
+    sender_type: "app",
+    open_bot_id: `ou_${id}`,
+    ...(name ? { sender_name: name } : {}),
+  });
+
+  it("第一次说话时拉一次这条消息拿名字，之后不再拉；拉不到名字的也只拉一次；某个房间里认得的也拉", async () => {
+    messages.set("om_b1", [
+      { message_id: "om_b1", msg_type: "text", sender: botItem("daily", "日报助手") },
+    ]);
+    messages.set("om_n1", [{ message_id: "om_n1", msg_type: "text", sender: botItem("nameless") }]);
+    const nameOf = vi.fn((id: string) => (id === "ou_known" ? "老朋友" : undefined));
+    const { received, emit } = await started({ nameOf });
+    emit(fromBot({ message_id: "om_b1" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toMatchObject({
+      senderId: "ou_daily",
+      fromBot: true,
+      senderName: "日报助手",
+    });
+    expect(received[0]!.fromSelf).toBeUndefined();
+    emit(fromBot({ message_id: "om_b2" }));
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[1]!.senderName).toBe("日报助手");
+    // 没给名字的：只拉一次，之后不再拉
+    emit(fromBot({ message_id: "om_n1" }, "ou_nameless"));
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    expect(received[2]!.senderName).toBeUndefined();
+    emit(fromBot({ message_id: "om_n2" }, "ou_nameless"));
+    await vi.waitFor(() => expect(received).toHaveLength(4));
+    // 某个房间里已经记过它（访客名字）：照样拉，访客按房间记，它进别的房间时要用名字起名
+    messages.set("om_k1", [
+      { message_id: "om_k1", msg_type: "text", sender: botItem("known", "ZWork") },
+    ]);
+    emit(fromBot({ message_id: "om_k1" }, "ou_known"));
+    await vi.waitFor(() => expect(received).toHaveLength(5));
+    expect(received[4]!.senderName).toBe("ZWork");
+    expect(getCalls().map((options) => options.url)).toEqual([
+      "/open-apis/im/v1/messages/om_b1",
+      "/open-apis/im/v1/messages/om_n1",
+      "/open-apis/im/v1/messages/om_k1",
+    ]);
+    // 人发的照旧不拉
+    emit(event({ message_id: "om_u1" }));
+    expect(received).toHaveLength(6);
+    expect(received[5]!.fromBot).toBeUndefined();
+    expect(getCalls()).toHaveLength(3);
+  });
+
+  it("这个机器人自己发的：标 fromSelf，不拉名字", async () => {
+    const { received, emit } = await started();
+    emit(fromBot({ message_id: "om_self" }, BOT));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ fromBot: true, fromSelf: true });
+    expect(getCalls()).toHaveLength(0);
+  });
+
+  it("别的机器人发的新版卡片：按原始 JSON 读出字，名字在同一次拉取里拿到", async () => {
+    messages.set("om_card", [
+      {
+        message_id: "om_card",
+        msg_type: "interactive",
+        sender: botItem("daily", "日报助手"),
+        body: {
+          content: JSON.stringify({
+            schema: "2.0",
+            header: { title: { tag: "plain_text", content: "今日日报" } },
+            body: { elements: [{ tag: "markdown", content: "**3** 个需求上线" }] },
+          }),
+        },
+      },
+    ]);
+    const { received, emit } = await started();
+    emit(
+      fromBot({
+        message_id: "om_card",
+        message_type: "interactive",
+        content: JSON.stringify({
+          title: null,
+          elements: [[{ tag: "text", text: "请升级至最新版本客户端，以查看内容" }]],
+        }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.text).toContain("今日日报");
+    expect(received[0]!.text).toContain("**3** 个需求上线");
+    expect(received[0]!.senderName).toBe("日报助手");
+    expect(getCalls()).toHaveLength(1);
+  });
+
+  it("补历史：别的机器人按 open_bot_id 认人、带名字（之后它实时说话不用再拉），自己的标 fromSelf", async () => {
+    threads.set("oc_1", [
+      {
+        message_id: "om_h2",
+        msg_type: "text",
+        create_time: at(2),
+        sender: botItem("app", "Hive"),
+        body: text("Hive 的回复"),
+      },
+      {
+        message_id: "om_h1",
+        msg_type: "text",
+        create_time: at(1),
+        sender: botItem("daily", "日报助手"),
+        body: text("昨天的日报"),
+      },
+    ]);
+    const { transport, received, emit } = await started();
+    const history = await transport.groupHistory!("oc_1", 0, 10);
+    expect(history).toMatchObject([
+      { externalId: "om_h1", senderId: "ou_daily", fromBot: true, senderName: "日报助手" },
+      { externalId: "om_h2", senderId: "ou_app", fromBot: true, fromSelf: true },
+    ]);
+    expect(history[0]!.fromSelf).toBeUndefined();
+    emit(fromBot({ message_id: "om_live" }));
+    expect(received).toHaveLength(1);
+    expect(received[0]!.senderName).toBe("日报助手");
+    expect(getCalls()).toHaveLength(0);
+  });
+
+  it("查授权状态：记着开通了、没列出或没授予的算没批；查不了返回 undefined；没开通的不查", async () => {
+    const scopes = (
+      list: Array<{ scope_name: string; grant_status: number; scope_type?: string }>,
+    ) =>
+      request.mockImplementation(async (options) =>
+        options.url === "/open-apis/application/v6/scopes"
+          ? { code: 0, data: { scopes: list } }
+          : { bot: { open_id: BOT } },
+      );
+    const { transport } = await started({}, { groupBotMessages: "1" });
+    scopes([
+      {
+        scope_name: "im:message.group_msg.include_bot:read",
+        grant_status: 0,
+        scope_type: "tenant",
+      },
+    ]);
+    expect(await transport.pendingCapabilities!()).toEqual(["groupBotMessages"]);
+    scopes([{ scope_name: "im:message.group_msg", grant_status: 1, scope_type: "tenant" }]);
+    expect(await transport.pendingCapabilities!()).toEqual(["groupBotMessages"]);
+    scopes([
+      {
+        scope_name: "im:message.group_msg.include_bot:read",
+        grant_status: 1,
+        scope_type: "tenant",
+      },
+    ]);
+    expect(await transport.pendingCapabilities!()).toEqual([]);
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/application/v6/scopes") throw new Error("network");
+      return {};
+    });
+    expect(await transport.pendingCapabilities!()).toBeUndefined();
+
+    request.mockClear();
+    const { transport: old } = await started();
+    expect(await old.pendingCapabilities!()).toEqual([]);
+    expect(
+      request.mock.calls.filter(([options]) => options.url === "/open-apis/application/v6/scopes"),
+    ).toHaveLength(0);
+  });
+
+  it("能力：飞书要收机器人消息这一项，Lark 不要；扫码时更新 Lark 的应用不申请这项权限", async () => {
+    expect(feishuDriver.capabilities).toContain("groupBotMessages");
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
+    expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
+    // 机器人菜单（单聊输入框左边那个菜单里的按钮）同理：飞书有这个接口，Lark 没有
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenu");
+    expect(feishuDriver.capabilities).toContain("botMenu");
+    const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
+    expect(lark).not.toContain("groupBotMessages");
+    expect(lark).not.toContain("botMenu");
+    expect(lark).toContain("groupAllMessages");
+
+    const login = async (brand: "feishu" | "lark", upgrade?: Record<string, string>) => {
+      registerApp.mockResolvedValueOnce({
+        client_id: "cli_app",
+        client_secret: "secret",
+        user_info: { open_id: "ou_owner", tenant_brand: brand },
+      });
+      const result = await feishuDriver.login({
+        signal: new AbortController().signal,
+        onQr: () => undefined,
+        onScanned: () => undefined,
+        requestCode: async () => "",
+        kv: { get: () => undefined, set: () => undefined, delete: () => undefined },
+        ...(upgrade ? { upgrade: { config: upgrade } } : {}),
+      });
+      const scopes = registerApp.mock.calls.at(-1)![0].addons.scopes.tenant as string[];
+      return { config: result.config, scopes };
+    };
+    // 新扫码：还不知道是不是 Lark，按飞书申请；飞书的记上这项能力
+    const fresh = await login("feishu");
+    expect(fresh.scopes).toEqual(
+      expect.arrayContaining([
+        "im:message.group_msg",
+        "im:message.group_msg.include_bot:read",
+        "application:bot.menu:write",
+      ]),
+    );
+    expect(fresh.config).toMatchObject({
+      groupAllMessages: "1",
+      groupBotMessages: "1",
+      botMenu: "1",
+    });
+    // 扫完发现是 Lark：不记这两项（也就不提示更新授权、不查批没批）
+    const larkFresh = await login("lark");
+    expect(larkFresh.config.domain).toBe("lark");
+    expect(larkFresh.config.groupBotMessages).toBeUndefined();
+    expect(larkFresh.config.botMenu).toBeUndefined();
+    // 更新 Lark 的应用：不申请 Lark 没有的这两项
+    const larkUpgrade = await login("lark", { appId: "cli_app", domain: "lark" });
+    expect(larkUpgrade.scopes).toContain("im:message.group_msg");
+    expect(larkUpgrade.scopes).not.toContain("im:message.group_msg.include_bot:read");
+    expect(larkUpgrade.scopes).not.toContain("application:bot.menu:write");
+  });
+
+  it("机器人菜单：把菜单按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
+    const items = [
+      {
+        name: "切换房间",
+        i18nName: { zh_cn: "切换房间", en_us: "Switch room" },
+        command: "room",
+      },
+      {
+        name: "更多",
+        i18nName: { zh_cn: "更多", en_us: "More" },
+        children: [
+          {
+            name: "推送档位",
+            i18nName: { zh_cn: "推送档位", en_us: "Notifications" },
+            command: "level",
+          },
+        ],
+      },
+    ];
+    const { transport } = await started();
+    await transport.setBotMenu!("ou_owner", items);
+    const call = request.mock.calls.at(-1)![0] as RequestOptions & { data: unknown };
+    expect(call).toMatchObject({
+      method: "POST",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+    });
+    // 点了的发事件，event_key 就是命令名；带子按钮的不带动作
+    expect(call.data).toEqual({
+      user_id: "ou_owner",
+      bot_menu: {
+        bot_menu_items: [
+          {
+            name: "切换房间",
+            i18n_name: { zh_cn: "切换房间", en_us: "Switch room" },
+            behaviors: [{ type: "event_key", event_key: "room" }],
+          },
+          {
+            name: "更多",
+            i18n_name: { zh_cn: "更多", en_us: "More" },
+            children: [
+              {
+                name: "推送档位",
+                i18n_name: { zh_cn: "推送档位", en_us: "Notifications" },
+                behaviors: [{ type: "event_key", event_key: "level" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // 飞书不给（没权限等）：抛出，带上错误码，由中枢记日志
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    request.mockResolvedValueOnce({ code: 40000019 });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow("40000019");
+    // 飞书的错误多数是 HTTP 400 带回来的：SDK 直接抛错，不会返回 { code }。原因里照样带上飞书的错误码和说明
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    // 一级最多 3 项（飞书默认的「可切换」样式只显示这么多）：第 4 项起发出去也看不见，不发
+    const button = items[0]!;
+    await expect(
+      transport.setBotMenu!(
+        "ou_owner",
+        Array.from({ length: 4 }, (_, index) => ({ ...button, name: `按钮${index}` })),
+      ),
+    ).rejects.toThrow("1～3");
+    // 每个一级下面最多 5 个子按钮；子按钮下面不能再分一层（飞书的菜单最多两层）
+    const more = items[1]!;
+    const child = more.children![0]!;
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        {
+          ...more,
+          children: Array.from({ length: 6 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).rejects.toThrow("「更多」最多放 5 个子按钮，收到 6 个");
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...more, children: [{ ...child, children: [child] }] },
+      ]),
+    ).rejects.toThrow("「推送档位」是子按钮，下面不能再分一层");
+    // 正好到上限（3 个一级、「更多」里 5 个子按钮）发得出去
+    request.mockClear();
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...button, name: "选对话对象" },
+        {
+          ...more,
+          children: Array.from({ length: 5 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    // 既没有命令也没有子按钮的项不发出去
+    await expect(
+      transport.setBotMenu!("ou_owner", [{ name: "空按钮", i18nName: { zh_cn: "空按钮" } }]),
+    ).rejects.toThrow("空按钮");
+
+    // Lark 国际版没有这个接口
+    request.mockClear();
+    const { transport: lark } = await started({}, { domain: "lark" });
+    request.mockClear();
+    await lark.setBotMenu!("ou_owner", items);
+    await lark.deleteBotMenu!("ou_owner");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("删连接时收回这个人的机器人菜单：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
+    const { transport } = await started();
+    request.mockResolvedValueOnce({ code: 0, msg: "success", data: {} });
+    await transport.deleteBotMenu!("ou_owner");
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({
+      method: "DELETE",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data: { user_id: "ou_owner" },
+    });
+    request.mockResolvedValueOnce({ code: 40000027, msg: "cannot delete user's menu" });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    // 文档里这个错误码是 HTTP 400 带回来的（SDK 直接抛错）：同样算收掉了
+    request.mockRejectedValueOnce({
+      response: { data: { code: 40000027, msg: "cannot delete user's menu" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow("99991672");
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+  });
+
+  it("交给飞书 SDK 的日志只留一句说明、地址、状态码和飞书的错误码：接口 4xx 时 SDK 交来的错误里带着请求头的 token，不进日志", async () => {
+    sdkParams.length = 0;
+    await started();
+    // Client 和 WSClient 都换成了我们自己的 logger
+    expect(sdkParams).toHaveLength(2);
+    for (const params of sdkParams) {
+      expect(params.loggerLevel).toBe("error");
+      expect(typeof params.logger.error).toBe("function");
+    }
+    const logger = sdkParams[0]!.logger as {
+      error(...messages: unknown[]): void;
+      info(...messages: unknown[]): void;
+    };
+    const axiosError = {
+      message: "Request failed with status code 400",
+      code: "ERR_BAD_REQUEST",
+      config: {
+        url: "https://open.feishu.cn/open-apis/bot/v3/bot_menu?user_id_type=open_id",
+        headers: { Authorization: "Bearer t-secret-token" },
+      },
+      request: { protocol: "https:", host: "open.feishu.cn", path: "/open-apis/bot/v3/bot_menu" },
+      response: {
+        status: 400,
+        data: { code: 99991672, msg: "scope not granted", error: { log_id: "log-1" } },
+      },
+    };
+    const printed: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    };
+    try {
+      // SDK 整理过的形状（一项摘要 + 飞书返回的那段，error 里的字段被摊平到最外层），
+      // 和它没整理、把整个 axios 错误对象交过来的形状
+      logger.error([
+        {
+          message: axiosError.message,
+          config: axiosError.config,
+          request: axiosError.request,
+          response: axiosError.response,
+        },
+        { ...axiosError.response.data, ...axiosError.response.data.error },
+      ]);
+      logger.error(axiosError);
+      logger.info(" 不该打出来的 info");
+    } finally {
+      console.error = original;
+    }
+    // 带上飞书的 log_id（找飞书排查要），不带请求头和请求体
+    const line =
+      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672 · log-1";
+    expect(printed).toEqual([line, line]);
+    expect(printed.join("\n")).not.toContain("secret-token");
+  });
+
+  it("点了菜单按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
+    const { received } = await started();
+    const click = (data: Record<string, unknown>) => handlers["application.bot.menu_v6"]!(data);
+    click({
+      operator: { operator_id: { open_id: "ou_owner" } },
+      event_key: "room",
+      timestamp: 1700000000,
+    });
+    expect(received).toEqual([
+      {
+        externalId: "menu:room:1700000000",
+        chatId: "user:ou_owner",
+        chatType: "p2p",
+        senderId: "ou_owner",
+        text: "/room",
+      },
+    ]);
+    // 自己配的菜单，事件 key 前多写了斜杠也一样
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "/help" });
+    expect(received.at(-1)!.text).toBe("/help");
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "ro-om" });
+    click({ event_key: "room", timestamp: 1700000000 });
+    expect(received).toHaveLength(2);
+  });
+});

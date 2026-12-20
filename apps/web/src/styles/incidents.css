@@ -1,0 +1,639 @@
+/* 故障单：左侧「故障」入口弹出的面板，派修设置也在这里点开 */
+.incidents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 8px;
+}
+
+/* 派修设置：开关下面两行，第一行房间和两个 Agent 三列并排，第二行三个次数靠左紧挨着排 */
+.incident-settings {
+  display: grid;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+  transition: opacity var(--duration-fast);
+}
+
+/* 开关关着：收淡但仍能改，指上去或在里面操作时恢复 */
+.incident-settings.muted {
+  opacity: 0.6;
+}
+
+.incident-settings.muted:hover,
+.incident-settings.muted:focus-within {
+  opacity: 1;
+}
+
+.incident-pickers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.incident-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+}
+
+.incident-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.incident-field > span {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.incident-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.incident-stepper .stepper {
+  width: 96px;
+}
+
+.incident-stepper small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.incident-settings-warning {
+  margin: -6px 0 0;
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.incident-settings-footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.incident-settings-footer .incident-fold {
+  flex: 1;
+  min-width: 0;
+}
+
+.incident-settings-saved {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--success);
+  font-size: var(--text-xs);
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.incident-settings-saved.shown {
+  opacity: 1;
+}
+
+.incident-settings-saved svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 720px) {
+  .incident-pickers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 分区标题：和「Agent 任务」弹窗的分区标题同款，淡字 + 条数小圆片 */
+.incidents-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 0 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.incidents-label-count,
+.incident-fold-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* 没有要处理的：一行浅底提示 */
+.incidents-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.incidents-empty svg {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 故障按「升级给人在前、再按最近一次出现」排，又出现一次就挪到前面。浏览器的滚动锚定会跟着被挪到最前面的那一项把整个内容区滚回顶部（#7370），排除后锚点落在列表外面，人停在哪就是哪 */
+/* 列表是一张卡片，一行一条，行之间一条细线；点开的在这一行下面显示详情 */
+.incident-list {
+  overflow-anchor: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  list-style: none;
+}
+
+.incident-list > li + li {
+  border-top: 1px solid var(--border-light);
+}
+
+.incident-list > li.escalated {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.incident-list > li.focused {
+  background: var(--accent-soft);
+}
+
+.incident-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 10px;
+}
+
+.incident-row:hover {
+  background: var(--bg-hover);
+}
+
+.incident-row-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 4px 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.incident-chevron {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+[aria-expanded="true"] > .incident-chevron {
+  transform: rotate(90deg);
+}
+
+.incident-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 点开后标题不再截断，窄屏下也能看全 */
+.open > .incident-row .incident-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.incident-meta,
+.incident-when,
+.incident-count {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.incident-meta {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.incident-count {
+  color: var(--text-secondary);
+}
+
+.incident-status {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.incident-status.escalated {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.incident-status.fixing,
+.incident-status.fix_submitted {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.incident-status.resolved {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* 点开后的详情：和标题左边对齐（让出箭头的位置） */
+.incident-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 2px 14px 12px 32px;
+  font-size: var(--text-xs);
+}
+
+.incident-note {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.incident-detail-label {
+  margin-right: 8px;
+  color: var(--text-tertiary);
+  font-weight: var(--weight-medium);
+}
+
+.incident-sample {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.incident-sample dt {
+  color: var(--text-tertiary);
+}
+
+.incident-sample dd {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* 调用栈是点开才看的，展开就整段显示、自动换行，不再套一层滚动框 */
+.incident-sample pre {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.incident-dispatches ol {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.incident-dispatches li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.incident-outcome {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-weight: var(--weight-medium);
+}
+
+.incident-outcome.failed {
+  color: var(--danger);
+}
+
+.incident-outcome.pending {
+  color: var(--warning);
+}
+
+.incident-outcome.submitted {
+  color: var(--success);
+}
+
+.incident-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.incident-actions-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* 待批准的规则提议：要人读完再决定，原文整段显示；左边一条警示色 */
+.incident-proposal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 10px 12px 10px 14px;
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.incident-proposal-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.55;
+}
+
+.incident-proposal-reason {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.incident-proposal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.incident-proposal-foot small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 已生效的规则：点开看全文和来由 */
+.incident-rule-text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.incident-rule-reason {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.incident-rule .incident-title,
+.incident-lesson .incident-title {
+  font-weight: 400;
+}
+
+/* 折叠行：和「Agent 任务」弹窗里「价格与提醒设置」同款 */
+.incident-folds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.incident-fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.incident-fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  margin-left: calc(-1 * var(--dialog-row-pad, 10px));
+  padding: 4px var(--dialog-row-pad, 10px);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.incident-fold-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.incident-fold-count {
+  background: transparent;
+  color: var(--text-tertiary);
+  padding: 0;
+  min-width: 0;
+}
+
+.incident-fold-body {
+  padding: 2px 0 10px;
+}
+
+.incident-hint {
+  margin: 0 0 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 720px) {
+  .incident-meta,
+  .incident-rule .incident-when,
+  .incident-lesson .incident-when {
+    display: none;
+  }
+
+  .incident-detail {
+    padding-left: 14px;
+  }
+
+  .incident-proposal-foot {
+    flex-wrap: wrap;
+  }
+}
+
+/*
+ * 故障弹窗只有一个滚动区：内容区（.app-dialog-body）。标题、「故障单 / 慢操作」切换和关闭按钮在外壳的标题栏里，不随内容滚。
+ * 宽屏下高度贴合内容，最高到外壳的上限，多了在内容区里滚；顶边固定在内容撑满时的位置，
+ * 切换标签、展开派修设置时只有底边伸缩，标签按钮不会在鼠标下面上下跳。窄屏照外壳铺满窗口。
+ */
+@media (min-width: 721px) {
+  .app-dialog-layer:has(> .incidents-dialog) {
+    container-type: size;
+  }
+
+  .app-dialog.xl.incidents-dialog {
+    height: auto;
+    align-self: start;
+    margin-top: max(0px, calc((100cqh - var(--app-dialog-max-height)) / 2));
+  }
+}
+
+.incidents-dialog-body > .incidents {
+  margin-top: 0;
+}
+
+/* 顶部状态卡：自动派修开没开、派给谁；右边是排查指南和派修设置，派修设置点开就在卡片里往下展开 */
+.incidents-status {
+  margin: 0 0 16px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.incidents-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 8px 6px 14px;
+}
+
+.incidents-status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.incidents-status.on .incidents-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.incidents-status-text {
+  display: flex;
+  flex: 1 1 0%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.incidents-status-text strong {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+.incidents-status-tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.incidents-status-info {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.incidents-status-info svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+@media (max-width: 720px) {
+  .incidents-status-row {
+    flex-wrap: wrap;
+    padding: 8px 8px 8px 14px;
+  }
+
+  .incidents-status-tools {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+.incidents-dialog .activity-filter button[aria-selected="true"] {
+  background: var(--bg-main);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+:root[data-theme="dark"] .incidents-dialog .activity-filter button[aria-selected="true"] {
+  background: var(--bg-active);
+}
+
+/* 「故障单」顶部的派修设置：点了才展开 */
+.incidents-dispatch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.incidents-dispatch-toggle svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+.incidents-dispatch-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.incidents-dispatch {
+  display: grid;
+  gap: 12px;
+  padding: 4px 16px 14px;
+  border-top: 1px solid var(--border-light);
+}
+
+.incidents-dispatch > .settings-note {
+  margin: 0;
+}

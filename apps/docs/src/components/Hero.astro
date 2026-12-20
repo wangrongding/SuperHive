@@ -1,0 +1,8 @@
+---
+import DefaultHero from "@astrojs/starlight/components/Hero.astro";
+
+// 中英首页的首屏和整页内容由 index.mdx 里的 Landing 组件负责；其它用 hero 的页面仍用 Starlight 默认样式
+const isHome = ["", "en"].includes(Astro.locals.starlightRoute.id);
+---
+
+{!isHome && <DefaultHero />}

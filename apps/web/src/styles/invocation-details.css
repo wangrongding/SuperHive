@@ -1,0 +1,299 @@
+.invocation-details {
+  --inset: 22px;
+  width: min(568px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(820px, calc(100dvh - 48px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  color: var(--chat-ink);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-dialog);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.55;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.invocation-details[open] {
+  display: flex;
+  flex-direction: column;
+}
+.invocation-details::backdrop {
+  background: var(--bg-scrim);
+}
+
+/* 顶部始终认得出是谁、状态和耗时；只滚中间的内容。 */
+.invocation-details-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 16px calc(var(--inset) - 6px) 14px var(--inset);
+  border-bottom: 1px solid var(--border-light);
+}
+.invocation-details-identity {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 2px 12px;
+  margin-right: auto;
+}
+.invocation-details-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+.invocation-details-state,
+.invocation-details-elapsed,
+.invocation-details-origin > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.invocation-details-state {
+  color: var(--chat-blue);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.invocation-details-state::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.invocation-details-state[data-tone="done"] {
+  color: color-mix(in srgb, var(--success) 70%, var(--text));
+}
+.invocation-details-state[data-tone="attention"] {
+  color: var(--chat-amber);
+}
+.invocation-details-state[data-tone="muted"],
+.invocation-details-elapsed {
+  color: var(--chat-meta);
+}
+.invocation-details-elapsed {
+  flex: none;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.invocation-details-content {
+  min-height: 0;
+  /* 键盘打开时关闭按钮会显示提示，和页头下边距一起留出提示所需的高度。 */
+  padding: 20px var(--inset) 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.invocation-details-footer {
+  flex: none;
+  padding: 12px var(--inset);
+  border-top: 1px solid var(--border-light);
+}
+.invocation-details-task {
+  margin-bottom: 16px;
+}
+.invocation-details-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 0;
+}
+.invocation-details-task h2 {
+  margin-bottom: 6px;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+.invocation-details-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--chat-meta);
+  font-size: var(--text-sm);
+}
+.invocation-details-why,
+.invocation-details-callout,
+.invocation-details-snapshot {
+  margin: 0 0 14px;
+  color: var(--chat-meta);
+  font-size: var(--text-sm);
+}
+.invocation-details-why {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.invocation-details-why svg {
+  flex: none;
+  margin-top: 2px;
+}
+.invocation-details-why p,
+.invocation-details .trace-log p {
+  margin: 0;
+}
+.invocation-details-why.warning,
+.invocation-details-snapshot {
+  color: var(--chat-amber);
+}
+.invocation-details-notice {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  font-size: var(--text-sm);
+}
+.invocation-details-notice.recovered {
+  background: var(--bg-subtle);
+}
+.invocation-details-notice p {
+  margin: 4px 0 0;
+}
+
+/* 进度消息与工具记录各保留最近一条；时间与它来源相同。 */
+.invocation-details-activity {
+  position: relative;
+  padding: 0 0 16px 18px;
+}
+.invocation-details-activity::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--chat-blue);
+}
+.invocation-details-recent > .invocation-details-activity:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 16px;
+  bottom: -4px;
+  border-left: 1px solid var(--chat-line);
+}
+.invocation-details-activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-bottom: 3px;
+  color: var(--chat-meta);
+  font-size: var(--text-sm);
+}
+.invocation-details-activity-head strong {
+  font-weight: var(--weight-medium);
+}
+.invocation-details-activity code {
+  font: var(--text-sm) / 1.55 var(--font-mono);
+}
+.invocation-details time {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+}
+
+/* 执行过程、费用和诊断值按需查看。 */
+.invocation-details-content > .disclosure {
+  font-size: var(--text-sm);
+}
+.invocation-details-content > .disclosure > summary {
+  width: fit-content;
+  padding-block: 7px;
+  color: var(--chat-meta);
+}
+.invocation-details-content > .disclosure > summary:hover {
+  color: var(--chat-ink);
+}
+.invocation-details .trace-log {
+  margin: 4px 0 10px;
+}
+.invocation-details h3 {
+  margin: 8px 0 4px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.invocation-details-caption,
+.invocation-details-description {
+  color: var(--chat-meta);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+.invocation-details dl {
+  margin: 0 0 10px;
+}
+.invocation-details dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 14px;
+  padding: 5px 0;
+  font-size: var(--text-sm);
+}
+.invocation-details dt {
+  color: var(--chat-meta);
+}
+.invocation-details dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.invocation-details-delegation ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* 聊天页最小宽度 320px。更小的触屏上原生 dialog 会按放大的布局视口居中。 */
+@media (max-width: 319px) {
+  .invocation-details {
+    inset: 0 calc(100% - 100vw) calc(100% - 100dvh) 0;
+  }
+}
+@media (max-width: 520px) {
+  .invocation-details {
+    --inset: 16px;
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .invocation-details-header {
+    gap: 8px;
+    padding-block-start: 10px;
+  }
+}
+@media (max-width: 380px) {
+  .invocation-details-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    row-gap: 0;
+  }
+  .invocation-details-header > .avatar,
+  .invocation-details-close {
+    grid-row: 1 / 3;
+  }
+  .invocation-details-close {
+    grid-column: 4;
+  }
+  .invocation-details-identity {
+    display: contents;
+  }
+  .invocation-details-name {
+    grid-column: 2 / 4;
+  }
+}
+@media (max-height: 420px) {
+  .invocation-details-header {
+    padding-block-start: 6px;
+  }
+  .invocation-details-footer.dialog-actions {
+    flex-direction: row;
+    max-height: 40dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-block: 6px;
+  }
+}

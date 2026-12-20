@@ -1,0 +1,63 @@
+/* 通用就地确认气泡（ConfirmPopover）：fixed 定位在锚点上方，不占布局；只淡入，不位移，不抖动 */
+.confirm-popover {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  gap: 10px;
+  width: min(320px, calc(100vw - 16px));
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  animation: confirm-popover-in 120ms ease-out;
+}
+
+/* 指向锚点的小箭头：默认在气泡下边（气泡在上方），弹到下方时在上边 */
+.confirm-popover::after {
+  position: absolute;
+  bottom: -6px;
+  left: calc(var(--arrow-left) - 6px);
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  content: "";
+  transform: rotate(45deg);
+}
+
+.confirm-popover.below::after {
+  top: -6px;
+  bottom: auto;
+  transform: rotate(225deg);
+}
+
+@keyframes confirm-popover-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-popover {
+    animation: none;
+  }
+}
+
+.confirm-popover strong {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.confirm-popover p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.confirm-popover.danger strong {
+  color: var(--danger);
+}

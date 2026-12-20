@@ -1,0 +1,308 @@
+/*
+ * 统一的下拉选择（select.tsx）：触发框的方框、尺寸、悬停和聚焦在 controls.css 的 .control 里，和输入框共用；
+ * 这里只管触发框里的文字、箭头，以及弹出的面板
+ */
+.select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-value.placeholder {
+  color: var(--text-tertiary);
+}
+
+.select-chevron {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 4px;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.select-trigger.open .select-chevron {
+  transform: rotate(180deg);
+}
+
+.select-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+
+/* 面板：贴着触发框弹出，渲染在 body（或所在的 <dialog>）里，不会被弹窗的 overflow 裁掉 */
+.select-panel {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  list-style: none;
+  animation: select-panel-in var(--duration-fast) var(--ease-out);
+}
+
+.select-panel.above {
+  animation-name: select-panel-in-above;
+}
+
+.select-group {
+  padding: 8px 10px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.select-option {
+  display: flex;
+  /* 面板是限高可滚动的纵向 flex：不许选项被压扁，说明折成两行时会和下一项叠在一起 */
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-option.active {
+  background: var(--bg-hover);
+}
+
+.select-option[aria-selected="true"] {
+  font-weight: var(--weight-medium);
+}
+
+.select-option.disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.select-option-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.select-option-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-option-text small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: normal;
+  line-height: 1.4;
+}
+
+.select-check {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 18px;
+  color: var(--accent);
+}
+
+@keyframes select-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes select-panel-in-above {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .select-panel {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .select-panel {
+  animation: none;
+}
+
+/* 手机：选项行高一些，手指好点；面板宽度跟着触发框（触发框本来就随屏幕宽） */
+@media (max-width: 720px) {
+  .select-option {
+    min-height: 44px;
+  }
+}
+
+/* 选项里的 Agent 头像：缩到 20px */
+.select-avatar.avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 8px;
+}
+
+/* 带过滤框的面板（选项超过 8 个）：顶上过滤框固定，下面的列表限高、只在列表里滚动 */
+.select-panel.select-filter-panel {
+  gap: 4px;
+  overflow: hidden;
+}
+
+.select-filter-input.control {
+  flex: none;
+}
+
+.select-filter-list {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+/* 「使用『xxx』」：把输入的字当值用 */
+.select-option-custom .select-option-text > span {
+  font-family: var(--font-mono);
+}
+
+.select-empty {
+  padding: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+/*
+ * 筛选条上的下拉（<Select appearance="chip">）：触发框是一枚小胶囊，没选时淡，选了值换成强调色；
+ * 面板和普通下拉一样
+ */
+.filter-picker {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 220px;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.filter-picker:hover,
+.filter-picker.open {
+  border-color: var(--border-heavy);
+  background: var(--bg-hover);
+}
+
+.filter-picker.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.filter-picker-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+.filter-picker-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-picker .select-chevron {
+  width: 16px;
+  height: 16px;
+  margin-left: 0;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.filter-picker.open .select-chevron {
+  transform: rotate(180deg);
+}
+
+.filter-picker svg,
+.filter-picker-panel .select-icon svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.filter-picker-panel .select-icon {
+  color: var(--text-tertiary);
+}
+
+/* 选项、触发框里的头像：缩到 20px / 18px */
+.avatar.filter-picker-avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+
+.filter-picker .avatar.filter-picker-avatar {
+  width: 18px;
+  height: 18px;
+  margin-left: -5px;
+  font-size: 8px;
+}
+
+.filter-picker-hash {
+  color: var(--text-tertiary);
+  font-weight: var(--weight-medium);
+}
+
+.filter-picker.active .filter-picker-hash {
+  color: inherit;
+}
+
+/* 选项右边的淡字标记（「当前」） */
+.select-option-tag {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+/* 当前值不在选项里（老配置、手改过的）：照原样显示，字淡一点，看得出不是列表里的一项 */
+.select-value.missing {
+  color: var(--text-secondary);
+}

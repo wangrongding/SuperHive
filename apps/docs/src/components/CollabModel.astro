@@ -1,0 +1,1087 @@
+---
+import { getSiteConfig } from "../../scripts/site-config.mjs";
+import CollabDevice from "./CollabDevice.astro";
+import { collabText, type Scene } from "./collab-scenes";
+import { runtimes } from "./home/runtime-logos";
+import { localePath, pageLang } from "./i18n";
+
+interface Props {
+  scene: Scene;
+}
+
+const { scene } = Astro.props;
+const { id, machines, steps } = scene;
+const { base } = getSiteConfig();
+const lang = pageLang(Astro.locals);
+const text = collabText[lang];
+const l = lang === "en" ? 1 : 0;
+const agents = machines.flatMap((machine) => machine.agents);
+const icons = runtimes.filter(({ id }) => agents.some(({ kind }) => kind === id));
+const solo = !!steps[0].entry;
+// 宽、窄两种布局各有一组百分比坐标。线路和设备取同一个中心，页面缩放时无需测量。
+type Position = [x: number, y: number, narrowX: number, narrowY: number];
+const room: Position = solo ? [45, 47, 44, 50] : [50, 49, 50, 50];
+const user: Position = [17, 47, 17, 50];
+const positions: Position[] = solo
+  ? [
+      [68, 24, 78, 32],
+      [68, 74, 78, 68],
+    ]
+  : [
+      [29, 24, 21, 32],
+      [71, 24, 79, 32],
+      [29, 74, 21, 68],
+      [71, 74, 79, 68],
+    ];
+const position = ([x, y, nx, ny]: Position) => `--x: ${x}%; --y: ${y}%; --nx: ${nx}%; --ny: ${ny}%`;
+const wires = positions.map((point, machine) => ({ point, machine }));
+if (solo) wires.push({ point: user, machine: -1 });
+---
+
+<figure
+  class="cm not-content"
+  aria-labelledby={`${id}-title`}
+  data-steps={JSON.stringify(steps.map(({ from, to, status }) => ({ from, to, status })))}
+  data-status={JSON.stringify(text.status)}
+>
+  <svg width="0" height="0" aria-hidden="true" class="cm-defs">
+    <defs>
+      {
+        icons.map((icon) => (
+          <symbol id={`${id}-${icon.id}`} set:html={icon.svg.replaceAll("hl-omp-", `${id}-omp-`)} />
+        ))
+      }
+    </defs>
+  </svg>
+  <div class="cm-story">
+    <div class="cm-heading">
+      <div>
+        <h3 id={`${id}-title`}>{scene.title[l]}</h3>
+        <p>{scene.summary[l]}</p>
+      </div>
+      <button
+        type="button"
+        class="cm-toggle"
+        data-cm-toggle
+        data-play={text.play}
+        data-pause={text.pause}
+        aria-label={text.play}
+      >
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="18" pathLength="1"></circle>
+          <path class="cm-pause" d="M14 13h4v14h-4ZM22 13h4v14h-4Z"></path>
+          <path class="cm-play" d="M16 12v16l12-8Z"></path>
+        </svg>
+      </button>
+    </div>
+    <ol class="cm-steps">
+      {
+        steps.map((step, index) => (
+          <li>
+            <button
+              type="button"
+              class="cm-step"
+              data-go={index}
+              aria-controls={`${id}-demo`}
+              aria-current={index === 0 ? "step" : undefined}
+            >
+              <span class="cm-number">{index + 1}</span>
+              <span class="cm-title">{step.title[l]}</span>
+            </button>
+          </li>
+        ))
+      }
+    </ol>
+  </div>
+  <div class="cm-demo" id={`${id}-demo`}>
+    <div class="cm-toolbar">
+      <strong><span aria-hidden="true">#</span>{scene.room}</strong>
+      <button
+        type="button"
+        class="cm-toggle cm-view"
+        aria-controls={`${id}-tasks`}
+        aria-expanded="false"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path class="cm-list" d="M3 5h1m4 0h9M3 10h1m4 0h9M3 15h1m4 0h9"></path>
+          <path class="cm-return" d="m8 5-5 5 5 5m-5-5h14"></path>
+        </svg>
+        <span class="cm-list">{text.roster}</span>
+        <span class="cm-return">{text.chart}</span>
+      </button>
+    </div>
+    <div class:list={["cm-map", solo ? "cm-solo" : "cm-team"]}>
+      <svg class="cm-routes" aria-hidden="true">
+        {
+          wires.map(({ machine, point }) => (
+            <g data-machine={machine}>
+              {[0, 2].map((i) => {
+                const ends = {
+                  x1: point[i] + "%",
+                  y1: point[i + 1] + "%",
+                  x2: room[i] + "%",
+                  y2: room[i + 1] + "%",
+                };
+                return (
+                  <g class={i === 0 ? "cm-wide" : "cm-narrow"}>
+                    <line {...ends} />
+                    <line class="cm-in" {...ends} pathLength="100" />
+                    <line class="cm-out" {...ends} pathLength="100" />
+                  </g>
+                );
+              })}
+            </g>
+          ))
+        }
+      </svg>
+      <div class="cm-hub" style={position(room)}><CollabDevice kind="room" /></div>
+      {
+        steps.map(
+          ({ entry }, index) =>
+            entry && (
+              <div
+                class="cm-endpoint cm-user"
+                style={position(user)}
+                data-entry={index}
+                hidden={index !== 0}
+              >
+                <div class="cm-pic">
+                  <CollabDevice kind={entry.device} />
+                </div>
+                <strong>{entry.label[l]}</strong>
+              </div>
+            ),
+        )
+      }
+      {
+        machines.map(({ label, device, agents }, index) => (
+          <div class="cm-endpoint" style={position(positions[index])} data-position={index}>
+            <div class="cm-pic">
+              <CollabDevice kind={device} />
+            </div>
+            <div class="cm-label">
+              <strong>{label[l]}</strong>
+              <ul>
+                {agents.map((agent) => (
+                  <li data-agent={agent.name}>
+                    <svg aria-hidden="true">
+                      <use href={`#${id}-${agent.kind}`} />
+                    </svg>
+                    <span class="cm-sr">
+                      {agent.name} {agent.task[l]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ))
+      }
+    </div>
+    <div class="cm-tasks" id={`${id}-tasks`} hidden>
+      {
+        machines.map(({ label, agents }) => (
+          <div>
+            <strong>{label[l]}</strong>
+            <ul>
+              {agents.map((agent) => (
+                <li data-agent={agent.name}>
+                  <svg aria-hidden="true">
+                    <use href={`#${id}-${agent.kind}`} />
+                  </svg>
+                  <b>{agent.name}</b>
+                  <span>{agent.task[l]}</span>
+                  <span class="cm-status">{text.status.idle}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+    <div class="cm-chat" aria-live="off" aria-atomic="true">
+      {
+        steps.map(({ speaker, message, alternate, board, options, title }, index) => {
+          const who = typeof speaker === "string" ? speaker : speaker[l];
+          const author = agents.find((a) => a.name === who);
+          return (
+            <div class:list={["cm-message", { "cm-current": index === 0 }]} data-at={index}>
+              <span class="cm-avatar" aria-hidden="true">
+                {author ? (
+                  <svg>
+                    <use href={`#${id}-${author.kind}`} />
+                  </svg>
+                ) : (
+                  who.slice(0, 1)
+                )}
+              </span>
+              <div class="cm-body">
+                <div class="cm-author">
+                  <strong>{who}</strong>
+                  <span class="cm-mobile-title">{title[l]}</span>
+                  {options && <span class="cm-ask">{text.ask}</span>}
+                  {board && (
+                    <span class="cm-board">
+                      <svg aria-hidden="true" viewBox="0 0 20 20">
+                        <path d="M3 4h14v12H3ZM7 8h6m-6 4h3" />
+                      </svg>
+                      <span class="cm-sr">{text.board}</span>
+                      {board.label[l]}
+                      <b>{board.ready ? text.ready : text.running}</b>
+                    </span>
+                  )}
+                </div>
+                <p data-primary={alternate ? true : undefined}>{message[l]}</p>
+                {alternate && (
+                  <p data-alternate hidden>
+                    {alternate[l]}
+                  </p>
+                )}
+                {options && (
+                  <div class="cm-choices">
+                    {options.map((option, choice) => (
+                      <button class="cm-toggle" type="button" data-answer={choice}>
+                        {option[l]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })
+      }
+    </div>
+  </div>
+  <figcaption>
+    <span>{text.caption}</span>
+    <a href={localePath("guides/collaboration/", lang, base)}
+      >{text.more}
+      <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8h10m-4-4 4 4-4 4"></path></svg>
+    </a>
+  </figcaption>
+</figure>
+
+<script>
+  import type { Scene, Status } from "./collab-scenes";
+
+  function focusControl(control: HTMLElement, keyboard = true) {
+    control.focus({ preventScroll: true });
+    if (!keyboard) return;
+    // 键盘回焦时避开固定顶栏，已看得见的按钮留在原位。
+    const { top, bottom } = control.getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(control).scrollMarginBlockStart);
+    const headerBottom =
+      document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0;
+    if (top - margin < headerBottom || bottom + margin > window.innerHeight) {
+      control.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  }
+
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const canObserve = "IntersectionObserver" in window;
+  for (const figure of document.querySelectorAll<HTMLElement>(".cm")) {
+    const steps: Pick<Scene["steps"][number], "from" | "to" | "status">[] = JSON.parse(
+      figure.dataset.steps!,
+    );
+    const labels: Record<Status | "idle", string> = JSON.parse(figure.dataset.status!);
+    const all = (selector: string) => [...figure.querySelectorAll<HTMLElement>(selector)];
+    const buttons = all("[data-go]");
+    const messages = all("[data-at]");
+    const agents = all("[data-agent]");
+    const primary = all("[data-primary]");
+    const other = all("[data-alternate]");
+    const entries = all("[data-entry]");
+    const paths = figure.querySelectorAll<SVGGElement>("[data-machine]");
+    const toggle = figure.querySelector<HTMLButtonElement>("[data-cm-toggle]")!;
+    const view = figure.querySelector<HTMLButtonElement>(".cm-view")!;
+    const tasks = figure.querySelector<HTMLElement>(".cm-tasks")!;
+    const chart = figure.querySelector<HTMLElement>(".cm-map")!;
+    const chat = figure.querySelector<HTMLElement>(".cm-chat")!;
+    let step = 0;
+    // 无法检测可见区域时只由用户启动播放，两段演示都保留手动操作。
+    let paused = reduce.matches || !canObserve;
+    let visible = !canObserve;
+    let timer = 0;
+    let alternate = false;
+
+    // 自动播放只在演示可见时计时。手动切步和答题都会停在所选画面。
+    function schedule() {
+      clearTimeout(timer);
+      const playing = !paused && visible && !document.hidden;
+      figure.toggleAttribute("data-running", playing);
+      toggle.setAttribute("aria-label", paused ? toggle.dataset.play! : toggle.dataset.pause!);
+      figure.toggleAttribute("data-paused", paused);
+      chat.setAttribute("aria-live", paused ? "polite" : "off");
+      if (!playing) return;
+      // 提问步骤多留一倍时间读选项，进度环和切步共用同一时长。
+      const ms = messages[step].querySelector("[data-answer]") ? 5000 : 2500;
+      figure.style.setProperty("--cm-time", ms + "ms");
+      timer = window.setTimeout(() => show((step + 1) % steps.length), ms);
+    }
+    function show(next: number) {
+      step = next;
+      if (step === 0) alternate = false;
+      const { from, to } = steps[step];
+      const status: Record<string, Status> = {};
+      for (const past of steps.slice(0, step + 1)) Object.assign(status, past.status);
+      buttons.forEach((button, index) => {
+        if (index === step) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+        button.classList.toggle("cm-past", index < step);
+        messages[index].classList.toggle("cm-current", index === step);
+      });
+      const current = entries.findLast((entry) => Number(entry.dataset.entry) <= step);
+      for (const entry of entries) entry.hidden = entry !== current;
+      for (const path of paths) {
+        const machine = Number(path.dataset.machine);
+        path.classList.toggle("cm-from", from.includes(machine));
+        path.classList.toggle("cm-to", to.includes(machine));
+      }
+      for (const agent of agents) {
+        const state = status[agent.dataset.agent!] ?? "idle";
+        agent.dataset.state = state;
+        const label = agent.querySelector(".cm-status");
+        if (label) label.textContent = labels[state];
+      }
+      for (const reply of primary) reply.hidden = alternate;
+      for (const reply of other) reply.hidden = !alternate;
+      schedule();
+      // 连续两步经过同一台电脑时也从头演示这次消息传递。
+      if (!reduce.matches && !paused && visible) {
+        for (const animation of figure.getAnimations({ subtree: true })) {
+          if (animation instanceof CSSAnimation) animation.currentTime = 0;
+        }
+      }
+    }
+    function select(index: number) {
+      paused = true;
+      show(index);
+    }
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => select(index));
+      button.addEventListener("keydown", (event) => {
+        const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+        if (!offset) return;
+        event.preventDefault();
+        select((index + offset + steps.length) % steps.length);
+        focusControl(buttons[step]);
+      });
+    });
+    for (const answer of all("[data-answer]")) {
+      answer.addEventListener("click", (event) => {
+        alternate = answer.dataset.answer === "1";
+        select(step + 1);
+        // 键盘激活按钮时点击次数为零，鼠标和触屏答题时保留当前阅读位置。
+        focusControl(buttons[step], event.detail === 0);
+      });
+      const pauseQuestion = () => {
+        paused = true;
+        schedule();
+      };
+      answer.addEventListener("focus", pauseQuestion);
+      answer.addEventListener("pointerdown", pauseQuestion);
+    }
+    toggle.addEventListener("click", () => {
+      paused = !paused;
+      schedule();
+    });
+    function setTasks(open: boolean) {
+      tasks.hidden = !open;
+      chart.hidden = open;
+      view.setAttribute("aria-expanded", String(open));
+      paused = true;
+      schedule();
+    }
+    view.addEventListener("click", () => setTasks(tasks.hidden));
+    document.addEventListener("click", (event) => {
+      if (tasks.hidden || !(event.target instanceof Node) || figure.contains(event.target)) return;
+      setTasks(false);
+      if (document.activeElement === document.body) view.focus({ preventScroll: true });
+    });
+    figure.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !tasks.hidden) {
+        setTasks(false);
+        focusControl(view);
+      }
+    });
+    document.addEventListener("visibilitychange", schedule);
+    reduce.addEventListener("change", () => {
+      if (reduce.matches) {
+        paused = true;
+        schedule();
+      }
+    });
+    show(0);
+    figure.dataset.cmReady = "1";
+    if (!canObserve) continue;
+    new IntersectionObserver(
+      ([entry]) => {
+        visible = entry.isIntersecting && entry.intersectionRatio >= 0.25;
+        schedule();
+      },
+      { threshold: 0.25 },
+    ).observe(figure);
+  }
+</script>
+
+<style>
+  .cm {
+    --cm-accent: var(--hl-warn);
+    --cm-gold: var(--docs-honey, var(--hl-warn));
+    --cm-ink: var(--docs-ink, var(--hl-btn-text));
+    --cm-pad: clamp(1rem, 2vw, 1.625rem);
+    max-width: calc(var(--hl-max) - 2 * var(--hl-pad));
+    /* 首页的旧版宽图规则把 margin-inline 置零，这里与段落标题对齐。 */
+    margin-inline: auto !important;
+    display: grid;
+    grid-template-columns: minmax(16rem, 28%) minmax(0, 1fr);
+    align-items: center;
+    gap: 1.25rem clamp(2rem, 5vw, 5rem);
+    line-height: 1.5;
+    font-size: 1rem;
+    color: var(--hl-text);
+  }
+  :global(:root[data-theme="light"]) .cm {
+    --cm-gold: var(--docs-honey, color-mix(in srgb, var(--hl-warn) 58%, var(--hl-surface)));
+    --cm-ink: var(--docs-ink, var(--hl-text));
+  }
+  .cm [hidden] {
+    display: none;
+  }
+  .cm-defs {
+    /* 切换分工时图标定义会随网格高度移动，不能让它带着页面滚动。 */
+    overflow-anchor: none;
+  }
+  .cm-sr,
+  .cm-defs {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .cm :is(.cm-toggle, .cm-step) {
+    /* 滚到视口边缘时给焦点框留出空间。 */
+    scroll-margin-block: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+  }
+  .cm-heading,
+  .cm-toolbar,
+  figcaption,
+  .cm-author {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  h3 {
+    font: 650 clamp(1.4rem, 2vw, 1.65rem)/1.25 var(--hl-display);
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+    color: inherit;
+    margin: 0;
+  }
+  .cm-heading p {
+    font-size: 0.9rem;
+    margin-top: 0.45rem;
+    color: var(--hl-muted);
+  }
+  .cm [data-cm-toggle] {
+    width: 2.625rem;
+    height: 2.625rem;
+    flex: none;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
+  }
+  [data-cm-toggle] svg {
+    width: 100%;
+    height: 100%;
+    fill: currentColor;
+  }
+  [data-cm-toggle] circle {
+    fill: none;
+    stroke: var(--cm-accent);
+    stroke-width: 2.25;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    transform: rotate(-90deg);
+    transform-origin: center;
+  }
+  .cm:not([data-paused]) .cm-play,
+  [data-paused] .cm-pause,
+  [aria-expanded="true"] .cm-list,
+  [aria-expanded="false"] .cm-return,
+  .cm-mobile-title {
+    display: none;
+  }
+  .cm .cm-steps {
+    display: grid;
+    gap: 0.2rem;
+    margin-top: 1.625rem;
+  }
+  .cm .cm-step {
+    position: relative;
+    justify-content: flex-start;
+    gap: 1rem;
+    width: 100%;
+    min-height: 3rem;
+    color: var(--hl-muted);
+    font-weight: 500;
+  }
+  .cm-number {
+    flex: none;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 1.65rem;
+    height: 1.65rem;
+    line-height: 1;
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
+  }
+  .cm-steps li:not(:last-child) .cm-number:after {
+    position: absolute;
+    content: "";
+    top: calc(100% + 0.2rem);
+    height: 1.15rem;
+    border-left: 1px solid var(--hl-line-strong);
+  }
+  .cm .cm-step[aria-current] {
+    font-weight: 680;
+    color: var(--hl-text);
+  }
+  .cm-past .cm-number {
+    background: var(--hl-raised);
+    box-shadow: none;
+  }
+  .cm-step[aria-current] .cm-number {
+    background: var(--cm-gold);
+    color: var(--cm-ink);
+    box-shadow: none;
+  }
+  .cm-demo {
+    container-type: inline-size;
+    border-radius: 1.15rem;
+    border: 1px solid var(--hl-line-strong);
+    background: var(--hl-surface);
+    min-width: 0;
+  }
+  .cm-toolbar {
+    padding: 1rem var(--cm-pad) 0;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  .cm-toolbar strong {
+    font-size: 1rem;
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    overflow-wrap: anywhere;
+  }
+  .cm-toolbar strong span {
+    color: var(--hl-muted);
+    font-size: 1.15rem;
+  }
+  .cm .cm-view,
+  figcaption a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.125rem;
+    font-weight: 500;
+    font-size: 0.86rem;
+    color: var(--hl-muted);
+  }
+  .cm-view svg,
+  figcaption svg,
+  .cm-board svg {
+    width: 1.125rem;
+    height: 1.125rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    stroke-width: 1.65;
+  }
+  .cm-map,
+  .cm-tasks {
+    min-height: 20rem;
+  }
+  .cm-map {
+    position: relative;
+    isolation: isolate;
+  }
+  .cm-map:before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle, var(--hl-line-strong) 0.7px, transparent 0.9px) center/18px
+      18px;
+    mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent);
+  }
+  .cm-routes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+  }
+  .cm-narrow {
+    display: none;
+  }
+  .cm-routes line {
+    stroke: color-mix(in srgb, var(--hl-muted) 66%, transparent);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 5;
+  }
+  .cm-routes :is(.cm-to, .cm-from) line:first-child {
+    stroke: var(--cm-accent);
+    stroke-dasharray: none;
+    stroke-width: 2;
+  }
+  .cm-routes :is(.cm-in, .cm-out) {
+    stroke: var(--cm-accent);
+    stroke-dasharray: 0.01 100;
+    stroke-dashoffset: -50;
+    stroke-linecap: round;
+    stroke-width: 8;
+    visibility: hidden;
+  }
+  .cm-from .cm-in,
+  .cm-to .cm-out {
+    visibility: visible;
+  }
+  .cm-endpoint,
+  .cm-hub {
+    position: absolute;
+    left: var(--x);
+    top: var(--y);
+    width: 15%;
+    transform: translate(-50%, -50%);
+  }
+  .cm-hub {
+    width: 18%;
+  }
+  .cm-user {
+    width: 17%;
+  }
+  .cm-endpoint strong {
+    display: block;
+    font-size: 0.91rem;
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .cm-user strong,
+  .cm-label {
+    position: absolute;
+    top: 50%;
+    left: calc(100% + 0.8rem);
+    transform: translateY(-50%);
+    width: max-content;
+  }
+  .cm-user strong {
+    top: calc(100% + 0.55rem);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .cm-team :is([data-position="0"], [data-position="2"]) .cm-pic {
+    transform: scaleX(-1);
+  }
+  .cm-team :is([data-position="0"], [data-position="2"]) .cm-label {
+    left: auto;
+    right: calc(100% + 0.8rem);
+  }
+  .cm-label ul {
+    margin-top: 0.45rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+  }
+  [data-agent] svg {
+    display: block;
+    width: 1.12rem;
+    height: 1.12rem;
+    flex: none;
+  }
+  .cm-label li {
+    position: relative;
+  }
+  .cm-label [data-state="idle"] {
+    color: var(--hl-muted);
+    filter: grayscale(1);
+  }
+  .cm-label :where(li[data-state]:not([data-state="idle"])):after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: calc(100% + 0.25rem);
+    height: 0.25rem;
+    width: 0.25rem;
+    border-radius: 1rem;
+    background: var(--cm-accent);
+  }
+  .cm-label [data-state="wait"]:after {
+    background: var(--hl-muted);
+  }
+  .cm-label [data-state="done"]:after {
+    background: var(--hl-ok);
+  }
+  .cm-label [data-state="ask"]:after {
+    width: 0.8rem;
+  }
+  .cm-tasks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: center;
+    gap: 1.1rem 1.6rem;
+    padding: 1.25rem var(--cm-pad);
+    font-size: 0.9rem;
+  }
+  .cm-tasks ul {
+    margin-top: 0.45rem;
+  }
+  .cm-tasks li {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    min-height: 2.15rem;
+    font-size: 0.8rem;
+    color: var(--hl-muted);
+    overflow-wrap: anywhere;
+  }
+  .cm-tasks b {
+    font-weight: 550;
+    color: var(--hl-text);
+  }
+  .cm-status {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  [data-state="ask"] .cm-status,
+  [data-state="run"] .cm-status {
+    font-weight: 600;
+    color: var(--cm-accent);
+  }
+  .cm-chat {
+    display: grid;
+    border-top: 1px solid var(--hl-line);
+    padding: 1rem var(--cm-pad);
+    min-height: 7.5rem;
+  }
+  .cm-message {
+    display: flex;
+    gap: 0.875rem;
+    align-items: flex-start;
+  }
+  .cm .cm-message {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  .cm .cm-current {
+    visibility: visible;
+  }
+  .cm-avatar {
+    display: grid;
+    flex: none;
+    place-items: center;
+    height: 2.4rem;
+    width: 2.4rem;
+    border-radius: 50%;
+    background: var(--hl-raised);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .cm-avatar svg {
+    width: 1.4rem;
+    height: 1.4rem;
+  }
+  .cm-body {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cm-author {
+    min-height: 1.5rem;
+    font-size: 0.96rem;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.7rem;
+  }
+  .cm-chat p {
+    margin-top: 0.3rem;
+    font-size: 1rem;
+    text-wrap: pretty;
+  }
+  .cm-ask,
+  .cm-board {
+    font-size: 0.825rem;
+    font-weight: 600;
+    color: var(--cm-accent);
+  }
+  .cm-board {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-left: auto;
+    font-weight: 400;
+    color: var(--hl-muted);
+  }
+  .cm-board b {
+    font-weight: 550;
+  }
+  .cm-choices {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .cm-choices .cm-toggle {
+    padding: 0.375rem 0.85rem;
+    min-height: 2.125rem;
+    border-radius: 0.5rem;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
+    font-weight: 550;
+    font-size: 0.9rem;
+  }
+  .cm-choices .cm-toggle:first-child {
+    color: var(--hl-btn-text);
+    background: var(--hl-btn-bg);
+  }
+  figcaption {
+    grid-column: 1/-1;
+    font-size: 0.85rem;
+    color: var(--hl-muted);
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+  @media (hover: hover) {
+    .cm .cm-step:hover,
+    .cm .cm-view:hover,
+    figcaption a:hover {
+      color: var(--hl-text);
+    }
+    .cm-step:not([aria-current]):hover .cm-number,
+    .cm [data-cm-toggle]:hover,
+    .cm-choices .cm-toggle:hover {
+      box-shadow: inset 0 0 0 1px var(--cm-accent);
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-running] [data-cm-toggle] circle {
+      animation: cm-clock var(--cm-time) linear both;
+    }
+    [data-running] .cm-from .cm-in {
+      animation: cm-send 0.65s ease-in-out both;
+    }
+    [data-running] .cm-to .cm-out {
+      animation: cm-send 0.65s 0.55s ease-in-out both reverse;
+    }
+    [data-running] .cm-current {
+      animation: cm-arrive 0.2s ease-out;
+    }
+  }
+  @keyframes cm-clock {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes cm-send {
+    from {
+      stroke-dashoffset: 0;
+    }
+    to {
+      stroke-dashoffset: -100;
+    }
+  }
+  @keyframes cm-arrive {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  @media (max-width: 57rem) {
+    .cm {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.7rem;
+    }
+    .cm .cm-steps {
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      margin-top: 0.8rem;
+    }
+    .cm .cm-step {
+      justify-content: center;
+      min-height: 2.75rem;
+    }
+    .cm-steps li:not(:last-child) .cm-number:after {
+      display: none;
+    }
+    .cm-title {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .cm-mobile-title {
+      display: inline;
+      color: var(--hl-muted);
+      font-size: 0.84rem;
+    }
+    .cm-number {
+      width: 1.95rem;
+      height: 1.95rem;
+    }
+    .cm-steps li {
+      position: relative;
+    }
+    .cm-steps li:not(:last-child):after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: calc(50% + 1.25rem);
+      width: calc(100% - 2.3rem);
+      border-top: 1px solid var(--hl-line-strong);
+      pointer-events: none;
+    }
+  }
+  @container (max-width:40rem) {
+    .cm-team .cm-endpoint .cm-label {
+      margin-inline: -0.35rem;
+    }
+    .cm-label strong {
+      font-size: 0.78rem;
+    }
+    .cm-label ul {
+      gap: 0.25rem;
+    }
+    .cm-label svg {
+      width: 0.95rem;
+      height: 0.95rem;
+    }
+    .cm-tasks li {
+      font-size: 0.8rem;
+      gap: 0.35rem;
+    }
+    .cm-tasks {
+      gap: 0.9rem;
+    }
+  }
+  @container (max-width:35rem) {
+    .cm-map {
+      min-height: clamp(18.5rem, 85cqw, 21rem);
+    }
+    .cm-toolbar {
+      padding-top: 0.7rem;
+    }
+    .cm-endpoint {
+      width: clamp(3.8rem, 20%, 5rem);
+    }
+    .cm-hub {
+      width: clamp(3.7rem, 22%, 6.5rem);
+    }
+    .cm-endpoint,
+    .cm-hub {
+      left: var(--nx);
+      top: var(--ny);
+    }
+    .cm-wide {
+      display: none;
+    }
+    .cm-narrow {
+      display: block;
+    }
+    .cm-map .cm-endpoint[data-position] .cm-label,
+    .cm-user strong {
+      margin-inline: 0;
+      top: calc(100% + 0.15rem);
+      right: auto;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    .cm-map .cm-endpoint[data-position="0"] .cm-label,
+    .cm-map.cm-team .cm-endpoint[data-position="1"] .cm-label {
+      top: auto;
+      bottom: calc(100% + 0.75rem);
+    }
+    .cm-endpoint strong {
+      font-size: 0.8rem;
+    }
+    .cm-label ul {
+      margin-top: 0.25rem;
+    }
+    .cm-tasks li {
+      min-height: 1.8rem;
+    }
+    .cm-tasks {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cm-chat {
+      padding-block: 1rem;
+    }
+    .cm-message {
+      gap: 0.6rem;
+    }
+    .cm-avatar {
+      width: 1.85rem;
+      height: 1.85rem;
+      font-size: 0.9rem;
+    }
+    .cm-avatar svg {
+      width: 1.2rem;
+      height: 1.2rem;
+    }
+    .cm-author {
+      font-size: 0.92rem;
+      gap: 0.3rem 0.5rem;
+    }
+    .cm-chat p {
+      font-size: 0.93rem;
+    }
+    .cm-choices {
+      gap: 0.4rem;
+    }
+    .cm-choices .cm-toggle {
+      padding-inline: 0.65rem;
+      font-size: 0.84rem;
+      min-height: 2.25rem;
+    }
+    .cm-board {
+      margin-left: 0;
+    }
+    .cm-toolbar strong {
+      font-size: 0.9rem;
+    }
+    .cm .cm-view {
+      font-size: 0.8rem;
+    }
+  }
+  @media (scripting: none) {
+    .cm :is(.cm-toggle, .cm-steps, .cm-ask) {
+      display: none;
+    }
+    .cm-chat {
+      gap: 1rem;
+    }
+    .cm .cm-message {
+      grid-area: auto;
+      visibility: visible;
+    }
+  }
+</style>

@@ -1,0 +1,515 @@
+/* 对话流里的「思考中」卡片：和消息同一套网格，看起来像一条正在写的回复 */
+.thinking-card {
+  display: grid;
+  grid-template-columns: 33px minmax(0, 1fr);
+  column-gap: 13px;
+  margin: 22px -10px 0;
+  padding: 2px 10px;
+}
+
+.thinking-card > .avatar {
+  width: 33px;
+  height: 33px;
+  margin-top: 1px;
+}
+
+/* 有成员菜单（左击、右击都弹）时给手型 */
+.thinking-card > .avatar[data-menu] {
+  cursor: pointer;
+}
+
+.thinking-card-content {
+  min-width: 0;
+}
+
+.thinking-card-controls:empty {
+  display: none;
+}
+
+.thinking-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.thinking-card-summary {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.thinking-card.attention .thinking-card-state {
+  color: var(--chat-amber);
+  font-weight: var(--weight-semibold);
+}
+
+/* 停下在等人：圆点不再闪 */
+.thinking-card.attention .thinking-card-dot {
+  animation: none;
+}
+
+/* 一律允许换行：卡片宽度跟着对话栏走（侧栏打开时很窄），不只看窗口宽度；放不下时「显示多少」换到第二行靠右 */
+.thinking-card header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.thinking-card header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.thinking-card-state {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  font-size: var(--text-xs);
+}
+
+.thinking-card-state.cancelling {
+  color: var(--warning);
+}
+
+.thinking-card-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: thinking-card-pulse 1.2s ease-in-out infinite;
+}
+
+.thinking-card-current {
+  /* 基准宽度 0：长文字只截断显示，不会把自己挤到下一行 */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thinking-card-elapsed {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.thinking-card-detail button,
+.thinking-card-trigger-chip {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.thinking-card-detail button:hover,
+.thinking-card-trigger-chip:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 叙述：默认只露最近两段、约八行，旧的淡出；展开后最多约 40% 屏高，在卡片里滚动 */
+.thinking-card-narrative-wrap {
+  position: relative;
+  margin-top: 6px;
+}
+
+.thinking-card-narrative {
+  max-height: calc(1.6em * 8 + 8px);
+  overflow-y: auto;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  /* 不要 overscroll-behavior: contain：叙述框一直贴着底部，鼠标停在卡片上往下滚会被它吞掉，整个对话流滚不动 */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 1.6em);
+}
+
+.thinking-card-narrative.expanded {
+  max-height: 40vh;
+  mask-image: none;
+}
+
+.thinking-card-line {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+/* 卡片里的 Markdown 沿用消息正文的排版，只是字号小一号、段距收紧 */
+.thinking-card-md {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.thinking-card-md > :first-child {
+  margin-top: 0;
+}
+
+.thinking-card-md > :last-child {
+  margin-bottom: 0;
+}
+
+.thinking-card-md p,
+.thinking-card-md ul,
+.thinking-card-md ol,
+.thinking-card-md blockquote {
+  margin: 0 0 4px;
+}
+
+.thinking-card-md h1,
+.thinking-card-md h2,
+.thinking-card-md h3,
+.thinking-card-md h4 {
+  margin: 6px 0 2px;
+  font-size: var(--text-sm);
+}
+
+.thinking-card-md .code-block {
+  margin: 4px 0;
+}
+
+/* 思考：颜色更淡、左侧一道细线，和 Agent 说的话分开 */
+.thinking-card-line.thinking {
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.thinking-card-line.thinking .thinking-card-md {
+  color: var(--text-tertiary);
+}
+
+/* 不可点的链接：只留下划线；图片只显示替代文字 */
+.md-inert-link {
+  text-decoration: underline;
+  text-decoration-color: var(--border-heavy);
+  text-underline-offset: 2px;
+}
+
+.md-inert-image {
+  color: var(--text-tertiary);
+}
+
+/* 叙述区右下角浮着的「↓ 最新」 */
+.thinking-card .btn.thinking-card-latest {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+}
+
+.thinking-card-latest {
+  box-shadow: var(--shadow-popover);
+}
+
+/* 显示多少：一行 / 最近 / 全部，三个挨在一起，当前这档加深 */
+.thinking-card-detail {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: auto;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.thinking-card-detail button {
+  line-height: 20px;
+}
+
+.thinking-card-detail button[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.thinking-card-trigger-chip {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.thinking-card-trigger-chip:disabled {
+  cursor: default;
+}
+
+/* 等你决定：去触发消息下的失败卡片点「继续」或「忽略」 */
+/* 完整时间线：说的话和步骤按顺序排，最多约 40% 屏高，在卡片里滚动 */
+.thinking-card-narrative.full {
+  max-height: 40vh;
+  mask-image: none;
+}
+
+.thinking-card-timeline-run {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.thinking-card-steps {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.thinking-card-steps > summary {
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+}
+
+.thinking-card-steps > summary::before {
+  display: inline-block;
+  margin-right: 4px;
+  content: "▸";
+  transition: transform var(--duration-fast);
+}
+
+.thinking-card-steps[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.thinking-card-steps > summary::-webkit-details-marker {
+  display: none;
+}
+
+.thinking-card-timeline {
+  max-height: 40vh;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+/* 结束后的一行回顾：挂在回复上方，点开看这一轮的过程 */
+.trace-recap {
+  margin: 14px 0 -12px 46px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.trace-recap.open {
+  margin-bottom: 0;
+}
+
+.trace-recap-toggle {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.trace-recap-toggle:hover {
+  color: var(--text-secondary);
+}
+
+.trace-recap-caret {
+  display: inline-block;
+  margin-right: 4px;
+  transition: transform var(--duration-fast);
+}
+
+.trace-recap.open .trace-recap-caret {
+  transform: rotate(90deg);
+}
+
+.trace-recap-summary {
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 回顾收起时露出最后一段话的前三行（在渲染后的块上截，不切坏 Markdown） */
+.trace-recap-preview {
+  display: block;
+  width: 100%;
+  max-height: calc(1.6em * 3 + 2px);
+  margin: 2px 0 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+}
+
+.trace-recap-preview .thinking-card-line {
+  margin: 0;
+}
+
+.trace-recap-preview .thinking-card-md {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.trace-recap-preview:hover .thinking-card-md {
+  color: var(--text);
+}
+
+.trace-recap-body {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+/* 触发消息下的回顾（这一轮没有回复）：跟着状态行，不再左缩进 */
+.invocation-chips + .trace-recap,
+.message-content .trace-recap {
+  margin: 4px 0 0;
+}
+
+@keyframes thinking-card-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-card-dot {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .thinking-card {
+    grid-template-columns: 28px minmax(0, 1fr);
+    column-gap: 10px;
+    margin-top: 16px;
+  }
+
+  .thinking-card > .avatar {
+    width: 28px;
+    height: 28px;
+  }
+
+  .thinking-card-controls {
+    order: 2;
+    margin: 4px 0 0;
+    flex-basis: 100%;
+  }
+
+  .thinking-card-narrative {
+    max-height: calc(1.6em * 6 + 4px);
+  }
+  .thinking-card-narrative.expanded,
+  .thinking-card-narrative.full {
+    max-height: 60vh;
+  }
+  .thinking-card-current {
+    display: none;
+  }
+  /* 等你决定的原因要看得到：窄屏换到第二行整行显示 */
+  .thinking-card.attention .thinking-card-current {
+    display: block;
+    flex-basis: 100%;
+    order: 1;
+  }
+}
+
+/* 几条消息合在一轮里处理：标出是哪几条 */
+.thinking-card-batch {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 在处理哪个问题：引用触发消息的开头，点了跳过去 */
+.thinking-card-trigger {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 2px 0;
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.thinking-card-trigger:disabled {
+  cursor: default;
+}
+
+.thinking-card-trigger:not(:disabled):hover .thinking-card-trigger-text {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.thinking-card-trigger-seq {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.thinking-card-trigger-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 最近：两步之间卡片最底下一行思考中（和完整时间线里那一行同一个样子） */
+.thinking-card-idle {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 收起时整行可点开 */
+.thinking-card-expand {
+  display: block;
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.thinking-card-expand:hover {
+  border-style: solid;
+  color: var(--text);
+  background: var(--bg-hover);
+}

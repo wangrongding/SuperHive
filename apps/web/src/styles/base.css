@@ -1,0 +1,537 @@
+/* 基础排版、通用控件与工具类 */
+* {
+  box-sizing: border-box;
+}
+
+/*
+ * 滚动条：全项目只在这里写，其它 css 不要再写 scrollbar-width / scrollbar-color / ::-webkit-scrollbar
+ * （隐藏滚动条的 scrollbar-width: none 除外），scrollbar-styles.test.ts 会检查。
+ *
+ * 1. 悬浮滚动条（data-scrollbars="overlay"，macOS 默认）：用标准属性把系统滚动条调细、换成主题色、轨道透明。
+ *    仍是系统自己画的悬浮滚动条：不占宽、不滚动时隐藏、滚动由合成线程处理。不用 ::-webkit-scrollbar：
+ *    那样会变成自绘的常显滚动条（d6bae1e 退回），对话流自绘过还会滚动发卡（f432f57 → 0926bb2a，rd #6026）。
+ *    放在 @layer 里：组件里写的 scrollbar-width: none（横向 tab 条等）不论选择器权重都优先。
+ * 2. 常驻滚动条（data-scrollbars="classic"，Windows、Linux、macOS「始终显示」）：::-webkit-scrollbar 自绘细条，
+ *    10px 宽、滑块四周留 2px 透明边（看上去 6px）、圆角半透明、悬停加深，轨道透明，不要上下箭头。
+ *    这里不能写标准属性：新版 Chrome 两套都设时以标准属性为准，圆角和悬停加深都会丢，Windows 上还会带回箭头。
+ *    scrollbar-width / scrollbar-color 只给不认 ::-webkit-scrollbar 的 Firefox。
+ * data-scrollbars 由 scrollbar-mode.ts 启动时探测；:host(...) 那几组给 shadow root 里的消息内容用
+ * （ShadowContent 复制页面样式并同步 data- 属性到宿主）。
+ * 悬浮滚动条压在内容上、不占位置，scrollbar-gutter 对它不起作用：滚动容器右侧要留够内边距（至少 12px）。
+ */
+@layer scrollbars {
+  :root[data-scrollbars="overlay"],
+  :root[data-scrollbars="overlay"] *,
+  :host([data-scrollbars="overlay"]) * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-track,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-track,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-track,
+:root[data-scrollbars="classic"]::-webkit-scrollbar-corner,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-corner,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--scrollbar-thumb) padding-box;
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb:hover,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb:hover,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-thumb:hover,
+:root[data-scrollbars="classic"]::-webkit-scrollbar-thumb:active,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-thumb:active,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+:root[data-scrollbars="classic"]::-webkit-scrollbar-button,
+:root[data-scrollbars="classic"] ::-webkit-scrollbar-button,
+:host([data-scrollbars="classic"]) ::-webkit-scrollbar-button {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+html {
+  background: var(--bg-main);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  background: var(--bg-main);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:is(button, a, input, textarea, select, summary, [contenteditable], [tabindex]) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a {
+  touch-action: manipulation;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+/*
+ * Chrome 也会把能滚动的区域和程序聚焦的落点算作 :focus-visible。
+ * 不给它们套框。文字输入用光标和原有的边框，分隔条沿用自己的拖动线。
+ */
+:focus-visible,
+:is(button, a, input, textarea, select, summary, [contenteditable], [tabindex]):focus {
+  outline: none;
+}
+
+/* 点过控件后单按 Shift 也可能触发 :focus-visible。这个变量还能传进消息区的 shadow root。 */
+body[data-pointer-focus] {
+  --focus-ink: transparent;
+}
+
+/*
+ * 键盘位置用底部短线。只占背景图层，不挤动内容、不覆盖选中底色和阴影。
+ * 组件的 background 简写（包括 :hover 和选中态）会重置这四项，统一在这里保留。
+ */
+:is(button, a[href], summary, select, [tabindex="0"]):focus-visible:not(
+    input,
+    textarea,
+    [contenteditable],
+    [tabindex="-1"],
+    [role="separator"],
+    [class$="-scrim"]
+  ) {
+  background-image: linear-gradient(var(--focus-ink, currentColor) 0 0) !important;
+  background-position: center bottom !important;
+  background-size: min(50%, 32px) 2px !important;
+  background-repeat: no-repeat !important;
+}
+
+/* 勾选框的背景图是对勾，单选的阴影是圆心。标记放在控件下方，避开两者。 */
+input:is([type="checkbox"], [type="radio"]):focus-visible {
+  position: relative;
+}
+
+input:is([type="checkbox"], [type="radio"]):focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 2px;
+  background: var(--focus-ink, currentColor);
+  pointer-events: none;
+}
+
+/* 系统强制配色会移除背景图，改由系统色指示键盘位置。 */
+@media (forced-colors: active) {
+  :is(
+      button,
+      a[href],
+      input,
+      textarea,
+      select,
+      summary,
+      [contenteditable],
+      [tabindex="0"]
+    ):focus-visible:not([tabindex="-1"], [class$="-scrim"]) {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+}
+
+a {
+  color: var(--accent);
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--font-mono);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* 一组按键：键帽之间留一点空，⌘ ↵ 这类单个符号用无衬线字体并放大一号，免得糊成一团 */
+.key-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.key-combo kbd.symbol {
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+/* 淡的键帽：挂在入口、菜单项旁边提示快捷键，只留一圈细边、跟着外面的文字颜色 */
+.key-combo.quiet kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-color: var(--border-light);
+  border-bottom-width: 1px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.key-combo.quiet kbd.symbol {
+  font-size: 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 整段不折行：句子里的命令行参数（`--version`）别在连字符后面断开 */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* 就地的文档链接：跟在说明文字后面，比正文小一号、颜色更淡 */
+.docs-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--duration-fast);
+}
+
+.docs-link:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 200;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--button-primary-bg);
+  color: var(--button-primary-text);
+  transform: translateY(-160%);
+  transition: transform var(--duration) var(--ease-out);
+}
+
+.skip-link:focus {
+  transform: none;
+}
+
+.icon {
+  flex: 0 0 auto;
+}
+
+.mobile-only {
+  display: none !important;
+}
+
+.desktop-only {
+  display: inline-flex;
+}
+
+/* 品牌标识 */
+.hive-logo {
+  display: inline-grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  color: var(--text);
+}
+
+.hive-logo.compact {
+  width: 24px;
+  height: 24px;
+}
+
+.hive-logo svg {
+  width: 100%;
+  height: 100%;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+}
+
+.hive-logo svg path:nth-child(2) {
+  opacity: 0.45;
+}
+
+.hive-logo svg circle {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* 头像：人类按名字散列色相，Agent 统一中性底色 */
+.avatar,
+.identity-avatar,
+.mention-avatar {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: hsl(var(--avatar-hue, 210) var(--avatar-saturation) var(--avatar-lightness));
+  color: #fff;
+  font-size: 13px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  user-select: none;
+}
+
+.avatar.agent,
+.mention-avatar.agent {
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+/* Agent 头像里的厂商标识：按头像尺寸等比缩放，单色标识跟随文字色 */
+.provider-logo {
+  display: block;
+  width: 60%;
+  height: 60%;
+  flex: 0 0 auto;
+}
+
+/* MiMo 是横排字样、没有方形图形：放宽到 80%，30px 的圆里字高约 6px，四角仍在圆内 */
+.provider-logo[data-logo="mimo"] {
+  width: 80%;
+}
+
+/* 千问的品牌蓝很深，深色底上看不清：深色主题换成同色相的浅一档 */
+:root[data-theme="dark"] .provider-logo[data-logo="qwen"] path {
+  fill: #6b82ff;
+}
+
+/*
+ * 在线状态点：空闲不画点（在线/离线已分组，满屏绿点会盖过忙碌的点）。
+ * 正在处理的点画在成员名这一行、计时左边（MemberBusyDot），输入框 @ 菜单里画在行的最右边
+ */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.status-dot.online {
+  background: transparent;
+}
+
+/*
+ * 正在处理：强调色，不是警示色——在跑不是要人处理的事，橙色留给旧版本、等你决定那些。
+ * 缓慢呼吸，和侧栏「在跑」的小点一个节奏；系统或外观里开了「减少动态效果」时由文件末尾的总开关停掉，停在实心
+ */
+.status-dot.busy {
+  background: var(--accent);
+  animation: status-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes status-dot-breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.status-dot.offline {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-tertiary);
+}
+
+/* 按钮的样式见 button.css */
+
+/* 颜色主题切换：三段式分段控件 */
+.theme-switcher {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(3, 32px);
+  height: 32px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+}
+
+.theme-switcher-indicator {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 32px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-main);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  transition: transform var(--duration) var(--ease-out);
+}
+
+.theme-switcher.system .theme-switcher-indicator {
+  transform: translateX(32px);
+}
+
+.theme-switcher.light .theme-switcher-indicator {
+  transform: translateX(64px);
+}
+
+.theme-switcher button {
+  position: relative;
+  display: grid;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast);
+}
+
+.theme-switcher button:hover,
+.theme-switcher button.active {
+  color: var(--text);
+}
+
+.theme-switcher svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+/*
+ * 减少动态效果。过渡用 0s 而不是 0.01ms：没写 transition 的元素 transition-property 默认是 all，
+ * 0.01ms 会让 visibility 也「过渡」一下，刚从 hidden 换成 visible 的那一刻读到的还是 hidden，
+ * 这时 focus() 不生效（确认气泡、下拉面板先藏起来量好位置再显示，焦点就进不去，Esc 落到外层把整个弹窗关了）。
+ * 网页里没有等 transitionend 的代码；动画仍是 0.01ms，animationend 照常触发、停在最后一帧
+ */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+  }
+}
+
+/* 触屏长按打开菜单（long-press.ts）：按住期间不选字，iOS 不弹放大镜和系统菜单 */
+.long-pressing,
+.long-pressing * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}

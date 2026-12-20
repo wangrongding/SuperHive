@@ -1,0 +1,553 @@
+---
+// 文档站首页：首屏实景窗口 + 8 段滚动叙事。只在中英两个首页用（index.mdx 引入），其它文档页不受影响。
+// 动效全部是渐进增强：没有 JS 时内容完整可读；减少动态效果时不逐字上色、不倾斜。
+import HiveMark from "../../assets/hive-mark.svg";
+import CollabModel from "../CollabModel.astro";
+import { collabScenes } from "../collab-scenes";
+import { localePath, pageLang } from "../i18n";
+import { getSiteConfig, withBase } from "../../../scripts/site-config.mjs";
+import { projectLinks, repoUrl } from "../../../scripts/project-links.mjs";
+import HeroStreams from "./HeroStreams.astro";
+import { landingText } from "./landing-text";
+import { runtimes } from "./runtime-logos";
+import "./landing.css";
+
+const { base } = getSiteConfig();
+const lang = pageLang(Astro.locals);
+const t = landingText[lang];
+const s = t.sections;
+const scenes = collabScenes[lang];
+const to = (path: string) => localePath(path, lang, base);
+const media = (name: string) => withBase(`media/home/${name}`, base);
+const shot = (name: string, theme: "dark" | "light") => {
+  const stem = `${name}.${lang === "en" ? "en." : ""}${theme}`;
+  return {
+    src: media(`${stem}.1600.webp`),
+    srcset: [960, 1600, 2400].map((w) => `${media(`${stem}.${w}.webp`)} ${w}w`).join(", "),
+  };
+};
+const dark = shot("studio", "dark");
+const light = shot("studio", "light");
+const group = { dark: shot("feishu-group", "dark"), light: shot("feishu-group", "light") };
+const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
+  runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
+// 六边形沿阅读顺序排成 3、4、5、4、3 格，中间留给站点标识。
+const cells = [...runtimes.slice(0, 9), null, ...runtimes.slice(9)];
+// 从中心出发，内外两圈各顺时针拼合。只调整动效顺序，阅读顺序仍按行。
+const assembly = [9, 4, 5, 10, 14, 13, 8, 0, 1, 2, 6, 11, 15, 18, 17, 16, 12, 7, 3];
+const link = (key: string) =>
+  projectLinks.find((item) =>
+    key === "npm" ? item.href.includes("npmjs") : item.href.endsWith(`/${key}`),
+  )!.href;
+
+const sections = [
+  { id: "solo", label: s.solo.label },
+  { id: "team", label: s.team.label },
+  { id: "agents", label: s.agents.label },
+  { id: "permissions", label: s.permissions.label },
+  { id: "im", label: s.im.label },
+  { id: "progress", label: s.progress.label },
+  { id: "install", label: s.install.label },
+  { id: "community", label: s.community.label },
+];
+
+// 逐字上色：中文按字，英文按词（保留空格）
+const statementUnits =
+  lang === "en" ? t.statement.text.split(/(\s+)/).filter(Boolean) : [...t.statement.text];
+
+const statementWords = statementUnits.filter((unit) => !/^\s+$/.test(unit)).length;
+let wordIndex = 0;
+---
+
+<div class="hl not-content" data-hl>
+  <script is:inline>
+    document.documentElement.classList.add("hl-js");
+  </script>
+  <div class="hl-progress" aria-hidden="true"><span data-hl-progress></span></div>
+
+  <!-- 右侧分段刻度：当前段拉长并用强调色，悬停或聚焦时在左边浮出段落名 -->
+  <nav class="hl-rail" aria-label={t.nav}>
+    <ol>
+      {
+        sections.map((section, index) => (
+          <li>
+            <a href={`#${section.id}`} data-hl-dot={section.id}>
+              <span class="hl-rail-tick" aria-hidden="true" />
+              <span class="hl-rail-label">
+                {section.label}
+                <span class="hl-rail-count" aria-hidden="true">
+                  {index + 1}/{sections.length}
+                </span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
+  </nav>
+
+  <!-- 首屏 -->
+  <section class="hl-hero" aria-labelledby="_top">
+    <div class="hl-hero-copy">
+      <p class="hl-eyebrow">
+        <span class="hl-eyebrow-dot" aria-hidden="true"></span>
+        {t.hero.eyebrow}
+      </p>
+      <h1 id="_top" data-page-title>
+        <span class="hl-lead">{t.hero.titleLead}</span>
+        <span class="hl-title"
+          >{t.hero.titleRest}<span class="hl-caret" aria-hidden="true"></span></span
+        >
+      </h1>
+      <p class="hl-intro">{t.hero.intro}</p>
+      <!-- 普通用户默认装客户端：下载是主按钮，快速上手退成次按钮；CLI 只在下面一行小字里给入口 -->
+      <div class="hl-actions">
+        <a class="hl-btn hl-btn-primary" href={`${repoUrl}/releases/latest`} rel="noopener">
+          <svg class="hl-btn-icon" viewBox="0 0 16 16" aria-hidden="true"
+            ><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"></path></svg
+          >
+          {t.hero.download}
+        </a>
+        <a class="hl-btn hl-btn-ghost" href={to("start/quickstart/")}>
+          {t.hero.start}
+          <span aria-hidden="true">→</span>
+        </a>
+      </div>
+      <p class="hl-platforms">
+        <span>{t.hero.platforms}</span>
+        <span>
+          {t.hero.cliHint}
+          <a href={to(t.hero.cliHref)}>{t.hero.cliLink}</a>
+        </span>
+      </p>
+    </div>
+
+    <!--
+      实景窗口：HTML 里只有一张客户端截图（首屏先画它，手机上和搜索引擎看到的也是它）。
+      大屏上页面空闲后再加载 hero-demo.ts，在截图上盖一层可以点的演示；演示的结构和文案都在脚本里，不占页面体积。
+    -->
+    <div class="hl-window-wrap">
+      <HeroStreams />
+      <div class="hl-window" data-hl-window>
+        <div class="hl-window-bar">
+          <span class="hl-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="hl-window-title">{t.hero.windowTitle}</span>
+          <span class="hl-live"><i aria-hidden="true"></i>{t.hero.live}</span>
+        </div>
+        <div class="hl-window-body" data-hl-demo={lang}>
+          <img
+            class="hl-shot hl-shot-dark"
+            src={dark.src}
+            srcset={dark.srcset}
+            sizes="(min-width: 80rem) 72rem, 94vw"
+            width="2880"
+            height="1800"
+            alt={t.hero.alt}
+            loading="eager"
+            fetchpriority="high"
+            decoding="sync"
+          />
+          <img
+            class="hl-shot hl-shot-light"
+            src={light.src}
+            srcset={light.srcset}
+            sizes="(min-width: 80rem) 72rem, 94vw"
+            width="2880"
+            height="1800"
+            alt={t.hero.alt}
+            loading="lazy"
+            decoding="async"
+          />
+        </div>
+      </div>
+      <p class="hl-window-hint" data-hl-demo-hint hidden>{t.hero.demoHint}</p>
+    </div>
+  </section>
+
+  <!-- 一句话：滚动时逐字上色 -->
+  <section class="hl-statement" aria-label={t.statement.label} data-hl-statement>
+    <div class="hl-hive" aria-hidden="true"></div>
+    <div class="hl-statement-inner">
+      <p class="hl-statement-text" style={`--step:${Math.round(1300 / statementWords)}ms`}>
+        {
+          statementUnits.map((unit) =>
+            /^\s+$/.test(unit) ? (
+              unit
+            ) : (
+              <span class="hl-w" style={`--i:${wordIndex++}`} set:text={unit} />
+            ),
+          )
+        }
+      </p>
+    </div>
+  </section>
+
+  <!-- 01 单人 -->
+  <section class="hl-section" id="solo" aria-labelledby="solo-title">
+    <div class="hl-inner">
+      <p class="hl-kicker"><span class="hl-kicker-mark" aria-hidden="true"></span>{s.solo.label}</p>
+      <h2 class="hl-h2" id="solo-title">
+        <span class="hl-lead">{s.solo.head.lead}</span>
+        <span class="hl-rest">{s.solo.head.rest}</span>
+      </h2>
+    </div>
+    <div class="hl-diagram">
+      <CollabModel scene={scenes.solo} />
+    </div>
+  </section>
+
+  <!-- 02 多人 -->
+  <section class="hl-section" id="team" aria-labelledby="team-title">
+    <div class="hl-inner">
+      <p class="hl-kicker"><span class="hl-kicker-mark" aria-hidden="true"></span>{s.team.label}</p>
+      <h2 class="hl-h2" id="team-title">
+        <span class="hl-lead">{s.team.head.lead}</span>
+        <span class="hl-rest">{s.team.head.rest}</span>
+      </h2>
+    </div>
+    <div class="hl-diagram">
+      <CollabModel scene={scenes.team} />
+    </div>
+  </section>
+
+  <!-- 03 运行时 -->
+  <section class="hl-section hl-agents" id="agents" aria-labelledby="agents-title">
+    <div class="hl-inner">
+      <div class="hl-agents-copy">
+        <p class="hl-kicker">
+          <span class="hl-kicker-mark" aria-hidden="true"></span>
+          {runtimes.length}
+          {s.agents.countUnit}
+        </p>
+        <h2 class="hl-h2" id="agents-title">
+          <span class="hl-lead">{s.agents.head.lead}</span>
+          <span class="hl-rest">{s.agents.head.rest}</span>
+        </h2>
+        <p class="hl-body">{s.agents.intro}</p>
+        <a class="hl-more" href={to("guides/agents/")}
+          >{s.agents.more} <span aria-hidden="true">→</span></a
+        >
+      </div>
+      <div class="hl-apiary">
+        <ul class="hl-comb" aria-label={s.agents.label} translate="no">
+          {
+            cells.map((runtime, index) => (
+              <li
+                class:list={["hl-cell", { "hl-core": !runtime }]}
+                style={`--order:${assembly.indexOf(index)}`}
+                aria-hidden={!runtime || undefined}
+              >
+                <svg class="hl-hex" aria-hidden="true" viewBox="0 0 100 116">
+                  <path
+                    d="M46 3Q50 .7 54 3L95 26.7Q99 29 99 33.6V82.4Q99 87 95 89.3L54 113Q50 115.3 46 113L5 89.3Q1 87 1 82.4V33.6Q1 29 5 26.7Z"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+                {runtime ? (
+                  <>
+                    <span class="hl-logo" set:html={logoSvg(runtime, "comb")} />
+                    <span class="hl-name">
+                      {"short" in runtime ? (
+                        <>
+                          <span class="hl-full">{runtime.name}</span>
+                          <span class="hl-short" aria-hidden="true">
+                            {runtime.short}
+                          </span>
+                        </>
+                      ) : (
+                        runtime.name
+                      )}
+                      {runtime.id === "qoder" && <span class="hl-edition">{s.agents.global}</span>}
+                      {runtime.id === "qodercn" && <span class="hl-edition">{s.agents.cn}</span>}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span class="hl-logo">
+                      <HiveMark aria-hidden="true" />
+                    </span>
+                    <span class="hl-name">SuperHive</span>
+                  </>
+                )}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 权限 -->
+  <section class="hl-section" id="permissions" aria-labelledby="permissions-title">
+    <div class="hl-inner">
+      <p class="hl-kicker">
+        <span class="hl-kicker-mark" aria-hidden="true"></span>{s.permissions.label}
+      </p>
+      <h2 class="hl-h2" id="permissions-title">
+        <span class="hl-lead">{s.permissions.head.lead}</span>
+        <span class="hl-rest">{s.permissions.head.rest}</span>
+      </h2>
+      <p class="hl-body">{s.permissions.intro}</p>
+      <div class="hl-perm">
+        <ol class="hl-tiers">
+          {
+            s.permissions.tiers.map((tier, index) => (
+              <li class:list={["hl-tier", { "is-default": tier.badge }]} style={`--level:${index}`}>
+                <span class="hl-tier-meter" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <h3>
+                  {tier.name}
+                  {tier.badge && <span class="hl-badge">{tier.badge}</span>}
+                </h3>
+                <code>{tier.flag}</code>
+                <p>{tier.text}</p>
+              </li>
+            ))
+          }
+        </ol>
+        <div class="hl-ask" aria-hidden="true">
+          <div class="hl-ask-head">
+            <span
+              class="hl-logo hl-ask-logo"
+              set:html={logoSvg(
+                runtimes.find((r) => r.id === "codex")!,
+                "ask",
+              )}
+            />
+            <span>{s.permissions.ask.who}</span>
+            <span class="hl-ask-timer">{s.permissions.ask.pending}</span>
+          </div>
+          <strong>{s.permissions.ask.title}</strong>
+          <code>{s.permissions.ask.path}</code>
+          <div class="hl-ask-actions">
+            <span class="hl-ask-allow">{s.permissions.ask.allow}</span>
+            <span class="hl-ask-deny">{s.permissions.ask.deny}</span>
+          </div>
+          <p>{s.permissions.ask.note}</p>
+        </div>
+      </div>
+      <a class="hl-more" href={to("guides/permissions/")}
+        >{s.permissions.more} <span aria-hidden="true">→</span></a
+      >
+    </div>
+  </section>
+
+  <!-- 05 IM -->
+  <section class="hl-section" id="im" aria-labelledby="im-title">
+    <div class="hl-inner hl-im">
+      <div class="hl-im-copy">
+        <p class="hl-kicker"><span class="hl-kicker-mark" aria-hidden="true"></span>{s.im.label}</p>
+        <h2 class="hl-h2" id="im-title">
+          <span class="hl-lead">{s.im.head.lead}</span>
+          <span class="hl-rest">{s.im.head.rest}</span>
+        </h2>
+        <p class="hl-body">{s.im.intro}</p>
+      </div>
+      <div class="hl-im-detail">
+        <dl class="hl-channels">
+          {
+            s.im.channels.map((channel) => (
+              <div>
+                <dt>{channel.name}</dt>
+                <dd>{channel.text}</dd>
+              </div>
+            ))
+          }
+        </dl>
+        <p class="hl-note">{s.im.note}</p>
+        <a class="hl-more" href={to("guides/im/")}>{s.im.more} <span aria-hidden="true">→</span></a>
+      </div>
+      <!-- 飞书群宣传图（pnpm promo:feishu 出图，pnpm home:media 缩成 WebP）：三步从左到右，窄屏上左右滑动看 -->
+      <figure class="hl-im-group" tabindex="0" data-hl-swipe>
+        <img
+          class="hl-im-shot hl-shot-dark"
+          src={group.dark.src}
+          srcset={group.dark.srcset}
+          sizes="(min-width: 80rem) 76rem, (min-width: 44rem) 94vw, 60rem"
+          width="2400"
+          height="1350"
+          alt={s.im.groupAlt}
+          loading="lazy"
+          decoding="async"
+        />
+        <img
+          class="hl-im-shot hl-shot-light"
+          src={group.light.src}
+          srcset={group.light.srcset}
+          sizes="(min-width: 80rem) 76rem, (min-width: 44rem) 94vw, 60rem"
+          width="2400"
+          height="1350"
+          alt={s.im.groupAlt}
+          loading="lazy"
+          decoding="async"
+        />
+      </figure>
+    </div>
+  </section>
+
+  <!-- 06 进展、白板、故障 -->
+  <section class="hl-section" id="progress" aria-labelledby="progress-title" data-hl-stages>
+    <div class="hl-inner">
+      <p class="hl-kicker">
+        <span class="hl-kicker-mark" aria-hidden="true"></span>{s.progress.label}
+      </p>
+      <h2 class="hl-h2" id="progress-title">
+        <span class="hl-lead">{s.progress.head.lead}</span>
+        <span class="hl-rest">{s.progress.head.rest}</span>
+      </h2>
+      <ol class="hl-stages">
+        {
+          s.progress.stages.map((stage, index) => (
+            <li class="hl-stage" data-hl-stage={index}>
+              <span class="hl-stage-dot" aria-hidden="true">
+                {String(index + 1).padStart(2, "0")}
+              </span>
+              <h3>
+                {stage.name}
+                <span> · {stage.state}</span>
+              </h3>
+              <p>{stage.text}</p>
+            </li>
+          ))
+        }
+      </ol>
+      <div class="hl-tiles">
+        {
+          s.progress.tiles.map((tile) => (
+            <div class="hl-tile">
+              <p class="hl-tile-kicker">{tile.kicker}</p>
+              <h3>{tile.title}</h3>
+              <p>{tile.text}</p>
+            </div>
+          ))
+        }
+      </div>
+      <a class="hl-more" href={to("guides/tasks/")}
+        >{s.progress.more} <span aria-hidden="true">→</span></a
+      >
+    </div>
+  </section>
+
+  <!-- 07 安装 -->
+  <section class="hl-section" id="install" aria-labelledby="install-title">
+    <div class="hl-inner">
+      <p class="hl-kicker">
+        <span class="hl-kicker-mark" aria-hidden="true"></span>{s.install.label}
+      </p>
+      <h2 class="hl-h2" id="install-title">
+        <span class="hl-lead">{s.install.head.lead}</span>
+        <span class="hl-rest">{s.install.head.rest}</span>
+      </h2>
+      <div class="hl-desktop">
+        <p class="hl-desktop-title">
+          <span class="hl-desktop-badge">{s.install.desktop.badge}</span>{s.install.desktop.title}
+        </p>
+        <p>{s.install.desktop.text}</p>
+        <p class="hl-desktop-status">{s.install.desktop.status}</p>
+        <div class="hl-desktop-actions">
+          <a
+            class="hl-btn hl-btn-primary hl-desktop-download"
+            href={`${repoUrl}/releases/latest`}
+            rel="noopener">{s.install.desktop.download}</a
+          >
+          <a class="hl-desktop-link" href={to(s.install.desktop.href)}
+            >{s.install.desktop.link} <span aria-hidden="true">→</span></a
+          >
+        </div>
+      </div>
+      <h3 class="hl-install-sub">{s.install.cliTitle}</h3>
+      <p class="hl-body">{s.install.cliIntro}</p>
+      <ol class="hl-steps">
+        {
+          s.install.steps.map((step) => (
+            <li class="hl-step">
+              <p class="hl-step-num">{step.step}</p>
+              <h3>{step.title}</h3>
+              <div class="hl-cmd">
+                <code>
+                  <span aria-hidden="true">$</span> {step.command}
+                </code>
+                <button
+                  type="button"
+                  class="hl-copy"
+                  data-copy={step.command}
+                  data-copied={t.hero.copied}
+                >
+                  {t.hero.copy}
+                </button>
+              </div>
+              <p>{step.text}</p>
+            </li>
+          ))
+        }
+      </ol>
+      <p class="hl-note">{s.install.note}</p>
+      <a class="hl-more" href={to("start/installation/")}
+        >{s.install.more} <span aria-hidden="true">→</span></a
+      >
+    </div>
+  </section>
+
+  <!-- 08 社区 -->
+  <section class="hl-section hl-community" id="community" aria-labelledby="community-title">
+    <div class="hl-inner">
+      <p class="hl-kicker">
+        <span class="hl-kicker-mark" aria-hidden="true"></span>{s.community.label}
+      </p>
+      <h2 class="hl-h2" id="community-title">
+        <span class="hl-lead">{s.community.head.lead}</span>
+        <span class="hl-rest">{s.community.head.rest}</span>
+      </h2>
+      <p class="hl-body">{s.community.intro}</p>
+      <div class="hl-links">
+        <a class="hl-link hl-link-repo" href={repoUrl} rel="noopener">
+          <svg class="hl-gh" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.4-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"
+            ></path>
+          </svg>
+          <span class="hl-link-kicker">{s.community.repo.kicker}</span>
+          <strong>{s.community.repo.title}</strong>
+          <span>{s.community.repo.text}</span>
+          <span class="hl-link-arrow" aria-hidden="true">↗</span>
+        </a>
+        {
+          s.community.links.map((item) => (
+            <a class="hl-link" href={link(item.key)} rel="noopener">
+              <span class="hl-link-kicker">{item.kicker}</span>
+              <strong>{item.title}</strong>
+              <span>{item.text}</span>
+              <span class="hl-link-arrow" aria-hidden="true">
+                ↗
+              </span>
+            </a>
+          ))
+        }
+      </div>
+      <h3 class="hl-paths-label">{s.community.pathsLabel}</h3>
+      <ul class="hl-paths">
+        {
+          s.community.paths.map((path, index) => (
+            <li>
+              <a href={to(path.link)}>
+                <span class="hl-path-num">{String(index + 1).padStart(2, "0")}</span>
+                <span class="hl-path-label">{path.label}</span>
+                <strong>{path.title}</strong>
+                <span class="hl-path-arrow" aria-hidden="true">
+                  →
+                </span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+</div>
+
+<script>
+  import "./landing-client";
+</script>

@@ -1,0 +1,119 @@
+/* 最近慢操作：左侧「故障」面板的「慢操作」标签。列表不自己滚，条数多了跟着弹窗内容区一起滚（只有一个滚动区） */
+.slow-ops-heading {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+/* 新的一条进来时同类分组会挪到最前面。浏览器的滚动锚定会跟着被挪到最前面的那一项把整个内容区滚回顶部（#7370），排除后锚点落在列表外面，人停在哪就是哪 */
+/* 和故障单列表同款：一张卡片，一行一条，行之间一条细线 */
+.slow-ops {
+  overflow-anchor: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  list-style: none;
+}
+
+.slow-ops li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px 7px 12px;
+}
+
+.slow-ops li + li {
+  border-top: 1px solid var(--border-light);
+}
+
+.slow-ops li:hover {
+  background: var(--bg-hover);
+}
+
+.slow-op-kind {
+  flex: 0 0 auto;
+  min-width: 40px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.slow-op-kind.lock,
+.slow-op-kind.stall {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.slow-ops li.failed .slow-op-kind {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.slow-op-main {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.slow-op-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.slow-op-count {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.slow-op-main strong {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slow-op-main small,
+.slow-op-time small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slow-op-time {
+  display: grid;
+  flex: 0 0 auto;
+  justify-items: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.slow-op-time strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* 特别慢（合计超过 alertMs、等锁超过 lockWaitAlertMs）的耗时标警示色 */
+.slow-op-time .alert {
+  color: var(--warning);
+}
+
+.slow-ops-note {
+  margin: 8px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}

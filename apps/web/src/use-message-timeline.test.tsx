@@ -1,0 +1,558 @@
+// @vitest-environment jsdom
+
+import { useRef, useState } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatMessage, Invocation, MetaResponse } from "@superhive/protocol";
+import { useMessageJump, useMessageWindow } from "./use-message-timeline";
+import type { MessageScroll } from "./use-message-scroll";
+
+const at = "2026-11-26T00:00:00.000Z";
+const invocation = {
+  id: crypto.randomUUID(),
+  roomId: "other",
+  messageId: crypto.randomUUID(),
+  agentId: crypto.randomUUID(),
+  agentName: "helper",
+  requesterName: "rd",
+  requesterType: "human",
+  status: "waiting_human",
+  attempts: 1,
+  createdAt: at,
+  updatedAt: at,
+} as Invocation;
+const message = (seq: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  id: crypto.randomUUID(),
+  roomId: "other",
+  seq,
+  senderId: invocation.agentId,
+  senderName: "helper",
+  senderType: "agent",
+  content: `消息 ${seq}`,
+  mentions: [],
+  traceId: crypto.randomUUID(),
+  hopCount: 0,
+  createdAt: at,
+  ...extra,
+});
+const trigger = message(10, { id: invocation.messageId, senderType: "human" });
+const question = message(20, { kind: "question", parentMessageId: trigger.id });
+const meta = {} as MetaResponse;
+const setError = vi.fn();
+const setGotoNotice = vi.fn();
+const closeMobilePanel = vi.fn();
+let jump: ReturnType<typeof useMessageJump>;
+let latestMessages: ChatMessage[];
+const scrollIntoView = vi.fn();
+
+function Harness({
+  snapshot,
+  roomId = "other",
+  ready = true,
+}: {
+  snapshot: ChatMessage[];
+  roomId?: string;
+  ready?: boolean;
+}) {
+  const [messages, setMessages] = useState(snapshot);
+  const previousSnapshot = useRef(snapshot);
+  if (previousSnapshot.current !== snapshot) {
+    previousSnapshot.current = snapshot;
+    setMessages(snapshot);
+  }
+  latestMessages = messages;
+  const window = useMessageWindow({ messages });
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const currentRoomIdRef = useRef(roomId);
+  currentRoomIdRef.current = roomId;
+  const scroll = {
+    messageListRef,
+    bottomAnimationRef: useRef(0),
+    detachAnimationCancelRef: useRef(undefined),
+    nearBottomRef: useRef(true),
+  } as unknown as MessageScroll;
+  jump = useMessageJump({
+    messages,
+    messagesLoaded: ready,
+    setMessages,
+    meta,
+    authToken: "test",
+    base: "",
+    currentRoomId: roomId,
+    currentRoomIdRef,
+    ...window,
+    setOpenMachineIds: vi.fn(),
+    setExpandedChatterIds: vi.fn(),
+    closeMobilePanel,
+    setError,
+    setGotoNotice,
+    scroll,
+  });
+  return (
+    <>
+      <button>保持焦点</button>
+      <textarea aria-label="输入消息" />
+      <div ref={messageListRef}>
+        {window.timeline.map(({ message: item }) => (
+          <article
+            key={item.id}
+            data-message-id={item.id}
+            className={jump.highlightedMessageId === item.id ? "highlighted" : ""}
+          >
+            {item.content}
+            {item.id === trigger.id && (
+              <>
+                <div className="invocation-chip" data-invocation-id="another" />
+                <div className="invocation-chip" data-invocation-id={invocation.id}>
+                  继续或忽略
+                </div>
+              </>
+            )}
+            {item.kind === "question" && !item.deletedAt && (
+              <div className="question-options">
+                <button>选项</button>
+              </div>
+            )}
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn());
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrollIntoView,
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+function respond(messages: ChatMessage[], latestSeq = messages.at(-1)?.seq ?? 0) {
+  return new Response(JSON.stringify({ messages, latestSeq }), { status: 200 });
+}
+
+function delayNextPage() {
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return finish;
+}
+
+describe("attention message navigation", () => {
+  it("从详情跳出时等目标挂载后聚焦消息，不选中可提交的选项，普通定位不抢焦点", async () => {
+    const snapshot = [
+      trigger,
+      question,
+      message(21, { kind: "topic" }),
+      ...Array.from({ length: 40 }, (_, i) => message(30 + i)),
+    ];
+    render(<Harness snapshot={snapshot} />);
+    const entry = screen.getByRole("button", { name: "保持焦点" });
+    entry.focus();
+    act(() => jump.jumpToMessage(question.id, { focus: true }));
+    const target = screen.getByText(question.content);
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(target.tabIndex).toBe(-1);
+    entry.focus();
+    act(() => jump.jumpToMessage(question.id));
+    expect(document.activeElement).toBe(entry);
+    act(() => jump.jumpToMessage(trigger.id, { focus: true }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText(trigger.content)));
+  });
+
+  it("详情里的查看提问补拉旧消息后也把焦点交给问题正文", async () => {
+    render(<Harness snapshot={[message(21)]} />);
+    vi.mocked(fetch).mockResolvedValueOnce(respond([question]));
+    screen.getByRole("button", { name: "保持焦点" }).focus();
+    act(() =>
+      jump.locateAttention(
+        { ...invocation, questionMessageId: question.id, questionSeq: question.seq },
+        undefined,
+        { focus: true },
+      ),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(document.activeElement).toBe(screen.getByText(question.content));
+  });
+
+  it.each([
+    { name: "提问载入", success: true },
+    { name: "加载失败回退原消息", success: false },
+  ])("补拉期间已移到输入框，$name时只定位不抢焦点", async ({ success }) => {
+    const tail = Array.from({ length: 100 }, (_, i) => message(24 + i));
+    render(<Harness snapshot={[trigger, ...tail]} />);
+    const finish = delayNextPage();
+    act(() =>
+      jump.locateAttention(
+        { ...invocation, questionMessageId: question.id, questionSeq: question.seq },
+        undefined,
+        { focus: true },
+      ),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const composer = screen.getByRole("textbox");
+    composer.focus();
+    finish(
+      success
+        ? respond([question, message(21), message(22), message(23), ...tail])
+        : new Response(null, { status: 500 }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(success ? question.id : trigger.id));
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("等房间快照时已聚焦别处，快照到达仍保留用户选择的焦点", async () => {
+    const snapshot = [trigger];
+    const view = render(<Harness snapshot={snapshot} ready={false} />);
+    act(() => jump.locateAttention(invocation, undefined, { focus: true }));
+    const other = screen.getByRole("button", { name: "保持焦点" });
+    other.focus();
+    view.rerender(<Harness snapshot={[trigger, question]} />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(document.activeElement).toBe(other);
+  });
+
+  it("补拉时从详情改跳原消息，迟到的提问不能把人带回去", async () => {
+    render(<Harness snapshot={[trigger]} />);
+    const finish = delayNextPage();
+    act(() => jump.locateAttention(invocation, trigger.seq, { focus: true }));
+    screen.getByRole("button", { name: "保持焦点" }).focus();
+    act(() => jump.jumpToMessage(trigger.id, { focus: true }));
+    await act(async () => finish(respond([trigger, question])));
+    expect(jump.highlightedMessageId).toBe(trigger.id);
+    expect(document.activeElement).toBe(screen.getByText(trigger.content));
+  });
+
+  it("keeps options centered through delayed layout and stops tracking on user input", async () => {
+    let resize!: ResizeObserverCallback;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resize = callback;
+        }
+        observe = vi.fn();
+        disconnect = disconnect;
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    render(<Harness snapshot={[trigger, question]} />);
+    act(() => jump.locateAttention(invocation));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    const before = scrollIntoView.mock.calls.length;
+    act(() => resize([], {} as ResizeObserver));
+    expect(scrollIntoView.mock.calls.length).toBe(before + 1);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "center", behavior: "auto" });
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it("expands an old topic and centers the options without taking keyboard focus", async () => {
+    const snapshot = [
+      trigger,
+      question,
+      message(21, { kind: "topic" }),
+      ...Array.from({ length: 40 }, (_, index) => message(30 + index)),
+    ];
+    render(<Harness snapshot={snapshot} />);
+    const focus = screen.getByRole("button", { name: "保持焦点" });
+    focus.focus();
+    expect(screen.queryByText(question.content)).toBeNull();
+    act(() => jump.locateAttention(invocation));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(
+      screen.getByRole("button", { name: "选项" }).parentElement,
+    );
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", behavior: "smooth" });
+    expect(document.activeElement).toBe(focus);
+    expect(fetch).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    act(() => jump.setHighlightedMessageId(undefined));
+    act(() => jump.setHighlightedMessageId(question.id));
+    act(() => vi.advanceTimersByTime(2300));
+    expect(jump.highlightedMessageId).toBeUndefined();
+  });
+
+  it("waits for the destination snapshot, even when an unrelated message arrives first", async () => {
+    const view = render(
+      <Harness snapshot={[message(1, { roomId: "general" })]} roomId="general" />,
+    );
+    act(() => jump.locateAttention(invocation, trigger.seq));
+    expect(fetch).not.toHaveBeenCalled();
+    view.rerender(<Harness snapshot={[message(100)]} roomId="other" ready={false} />);
+    expect(fetch).not.toHaveBeenCalled();
+    view.rerender(<Harness snapshot={[trigger, question]} roomId="other" />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("loads an older question by the trigger sequence and picks the latest non-recalled question", async () => {
+    const newer = message(25, { kind: "question", parentMessageId: trigger.id });
+    const recalled = message(26, { kind: "question", parentMessageId: trigger.id, deletedAt: at });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(respond([trigger, question], 200))
+      .mockResolvedValueOnce(respond([newer, recalled, message(200)], 200));
+    render(<Harness snapshot={[message(200)]} />);
+    act(() => jump.locateAttention(invocation, trigger.seq));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(newer.id));
+    expect(vi.mocked(fetch).mock.calls[0]![0]).toContain(
+      "/api/rooms/other/messages?afterSeq=9&limit=500",
+    );
+    expect(vi.mocked(fetch).mock.calls[1]![0]).toContain("afterSeq=20");
+    expect(latestMessages.some((item) => item.id === question.id)).toBe(true);
+  });
+
+  it("resolves an unloaded trigger by ID before using the existing sequence context", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(respond([trigger, question, message(200)], 200));
+    render(<Harness snapshot={[message(200)]} />);
+    act(() => jump.locateProgress({ messageId: trigger.id, invocation }));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(vi.mocked(fetch).mock.calls[0]![0]).toContain(`messageId=${trigger.id}&limit=500`);
+  });
+
+  it("jumps to the question recorded on the invocation when it is loaded, without fetching", async () => {
+    const newer = message(25, { kind: "question", parentMessageId: trigger.id });
+    render(<Harness snapshot={[trigger, question, newer]} />);
+    act(() =>
+      jump.locateAttention({ ...invocation, questionMessageId: question.id, questionSeq: 20 }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("loads an unloaded recorded question from its own sequence instead of paging from the trigger", async () => {
+    const loaded = message(200);
+    vi.mocked(fetch).mockResolvedValueOnce(respond([question, message(21), loaded], 300));
+    render(<Harness snapshot={[loaded, message(300)]} />);
+    act(() =>
+      jump.locateAttention({ ...invocation, questionMessageId: question.id, questionSeq: 20 }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls[0]![0]).toContain(
+      "/api/rooms/other/messages?afterSeq=19&limit=500",
+    );
+    // 从提问连续补到已载入的最早一条，列表里不留空档
+    expect(latestMessages.map((item) => item.seq)).toEqual([20, 21, 200, 300]);
+  });
+
+  it("falls back to the trigger when the recorded question was recalled", async () => {
+    render(<Harness snapshot={[trigger, { ...question, deletedAt: at }]} />);
+    vi.mocked(fetch).mockResolvedValue(respond([trigger, { ...question, deletedAt: at }], 20));
+    act(() =>
+      jump.locateAttention({ ...invocation, questionMessageId: question.id, questionSeq: 20 }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+  });
+
+  it("falls back rather than selecting an unproven old question after the context limit", async () => {
+    vi.mocked(fetch).mockImplementation(async () => respond([trigger, question], 10000));
+    render(<Harness snapshot={[trigger]} />);
+    act(() => jump.locateAttention(invocation));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+    expect(fetch).toHaveBeenCalledTimes(10);
+  });
+
+  it("falls back to the trigger when every matching question was recalled", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(respond([trigger, { ...question, deletedAt: at }], 20));
+    render(<Harness snapshot={[trigger, { ...question, deletedAt: at }]} />);
+    act(() => jump.locateAttention(invocation));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+    expect(screen.queryByRole("button", { name: "选项" })).toBeNull();
+  });
+
+  it.each(["blocked", "failed"] as const)(
+    "keeps %s actions on the trigger card",
+    async (status) => {
+      render(<Harness snapshot={[trigger, question]} />);
+      act(() => jump.locateAttention({ ...invocation, status }));
+      await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("跨房间点等你决定的提醒：补拉长委派后对准指定任务的按钮，普通跳转仍对准消息", async () => {
+    const view = render(<Harness snapshot={[]} roomId="general" />);
+    act(() =>
+      jump.locateAttention({
+        ...invocation,
+        status: "timed_out",
+        detailText: { key: "bridge.crashedMidTurn" },
+      }),
+    );
+    const recent = Array.from({ length: 30 }, (_, index) => message(trigger.seq + 1 + index));
+    vi.mocked(fetch).mockResolvedValueOnce(respond([trigger]));
+    view.rerender(<Harness snapshot={recent} />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText("继续或忽略"));
+    act(() => jump.jumpToMessage(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText(trigger.content));
+  });
+
+  it.each([false, true])(
+    "定位待决定的操作行时保留补拉期间的焦点选择（转到输入框：%s）",
+    async (moved) => {
+      render(<Harness snapshot={[message(trigger.seq + 1)]} />);
+      const finish = delayNextPage();
+      act(() =>
+        jump.locateAttention(
+          { ...invocation, status: "timed_out", detailText: { key: "bridge.crashedMidTurn" } },
+          undefined,
+          { focus: true },
+        ),
+      );
+      const composer = screen.getByRole("textbox");
+      if (moved) composer.focus();
+      finish(respond([trigger]));
+      await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+      expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText("继续或忽略"));
+      expect(document.activeElement).toBe(moved ? composer : screen.getByText(trigger.content));
+    },
+  );
+
+  it("loads an unseen result instead of its trigger, and falls back if the result is recalled", async () => {
+    const reply = message(30);
+    vi.mocked(fetch).mockResolvedValueOnce(respond([reply], 200));
+    const view = render(<Harness snapshot={[trigger]} />);
+    act(() =>
+      jump.locateAttention({ ...invocation, status: "completed", replyMessageId: reply.id }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(reply.id));
+    expect(vi.mocked(fetch).mock.calls[0]![0]).toContain(`messageId=${reply.id}&limit=1`);
+    view.rerender(<Harness snapshot={[trigger, { ...reply, deletedAt: at }]} />);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(respond([{ ...reply, deletedAt: at }], 200))
+      .mockResolvedValueOnce(respond([trigger], 200));
+    act(() =>
+      jump.locateAttention({
+        ...invocation,
+        status: "completed",
+        replyMessageId: reply.id,
+      }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+  });
+
+  it("keeps loading an attention target until it connects to the loaded messages, so paging up stays contiguous", async () => {
+    // 结果消息比已载入的最早一条早得多：按 ID 只取到它一条，接着往后补到接上为止，中间不留空档
+    const reply = message(30);
+    const history = [reply, ...Array.from({ length: 10 }, (_, index) => message(31 + index))];
+    const loaded = message(1000);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://hive.test");
+      if (url.searchParams.get("messageId")) return respond([reply], 1000);
+      const after = Number(url.searchParams.get("afterSeq"));
+      return respond([...history, loaded].filter((item) => item.seq > after).slice(0, 500), 1000);
+    });
+    render(<Harness snapshot={[loaded]} />);
+    act(() =>
+      jump.locateAttention({ ...invocation, status: "completed", replyMessageId: reply.id }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(reply.id));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      `/api/rooms/other/messages?messageId=${reply.id}&limit=1`,
+      "/api/rooms/other/messages?afterSeq=30&limit=500",
+    ]);
+    expect(latestMessages.map((item) => item.seq)).toEqual([
+      ...history.map((item) => item.seq),
+      1000,
+    ]);
+  });
+
+  it("does not merge or scroll stale results after switching rooms", async () => {
+    let finish!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = render(<Harness snapshot={[message(200)]} />);
+    act(() => jump.locateAttention(invocation, trigger.seq));
+    view.rerender(<Harness snapshot={[message(1, { roomId: "general" })]} roomId="general" />);
+    await act(async () => finish(respond([trigger, question], 20)));
+    expect(jump.highlightedMessageId).toBeUndefined();
+    expect(latestMessages.some((item) => item.id === question.id)).toBe(false);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("locating an old message", () => {
+  it("fills every page up to the loaded messages instead of stopping after ten", async () => {
+    // 目标在已载入的最早一条之前 5500 条（11 页多）：以前补 10 页就停，中间漏 500 条
+    const history = Array.from({ length: 5500 }, (_, index) => message(index + 1));
+    const loaded = message(10000);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond([...history, loaded].filter((item) => item.seq > after).slice(0, 500), 10000);
+    });
+    render(<Harness snapshot={[loaded]} />);
+    await act(async () => jump.locateMessage({ messageId: history[0]!.id, messageSeq: 1 }));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(history[0]!.id));
+    expect(fetch).toHaveBeenCalledTimes(12);
+    const seqs = latestMessages.map((item) => item.seq);
+    expect(seqs).toHaveLength(5501);
+    expect(seqs.slice(0, 5500)).toEqual(history.map((item) => item.seq));
+    expect(seqs.at(-1)).toBe(10000);
+  });
+
+  it("jumps to a mention newer than the cached messages of a room switched back to, filling the gap", async () => {
+    // 切回有缓存的房间（本机的、别人的都一样）：缓存停在 5，后来 @ 你的是 6，之后又来了 15 条。
+    // 快照、补拉还没回来时就要跳：以前只往更早的方向补，判成「已经不在了」
+    const cached = Array.from({ length: 5 }, (_, index) => message(index + 1));
+    const mention = message(6, { content: "@rd 看这里" });
+    const later = Array.from({ length: 15 }, (_, index) => message(index + 7));
+    const server = [...cached, mention, ...later];
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond(
+        server.filter((item) => item.seq > after),
+        21,
+      );
+    });
+    const view = render(
+      <Harness snapshot={[message(1, { roomId: "general" })]} roomId="general" />,
+    );
+    act(() => jump.setCrossRoomJump({ roomId: "other", messageId: mention.id, messageSeq: 6 }));
+    view.rerender(<Harness snapshot={cached} roomId="other" />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(mention.id));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/rooms/other/messages?afterSeq=5&limit=500",
+    ]);
+    expect(setGotoNotice).not.toHaveBeenCalled();
+    expect(latestMessages.map((item) => item.seq)).toEqual(server.map((item) => item.seq));
+  });
+
+  it("keeps paging forward to a newer target and says it is gone when it was recalled", async () => {
+    const cached = [message(1)];
+    const newer = Array.from({ length: 700 }, (_, index) => message(index + 2));
+    const target = newer[600]!;
+    const server = newer.filter((item) => item.id !== target.id);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond(server.filter((item) => item.seq > after).slice(0, 500), 701);
+    });
+    render(<Harness snapshot={cached} />);
+    await act(async () => jump.locateMessage({ messageId: target.id, messageSeq: target.seq }));
+    // 第一页到 501，没到目标 602，再取一页；第二页越过了它还没有，就是不在了，不再往后取
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/rooms/other/messages?afterSeq=1&limit=500",
+      "/api/rooms/other/messages?afterSeq=501&limit=500",
+    ]);
+    expect(setGotoNotice).toHaveBeenCalledWith("这条消息已经不在了，可能被撤回或房间被清空。");
+    expect(jump.highlightedMessageId).toBeUndefined();
+  });
+});
