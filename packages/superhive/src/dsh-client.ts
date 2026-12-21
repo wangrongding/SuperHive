@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID, createHash } from "node:crypto";
+import { renameSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AcpResponder,
@@ -77,7 +78,28 @@ export function writeDshHivePatch(access: AgentAccessMode, home = superhiveHome(
 }
 
 export function dshArgs(patchFile: string): string[] {
-  return ["--profile", "acp", "--patch", patchFile];
+  const args = ["--profile", "acp", "--patch", patchFile];
+  const provider = process.env.HIVE_DSH_PROVIDERS;
+  if (provider) {
+    const content = JSON.stringify([
+      { id: "llm-pi-ai", config: { providers: JSON.parse(provider) } },
+    ]);
+    const extra = path.join(
+      path.dirname(patchFile),
+      "provider-" + createHash("sha256").update(content).digest("hex") + ".json",
+    );
+    if (!existsSync(extra)) {
+      const tmp = extra + "." + randomUUID();
+      try {
+        writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
+        renameSync(tmp, extra);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    }
+    args.push("--patch", extra);
+  }
+  return args;
 }
 
 export function dshEnv(

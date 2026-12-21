@@ -3913,3 +3913,4 @@ export type {
   NpmUpdateJob,
 } from "./npm-update.js";
 export * from "./release-notes.js";
+export * from "./model-source.js";

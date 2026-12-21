@@ -896,6 +896,17 @@ export class CodexAppServerResponder implements AgentResponder {
     const mcpDisabled = this.mcpDisabled();
     const args = [
       "app-server",
+      ...(process.env.HIVE_CODEX_BASE && process.env.HIVE_CODEX_KEY
+        ? [
+            'model_provider="superhive_custom"',
+            'model_providers.superhive_custom.name="SuperHive"',
+            "model_providers.superhive_custom.base_url=" +
+              JSON.stringify(process.env.HIVE_CODEX_BASE),
+            'model_providers.superhive_custom.wire_api="responses"',
+            'model_providers.superhive_custom.env_key="HIVE_CODEX_KEY"',
+            "model_providers.superhive_custom.requires_openai_auth=false",
+          ].flatMap((x) => ["-c", x])
+        : []),
       "-c",
       `sandbox_mode="${access.sandbox}"`,
       "-c",
