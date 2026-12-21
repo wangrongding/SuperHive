@@ -7,11 +7,8 @@
 }
 
 .agent-cli {
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-light);
   font-size: var(--text-sm);
 }
 
@@ -424,4 +421,128 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+.cli-more summary,
+.runtime-native summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  margin: 6px 0;
+  color: var(--text-secondary);
+}
+.runtime-native {
+  border-top: 1px solid var(--border-light);
+  padding-top: 10px;
+  margin-top: 16px;
+}
+.model-source-pane {
+  width: min(100%, 640px);
+  color: var(--text);
+  font-size: var(--text-sm);
+  padding-bottom: 18px;
+}
+
+.model-source-buttons,
+.model-source-line,
+.model-source-presets,
+.model-source-pane .model-source-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.model-source-pane p {
+  margin: 7px 0;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.model-source-pane fieldset {
+  border: 0;
+  margin: 22px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.model-source-pane legend {
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 12px;
+}
+.model-source-pane label {
+  display: grid;
+  gap: 6px;
+  margin: 13px 0;
+  font-weight: 500;
+}
+.model-source-pane .control {
+  width: 100%;
+  min-width: 0;
+}
+.model-source-pane summary {
+  cursor: pointer;
+  padding: 4px 0;
+  color: var(--text-secondary);
+}
+.model-source-buttons {
+  margin-top: 15px;
+}
+.model-source-buttons span {
+  flex: 1;
+  min-width: 0;
+}
+.model-source-line {
+  justify-content: space-between;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+.model-source-line > div {
+  min-width: 0;
+  flex: 1;
+}
+.model-source-limits {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.model-source-pane [role="alert"] {
+  color: var(--danger);
+}
+.model-source-pane [role="status"] {
+  color: var(--accent);
+}
+.model-source-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 20px 0 10px;
+}
+.model-source-pane .model-source-presets {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  height: auto;
+  gap: 3px;
+  padding: 4px;
+  background: var(--bg-subtle);
+  border-radius: 12px;
+}
+.model-source-pane .model-source-presets button {
+  flex: 1 1 84px;
+  min-height: 34px;
+  border-radius: 9px;
+}
+.model-source-pane .model-source-presets .on {
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 4px #0002;
+}
+.model-source-pane label {
+  min-width: 0;
+}
+.model-source-line p {
+  overflow-wrap: anywhere;
+}
+.model-source-pane fieldset[disabled] {
+  opacity: 0.75;
 }
