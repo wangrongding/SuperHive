@@ -1762,6 +1762,45 @@ describe("底栏额度", () => {
     expect(panel.queryByText("刷新失败，请稍后重试")).toBeNull();
   });
 
+  it("多 Agent 折叠服务行直接提供刷新入口，优先选中空闲 Agent，全忙时禁用，展开后隐藏", async () => {
+    const busy = agent("rd-agy", "busy", { provider: "agy", quotaRefresh: "ready" });
+    const idle = agent("rd-agy2", "online", { provider: "agy", quotaRefresh: "ready" });
+    const off = agent("rd-agy3", "offline", { provider: "agy" });
+    const refreshQuota = vi.fn();
+    const bar = renderBar({ participants: [busy, idle, off], refreshQuota });
+    fireEvent.click(trigger());
+    const panel = within(screen.getByRole("dialog"));
+    const group = panel.getByRole("region", { name: "Antigravity" });
+    const groupBtn = () => within(group).getByRole("button", { name: "刷新 Antigravity 的额度" });
+    expect(groupBtn().hasAttribute("disabled")).toBe(false);
+    fireEvent.click(groupBtn());
+    expect(refreshQuota).toHaveBeenCalledExactlyOnceWith(idle.id);
+    // 不应触发展开折叠
+    expect(group.querySelector("details")?.open).toBe(false);
+    // 多个在线 Agent 时优先刷新当前摘要来源对应的 Agent
+    const onlineOther = agent("rd-agy-a", "online", { provider: "agy", quotaRefresh: "ready" });
+    const reported = agent("rd-agy-b", "online", {
+      provider: "agy",
+      quotaRefresh: "ready",
+      quota: [fresh(60)],
+    });
+    bar.rerender({ participants: [onlineOther, reported], refreshQuota });
+    fireEvent.click(groupBtn());
+    expect(refreshQuota).toHaveBeenLastCalledWith(reported.id);
+    // 刷新中显示 loading 状态
+    bar.rerender({ participants: [busy, { ...idle, quotaRefresh: "loading" }, off] });
+    expect(groupBtn().getAttribute("aria-busy")).toBe("true");
+    // 全部支持刷新的在线 Agent 都忙碌时禁用
+    bar.rerender({
+      participants: [busy, { ...idle, status: "busy", quotaRefresh: "ready" }, off],
+    });
+    expect(groupBtn().hasAttribute("disabled")).toBe(true);
+    // 展开后隐藏组级按钮，改为各自 Agent 行内按钮
+    await expand(group);
+    expect(within(group).queryByRole("button", { name: "刷新 Antigravity 的额度" })).toBeNull();
+    expect(within(group).getByRole("button", { name: "刷新 rd-agy 的额度" })).toBeTruthy();
+  });
+
   it("旧值、已重置或没给比例的状态不当作现有余量", () => {
     renderBar({
       participants: [

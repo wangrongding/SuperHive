@@ -1489,7 +1489,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
   const quotaRequests = new BridgeRequests<Extract<ClientEvent, { type: "agent.quota.result" }>>(
     "agent.quota.refresh",
-    15_000,
+    25_000,
   );
 
   function lastQuotaOf(member: Participant) {

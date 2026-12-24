@@ -128,7 +128,7 @@ async function readAgyUsage(
     // Agent 挂着时 CLI 也可能换版。旧版本不认识 usage，不能把它当成一条提示送进去。
     const version = await run(["--version"], 3000);
     if (!supportsUsage(version.stdout || version.stderr)) return;
-    const { stdout } = await run(["usage", "--json"], 9500);
+    const { stdout } = await run(["usage", "--json"], 19_500);
     return JSON.parse(stdout) as unknown;
   } catch {
     return;

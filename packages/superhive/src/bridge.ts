@@ -340,6 +340,9 @@ function roomSessionOf(lane = MAIN_LANE): string {
  */
 const COMPACTION_REPORTING_PROVIDERS = new Set(["claude", "codex", "bee", "picli"]);
 
+/** 回合过程中不随响应头或流式事件上报额度、只支持主动查询的 Runtime：回合完成后顺带刷新一次。 */
+const POST_TURN_QUOTA_PROVIDERS = new Set(["agy", "grok"]);
+
 /** 放回队列、排在手上这一轮后面时报的进度（等完自动继续、失败后稍后重试都一样） */
 const QUEUED_BEHIND_TURN = "已到接着做的时间，排在手上正在做的这一轮后面，做完就接着做";
 
@@ -361,6 +364,13 @@ export class AgentBridge {
   private runningSlots = 0;
   private readonly slotWaiters: Array<() => void> = [];
   private stopped = false;
+  /** 进行中的主动查额度（手动刷新与回合后补查共享），避免同一运行时并发重复查询 */
+  private quotaRefreshInFlight:
+    | {
+        runtime: AgentResponder;
+        promise: ReturnType<NonNullable<AgentResponder["refreshQuota"]>>;
+      }
+    | undefined;
   private readonly steering = new Set<string>();
   // 排队或处理期间被发送者撤回的 @：处理前跳过，处理中则不再代发回复
   private readonly recalled = new Set<string>();
@@ -718,7 +728,7 @@ export class AgentBridge {
                 if (this.stopped || this.anyActiveSlot()) return;
                 const runtime = this.mainSlot.responder;
                 if (!runtime) return;
-                const quota = await runtime.refreshQuota?.();
+                const quota = await this.runQuotaRefresh(runtime);
                 if (!this.stopped && !this.anyActiveSlot() && runtime === this.mainSlot.responder)
                   return quota;
               },
@@ -2694,6 +2704,8 @@ export class AgentBridge {
     slot.active = active;
     let heartbeat: NodeJS.Timeout | undefined;
     let delivering = false;
+    let turnCompleted = false;
+    let quotaReportedInTurn = false;
     let traceTimer: NodeJS.Timeout | undefined;
     // 回合结束前把攒着的执行过程发出去：Server 在调用结束后就不再收，最后一段思考、最后一步的结果会丢
     let flushPendingTrace: () => void = () => undefined;
@@ -3001,6 +3013,7 @@ export class AgentBridge {
           ...(ownerCredential(this.options.token)
             ? {
                 onQuota: (quota) => {
+                  quotaReportedInTurn = true;
                   if (slot.active === active) this.room.reportQuota(quota);
                 },
               }
@@ -3439,6 +3452,7 @@ export class AgentBridge {
             ...doneDetail(messageId),
           },
       );
+      turnCompleted = true;
       this.log(
         `[hive] ${replyMessageId ? "已回复" : "已处理"} ${active.messages.map((message) => `#${message.seq}`).join("、")}`,
       );
@@ -3481,7 +3495,48 @@ export class AgentBridge {
         await this.store.save(this.state).catch(() => undefined);
         this.log("[hive] 手上的这一轮已结束，已换成新会话");
       }
+      if (turnCompleted && !quotaReportedInTurn) this.schedulePostTurnQuotaRefresh();
     }
+  }
+
+  /** 对同一运行时的并发刷新合并为一次查询，避免手动刷新和回合后补查同时拉起多次外部命令。 */
+  private runQuotaRefresh(runtime: AgentResponder) {
+    const refresh = runtime.refreshQuota;
+    if (!refresh) return Promise.resolve(undefined);
+    if (this.quotaRefreshInFlight?.runtime === runtime) return this.quotaRefreshInFlight.promise;
+    const promise = Promise.resolve().then(() => refresh.call(runtime));
+    const entry = { runtime, promise };
+    this.quotaRefreshInFlight = entry;
+    void promise
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.quotaRefreshInFlight === entry) this.quotaRefreshInFlight = undefined;
+      });
+    return promise;
+  }
+
+  /**
+   * agy / grok 回合中不会随响应流带回额度：全部会话槽位结束且空闲时后台补查一次并上报，
+   * 不阻塞回复交付，也不打断排队中的下一轮。
+   */
+  private schedulePostTurnQuotaRefresh(): void {
+    const runtime = this.mainSlot.responder;
+    if (
+      this.stopped ||
+      this.anyActiveSlot() ||
+      this.anyPendingMessages() ||
+      this.waitingResume.size > 0 ||
+      !ownerCredential(this.options.token) ||
+      !POST_TURN_QUOTA_PROVIDERS.has(this.options.provider) ||
+      !runtime?.refreshQuota
+    )
+      return;
+    void this.runQuotaRefresh(runtime)
+      .then((quota) => {
+        if (quota?.length && !this.stopped && runtime === this.mainSlot.responder)
+          this.room.reportQuota(quota);
+      })
+      .catch(() => undefined);
   }
 
   /** 等 Server 恢复。发最终回复时也等发言额度恢复，复用同一条消息的幂等键。 */

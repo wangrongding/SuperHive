@@ -762,8 +762,8 @@ export class AcpResponder implements AgentResponder {
     if (read) {
       this.refreshQuota = async () => {
         if (this.active) return;
-        // Server 15 秒后不再接收结果。复用握手，不开会话，也不缩短并发正常回合的握手时限。
-        const deadline = Date.now() + 13_000;
+        // Server 25 秒后不再接收结果。复用握手，不开会话，也不缩短并发正常回合的握手时限。
+        const deadline = Date.now() + 23_000;
         const readings = await read(async (method) => {
           const agent = await this.ensureAgent();
           try {

@@ -589,6 +589,129 @@ describe("AgentBridge", () => {
     },
   );
 
+  it.each(["agy", "grok"] as const)(
+    "%s 回合结束后为主人自动补查并上报额度，访客不查、并发刷新复用同一次查询",
+    async (provider) => {
+      const quota = [
+        {
+          kind: "primary" as const,
+          minutes: 300,
+          remaining: 64,
+          at: new Date().toISOString(),
+          ...(provider === "agy" ? { pool: "gemini" as const } : {}),
+        },
+      ];
+      let resolveRefresh!: (value: typeof quota) => void;
+      const refreshQuota = vi.fn(
+        () =>
+          new Promise<typeof quota>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+      Object.assign(responder, { refreshQuota });
+      bridge = new AgentBridge(
+        { ...identity, persona: "p", provider, token: "t", tuning: { batchWindowMs: 20 } },
+        store,
+        responder,
+        () => undefined,
+        (_options, handlers) => {
+          room.handlers = handlers;
+          return room as unknown as RoomClient;
+        },
+      );
+      await bridge.start();
+      await room.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      responder.finish("完成");
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+      await waitUntil(() => refreshQuota.mock.calls.length === 1);
+      // 手动刷新落到同一次进行中的查询上，不重复拉起第二次外部调用
+      const manual = room.handlers.onQuotaRefresh?.();
+      expect(refreshQuota).toHaveBeenCalledTimes(1);
+      resolveRefresh(quota);
+      await expect(manual).resolves.toEqual(quota);
+      await waitUntil(() => room.reportQuota.mock.calls.length === 1);
+      expect(room.reportQuota).toHaveBeenCalledWith(quota);
+    },
+  );
+
+  it("agy 回合后补查在访客令牌、本轮已上报或刷新抛错时安全跳过", async () => {
+    const refreshQuota = vi.fn().mockRejectedValue(new Error("boom"));
+    Object.assign(responder, { refreshQuota });
+    // 访客令牌不触发回合后补查
+    bridge = new AgentBridge(
+      {
+        ...identity,
+        persona: "p",
+        provider: "agy",
+        token: "hvs_guest",
+        tuning: { batchWindowMs: 20 },
+      },
+      store,
+      responder,
+      () => undefined,
+      (_options, handlers) => {
+        room.handlers = handlers;
+        return room as unknown as RoomClient;
+      },
+    );
+    await bridge.start();
+    await room.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+    const guestMention = chat();
+    room.messages.push(guestMention);
+    room.handlers.onMention(guestMention, guestMention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("完成");
+    await waitUntil(() => room.statuses(guestMention.id).includes("completed"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(refreshQuota).not.toHaveBeenCalled();
+    await bridge.stop();
+
+    // 房主令牌：refreshQuota 抛错也不影响正常结单
+    const ownerStore = new StateStore(path.join(directory, "owner"), identity);
+    const ownerRoom = new FakeRoom();
+    const ownerResponder = new ControlledResponder();
+    const failingRefresh = vi.fn().mockRejectedValue(new Error("timeout"));
+    Object.assign(ownerResponder, { refreshQuota: failingRefresh });
+    bridge = new AgentBridge(
+      { ...identity, persona: "p", provider: "agy", token: "t", tuning: { batchWindowMs: 20 } },
+      ownerStore,
+      ownerResponder,
+      () => undefined,
+      (_options, handlers) => {
+        ownerRoom.handlers = handlers;
+        return ownerRoom as unknown as RoomClient;
+      },
+    );
+    await bridge.start();
+    await ownerRoom.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+    const first = chat();
+    ownerRoom.messages.push(first);
+    ownerRoom.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => ownerResponder.calls.length === 1);
+    ownerResponder.finish("完成");
+    await waitUntil(() => ownerRoom.statuses(first.id).includes("completed"));
+    await waitUntil(() => failingRefresh.mock.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ownerRoom.reportQuota).not.toHaveBeenCalled();
+
+    // 若本轮已通过 onQuota 上报，则回合后不再重复刷新
+    const second = chat();
+    ownerRoom.messages.push(second);
+    ownerRoom.handlers.onMention(second, second.seq, false);
+    await waitUntil(() => ownerResponder.calls.length === 2);
+    ownerResponder.calls[1]!.onQuota?.([
+      { kind: "primary", minutes: 300, remaining: 50, at: new Date().toISOString() },
+    ]);
+    ownerResponder.finish("完成");
+    await waitUntil(() => ownerRoom.statuses(second.id).includes("completed"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(failingRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["agy", "gemini"])("%s 只为 agy 启用取表统计，统计不进房间或任务", async (provider) => {
     bridgeProvider = provider;
     await startBridge(baseState());
