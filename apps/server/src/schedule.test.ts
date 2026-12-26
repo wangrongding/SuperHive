@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import {
   type Schedule,
   type ServerEvent,
 } from "@superhive/protocol";
+import type { FetchFn } from "./proxy-fetch.js";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
 import { Peer } from "./test-peer.js";
@@ -39,12 +40,18 @@ afterEach(async () => {
 
 /** 时钟可拨：定时任务按 now() 判断到点；拨过去后调用 runSchedules() 让扫描立刻跑一次 */
 async function startRoom(
-  options: { databasePath?: string; now?: () => number; sandbox?: boolean } = {},
+  options: {
+    databasePath?: string;
+    now?: () => number;
+    sandbox?: boolean;
+    actionsFetch?: FetchFn;
+  } = {},
 ) {
   let time = BASE;
   const app = await buildApp({
     databasePath: options.databasePath ?? ":memory:",
     ...(options.sandbox ? { sandbox: true } : {}),
+    ...(options.actionsFetch ? { actionsFetch: options.actionsFetch } : {}),
     token: "test-token",
     staticDir: "/definitely-not-present",
     now: options.now ?? (() => time),
@@ -107,7 +114,7 @@ const messageOf = (event: ServerEvent): ChatMessage =>
   (event as Extract<ServerEvent, { type: "message.created" }>).message;
 
 /** Alice @ helper，helper 开工；返回 helper 的 MCP 客户端与创建定时任务的快捷方法 */
-async function executingRoom(options: { sandbox?: boolean } = {}) {
+async function executingRoom(options: { sandbox?: boolean; actionsFetch?: FetchFn } = {}) {
   const started = await startRoom(options);
   const { peer: alice } = await started.join("Alice", "human");
   const { peer: helper } = await started.join("helper", "agent");
@@ -127,6 +134,67 @@ async function executingRoom(options: { sandbox?: boolean } = {}) {
   };
   return { ...started, alice, helper, trigger, client, create };
 }
+
+describe("hive_actions_watch", () => {
+  it("does not query GitHub or expose watches outside an active task", async () => {
+    const actionsFetch = vi.fn<FetchFn>();
+    const { join, mcp } = await startRoom({ actionsFetch });
+    await join("idle", "agent");
+    const client = await mcp("idle");
+    for (const [name, args] of [
+      ["hive_actions_watch_create", { runUrl: "https://github.com/org/repo/actions/runs/123" }],
+      ["hive_actions_watch_list", {}],
+      ["hive_actions_watch_cancel", { watchId: "00000000-0000-4000-8000-000000000001" }],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect((result.content as Array<{ text: string }>)[0]!.text).toContain(
+        "处理某条消息的过程中",
+      );
+    }
+    expect(actionsFetch).not.toHaveBeenCalled();
+  });
+
+  it("uses room receipts without dispatching a task and cancels locally", async () => {
+    const actionsFetch = vi.fn<FetchFn>().mockImplementation(async () =>
+      Response.json({
+        id: 123,
+        repository: { id: 12, full_name: "org/repo", private: false },
+        name: "CI @helper",
+        head_sha: "a".repeat(40),
+        run_attempt: 1,
+        status: "queued",
+        conclusion: null,
+      }),
+    );
+    const { client, alice, helper, advance } = await executingRoom({ actionsFetch });
+    const call = async (name: string, args: Record<string, unknown> = {}) =>
+      (await client.callTool({ name: "hive_actions_watch_" + name, arguments: args })) as {
+        isError?: boolean;
+        structuredContent?: { watch?: { id: string; status: string }; watches?: { id: string }[] };
+      };
+    const runUrl = "https://github.com/org/repo/actions/runs/123";
+    expect((await call("create", { runUrl, timeoutMinutes: -1 })).isError).toBe(true);
+    expect(actionsFetch).not.toHaveBeenCalled();
+    const created = await call("create", { runUrl });
+    const watch = created.structuredContent!.watch!;
+    const receipt = async () =>
+      messageOf(
+        await alice.next(
+          (event) => event.type === "message.created" && event.message.kind === "receipt",
+        ),
+      );
+    expect(await receipt()).toMatchObject({ text: { key: "actions.created" }, mentions: [] });
+    expect((await call("list")).structuredContent!.watches).toEqual([watch]);
+    expect((await call("cancel", { watchId: watch.id })).structuredContent!.watch?.status).toBe(
+      "cancelled",
+    );
+    expect(await receipt()).toMatchObject({ text: { key: "actions.cancelled" } });
+    advance(5 * 60_000);
+    expect(actionsFetch).toHaveBeenCalledTimes(1);
+    expect(helper.events.some((event) => event.type === "agent.mentioned")).toBe(false);
+  });
+});
 
 describe("hive_schedule", () => {
   it("never fires in sandbox preview, even when due", async () => {
