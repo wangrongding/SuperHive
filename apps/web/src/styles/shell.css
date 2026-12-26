@@ -205,15 +205,16 @@
   pointer-events: none;
 }
 
-/* 最右边那个（连接器）从角标的左边缘往右只剩 22.5px：按钮里 16px 加侧栏内边距 8px，再扣掉外圈 1.5px。
+/* 最右边那一格（连接器或「更多」）从角标的左边缘往右只剩 22.5px：按钮里 16px 加侧栏内边距 8px，再扣掉外圈 1.5px。
    一位数、两位数照旧；长到 99+ 时整体往左让出多的那一点（translate 的百分比按角标自己的宽算），不被侧栏边裁掉。
-   桌面与触屏均保持单行 5 格，最右格统一保留此防裁切偏移 */
+   桌面与触屏均保持单行，最右格统一保留此防裁切偏移 */
 .sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
   translate: min(0px, calc(22px - 100%));
 }
 
-/* 工具固定在房间列表下方，桌面和触屏均保留文字：中文统一为单行 5 格，英文统一为 2 列左图右文。 */
+/* 工具固定在房间列表下方，桌面和触屏均保留文字：中英文统一单行上图标下文字，宽度不足时溢出项收进「更多」弹层。 */
 .sidebar-tools {
+  position: relative;
   flex: none;
   padding-block: 6px;
   border-top: 1px solid var(--border-light);
@@ -227,6 +228,10 @@
   padding: 0;
 }
 
+.sidebar-tools > .sidebar-tool[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
 .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
   flex: none;
   max-width: 100%;
@@ -236,36 +241,82 @@
   text-align: center;
 }
 
-/* 英文入口统一按两列左图右文排列（桌面、平板、手机抽屉通用），避免 Connect IM 和 Connectors 在单行 5 格下放不下或截成 Connect… */
-:root[lang="en"] .sidebar-tools {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-:root[lang="en"] .sidebar-tools > .sidebar-tool {
-  grid-column: auto;
-  flex-direction: row;
-  gap: 6px;
-  height: 36px;
-  min-height: 36px;
-}
-
-:root[lang="en"] .sidebar-tools > .sidebar-tool:has(.sidebar-icon-badge) {
-  gap: 15px;
-}
-
+/* 英文入口走方案二精简短词（Issues / Timers / Board / IM / Apps），与中文统一单行 5 格；略收字号以留出呼吸感 */
 :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-  font-size: 12px;
-  flex: initial;
+  font-size: 10.5px;
 }
 
-:root[lang="en"] .sidebar-search > .sidebar-action:first-child {
-  gap: 4px;
-  padding-right: 2px;
+/* 侧栏缩窄或工具项增多放不下时，溢出项收进「更多」向上弹层（与用户菜单同一视觉层级） */
+.sidebar-tools-menu {
+  position: absolute;
+  z-index: 70;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: min(180px, 100%);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: var(--radius-xl);
+  padding: 6px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  transform-origin: bottom right;
+  animation: pop-in var(--duration-fast) var(--ease-out);
+}
+
+.sidebar-tools-menu-item {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  padding: 0 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-base);
+  text-align: left;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.sidebar-tools-menu-item .icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.sidebar-tools-menu-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-tools-menu-item .sidebar-badge {
+  flex: none;
+  margin-left: auto;
+}
+
+.sidebar-tools-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-tools-menu {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .sidebar-tools-menu {
+  animation: none;
 }
 
 /* 纯触屏（所有输入设备均无法悬停且主指针为粗指针，避免误伤带鼠标/触控板的 Windows 触屏本、远程桌面与接键鼠的平板）：
-   保持与客户端一致的单行 5 格中文 / 2 列英文，仅略微增大点击热区；侧栏内没有要复制的字，手指划过时不选中一片（rd #12916） */
+   保持与客户端一致的单行布局，仅增大点击热区；侧栏内没有要复制的字，手指划过时不选中一片（rd #12916） */
 @media (any-hover: none) and (pointer: coarse) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
@@ -274,10 +325,8 @@
     padding: 6px 0;
   }
 
-  :root[lang="en"] .sidebar-tools > .sidebar-tool {
-    height: auto;
+  .sidebar-tools-menu-item {
     min-height: 44px;
-    padding: 4px 0;
   }
 
   .rooms-panel {
@@ -286,11 +335,15 @@
   }
 }
 
-/* 手机抽屉（宽约 300px）中文单行 5 格每格宽约 55px，名字提到 12px（四个字 48px）仍单行不折行；英文沿用 12px 两列 */
+/* 手机抽屉（宽约 300px）中文单行 5 格名字提到 12px、英文提到 11px；极窄屏放不下时仍由工具栏自动收进「更多」 */
 @media (any-hover: none) and (pointer: coarse) and (max-width: 720px) {
   .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 12px;
     line-height: 14px;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 11px;
   }
 }
 
@@ -304,10 +357,20 @@
 }
 
 .sidebar-search .sidebar-action {
-  gap: 6px;
+  gap: 5px;
   height: 34px;
+  padding: 0 8px;
   font-size: var(--text-sm);
   color: var(--text-secondary);
+}
+
+.sidebar-search > .sidebar-action:first-child {
+  padding-right: 4px;
+}
+
+:root[lang="en"] .sidebar-search > .sidebar-action:first-child {
+  gap: 4px;
+  padding-right: 2px;
 }
 
 .sidebar-search .sidebar-goto {

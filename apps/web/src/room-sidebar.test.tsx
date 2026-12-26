@@ -671,11 +671,12 @@ describe("sidebar schedules entry", () => {
         screen.getByRole("button", { name: "Schedules, 2 pending, 1 didn't finish normally" }),
       ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Join someone else's room" })).toBeTruthy();
+      const incident = screen.getByRole("button", { name: "Incidents, 1 to handle" });
+      expect(incident.querySelector(".sidebar-tool-label")?.textContent).toBe("Issues");
+      const toolsRow = screen.getByRole("navigation", { name: "Room tools" });
       expect(
-        screen
-          .getByRole("button", { name: "Incidents, 1 to handle" })
-          .querySelector(".sidebar-tool-label")?.textContent,
-      ).toBe("Incidents");
+        [...toolsRow.querySelectorAll(".sidebar-tool-label")].map((el) => el.textContent),
+      ).toEqual(["Issues", "Timers", "Board", "IM", "Apps"]);
     } finally {
       setLocalePreference("zh-CN");
     }

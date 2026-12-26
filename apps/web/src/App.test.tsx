@@ -9383,8 +9383,8 @@ describe("App mention autocomplete", () => {
       fireEvent.pointerUp(handle, { pointerId: 1 });
     };
 
-    // 房间栏：从 300 往左拖到最窄（260），再多拖 80px 松手，收起
-    drag("调整房间栏宽度", [600, 560, 480]);
+    // 房间栏：从 300 往左拖到最窄（220），再多拖 80px 松手，收起
+    drag("调整房间栏宽度", [600, 520, 440]);
     expect(workspace.classList.contains("rooms-collapsed")).toBe(true);
     expect(localStorage.getItem("superhive.rooms-collapsed")).toBe("true");
     // 记下的宽度还是拖之前的 300

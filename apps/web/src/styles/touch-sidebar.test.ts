@@ -3,9 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * 侧栏底部工具栏统一布局 + 纯触屏判定守卫：
- * - 中文桌面、平板、手机抽屉统一为客户端同款单行 5 格（去掉历史上为 6 个入口硬拼的 3+2 平板两行网格）
- * - 英文桌面、平板、手机抽屉统一为 2 列左图右文（不再被 @media (hover: hover) 挡在桌面端）
+ * 侧栏底部工具栏统一布局 + 溢出「更多」弹层 + 纯触屏判定守卫：
+ * - 中英文桌面、平板、手机抽屉统一为单行上图标下文字（宽时方案二单行 5 格，英文短词 10.5px；窄时方案三自动收进「更多」弹层）
+ * - 移除旧的 6 列 3+2 / 2×2 平板网格与英文 2 列左图右文规则（含冗余 grid-column: auto）
  * - 触屏交互样式统一收紧为 @media (any-hover: none) and (pointer: coarse)，悬停规则用 (any-hover: hover)，
  *   避免误伤带鼠标/触控板的 Windows 触屏本、远程桌面或接键鼠的平板。
  */
@@ -68,15 +68,18 @@ describe("侧栏底部工具栏：桌面与触屏统一布局", () => {
     expect(touch).not.toContain("grid-template-columns");
   });
 
-  it("英文全端统一为 2 列左图右文（不再局限于 hover: hover），纯触屏提高点击高度到 44px", () => {
-    const enTools = rule(top, ':root[lang="en"] .sidebar-tools');
-    expect(enTools).toContain("display: grid;");
-    expect(enTools).toContain("grid-template-columns: repeat(2, minmax(0, 1fr));");
-    const enTool = rule(top, `:root[lang="en"] ${tool}`);
-    expect(enTool).toContain("flex-direction: row;");
-    expect(enTool).toContain("height: 36px;");
-    expect(rule(top, `:root[lang="en"] ${label}`)).toContain("font-size: 12px;");
-    expect(rule(touch, `:root[lang="en"] ${tool}`)).toContain("min-height: 44px;");
+  it("英文与中文统一单行上图标下文字（移除旧 2 列与冗余 grid-column），英文 10.5px 短词，溢出「更多」弹层具备向上定位与触屏热区", () => {
+    expect(top).not.toContain(':root[lang="en"] .sidebar-tools {');
+    expect(shell).not.toContain("grid-column: auto;");
+    expect(rule(top, ".sidebar-tools")).toContain("position: relative;");
+    expect(rule(top, `:root[lang="en"] ${label}`)).toContain("font-size: 10.5px;");
+    const menu = rule(top, ".sidebar-tools-menu");
+    expect(menu).toContain("position: absolute;");
+    expect(menu).toContain("bottom: calc(100% + 6px);");
+    expect(menu).toContain("right: 0;");
+    expect(rule(top, ".sidebar-tools-menu-item")).toContain("min-height: 36px;");
+    expect(rule(touch, ".sidebar-tools-menu-item")).toContain("min-height: 44px;");
+    expect(rule(phone, `:root[lang="en"] ${label}`)).toContain("font-size: 11px;");
   });
 
   it("手机抽屉照旧一行：最多五个入口（有「故障」时），名字 12px；给六格缩字号的规则不要了", () => {
