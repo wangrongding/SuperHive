@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Invocation } from "@superhive/protocol";
+import type { Invocation, RuntimeLoginRecovery, RuntimeProfiles } from "@superhive/protocol";
 import { DiagnosticsContext, type DiagnosticsActions } from "./diagnostics-context";
 import { FailureHelpCard } from "./failure-help-card";
 import { explainFailure } from "./failure-help";
@@ -166,5 +166,188 @@ describe("FailureHelpCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "网络代理设置" }));
     expect(openProxySettings).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "换个模型重试" })).toBeNull();
+  });
+});
+
+describe("local sign-in recovery", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function recovery(provider: "claude" | "codex", overrides: Partial<LocalAgentsState> = {}) {
+    const agent = { id: "agent-1", name: "member", provider } as LocalAgentsState["agents"][number];
+    const state = local({
+      agents: [agent],
+      mode: "local",
+      runtimeLoginRecovery: vi
+        .fn<LocalAgentsState["runtimeLoginRecovery"]>()
+        .mockResolvedValue({ mode: "official", login: "no" }),
+      startRuntimeLogin: vi
+        .fn<LocalAgentsState["startRuntimeLogin"]>()
+        .mockResolvedValue({ session: { provider, state: "pending" } }),
+      runtimeLoginStatus: vi.fn<LocalAgentsState["runtimeLoginStatus"]>().mockResolvedValue({
+        session: { provider, state: "succeeded" },
+        profiles: { provider } as RuntimeProfiles,
+      }),
+      cancelRuntimeLogin: vi
+        .fn<LocalAgentsState["cancelRuntimeLogin"]>()
+        .mockResolvedValue({ session: { provider, state: "cancelled" } }),
+      openRuntimeLogin: vi.fn<LocalAgentsState["openRuntimeLogin"]>().mockResolvedValue(undefined),
+      ...overrides,
+    });
+    const leave = vi.fn();
+    const actions = {
+      local: state,
+      loginAgentFor: vi.fn(() => agent),
+      openRuntimeSettings: vi.fn(),
+      retryWithModel: vi.fn(),
+    };
+    const show = (text = "HTTP 401", value: DiagnosticsActions = actions) =>
+      render(
+        <DiagnosticsContext.Provider value={value}>
+          <FailureHelpCard
+            provider={provider}
+            agentName={agent.name}
+            invocation={failed}
+            leave={leave}
+            help={explainFailure({ provider, text })!}
+          />
+        </DiagnosticsContext.Provider>,
+      );
+    return { show, state, actions, leave };
+  }
+
+  it("keeps login and account detection out of guest, device and unmanaged member views", () => {
+    for (const patch of [
+      { mode: "device" } as const,
+      { canManage: false },
+      { enabled: false },
+      {},
+    ]) {
+      const { show, state, actions } = recovery("claude", patch);
+      show(
+        "HTTP 401",
+        Object.keys(patch).length ? actions : { ...actions, loginAgentFor: () => undefined },
+      );
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(state.runtimeLoginRecovery).not.toHaveBeenCalled();
+      expect(screen.queryByText(/官方订阅/)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("keeps network, quota and billing failures separate even when authentication is mentioned", () => {
+    const { show, state } = recovery("codex");
+    for (const text of [
+      "Unauthorized: insufficient_quota",
+      "Authentication failed: credit balance",
+      "Authentication failed: ECONNRESET",
+    ]) {
+      show(text);
+      expect(state.runtimeLoginRecovery).not.toHaveBeenCalled();
+      expect(screen.queryByText("重新登录")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it.each(["claude", "codex"] as const)(
+    "opens settings without launching OAuth for %s API profiles",
+    async (provider) => {
+      const { show, state, actions, leave } = recovery(provider);
+      vi.mocked(state.runtimeLoginRecovery).mockResolvedValue({ mode: "configuration" });
+      show("invalid_api_key");
+      fireEvent.click(await screen.findByRole("button", { name: "检查配置" }));
+      expect(state.runtimeLoginRecovery).toHaveBeenCalledWith(provider, "agent-1");
+      expect(actions.openRuntimeSettings).toHaveBeenCalledWith(provider);
+      expect(leave).toHaveBeenCalledTimes(1);
+      expect(state.startRuntimeLogin).not.toHaveBeenCalled();
+      expect(state.openRuntimeLogin).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels and retries Claude browser sign-in, leaving the original retry to the user", async () => {
+    const { show, state, actions, leave } = recovery("claude");
+    show("OAuth token has expired");
+    const start = await screen.findByRole("button", { name: "重新登录" });
+    fireEvent.click(start);
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    expect(state.cancelRuntimeLogin).toHaveBeenCalledWith("claude");
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(screen.getByText("重新登录"));
+    });
+    expect(state.startRuntimeLogin).toHaveBeenCalledWith("claude", { reauthenticate: true });
+    await act(async () => vi.advanceTimersByTimeAsync(1300));
+    expect(screen.getByRole("status").textContent).toContain("登录已完成");
+    expect(screen.queryByText(/请在本机浏览器中/)).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("返回原消息"));
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(actions.retryWithModel).not.toHaveBeenCalled();
+  });
+
+  it("allows a fresh attempt after timeout and never renders raw authorization errors", async () => {
+    const { show, state } = recovery("claude");
+    vi.mocked(state.startRuntimeLogin)
+      .mockResolvedValueOnce({
+        session: { provider: "claude", state: "timed_out", error: "secret-code" },
+      })
+      .mockRejectedValueOnce(new Error("secret-code"));
+    show();
+    fireEvent.click(await screen.findByText("重新登录"));
+    expect((await screen.findByRole("alert")).textContent).toContain("登录超时");
+    fireEvent.click(screen.getByText("重新登录"));
+    expect(await screen.findByText(/未能完成登录/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("secret-code");
+  });
+
+  it("rechecks Codex on focus and ignores responses after Stop checking", async () => {
+    const { show, state, leave } = recovery("codex");
+    show();
+    fireEvent.click(await screen.findByText("重新登录"));
+    await screen.findByText("检查登录状态");
+    expect(state.openRuntimeLogin).toHaveBeenCalledWith("codex");
+    let finish!: (result: RuntimeLoginRecovery) => void;
+    vi.mocked(state.runtimeLoginRecovery).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fireEvent.focus(window);
+    expect(state.runtimeLoginRecovery).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByText("停止检测"));
+    await act(async () => finish({ mode: "official", login: "yes" }));
+    expect(screen.queryByText(/已检测到本机/)).toBeNull();
+    fireEvent.click(screen.getByText("重新登录"));
+    await screen.findByText("检查登录状态");
+    vi.mocked(state.runtimeLoginRecovery).mockResolvedValue({ mode: "official", login: "yes" });
+    fireEvent.focus(window);
+    expect(await screen.findByText(/已检测到本机登录记录/)).toBeTruthy();
+    expect(state.startRuntimeLogin).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it("still reports manual checks after Codex focus detection times out", async () => {
+    const { show, state } = recovery("codex");
+    show();
+    const start = await screen.findByText("重新登录");
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(180_001));
+    expect(screen.getByText(/自动检测已暂停/)).toBeTruthy();
+    fireEvent.focus(window);
+    expect(state.runtimeLoginRecovery).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByText("检查登录状态"));
+    });
+    expect(screen.getByText(/还没检测到/)).toBeTruthy();
+    vi.mocked(state.runtimeLoginRecovery).mockRejectedValueOnce(new Error("authorization-code"));
+    await act(async () => {
+      fireEvent.click(screen.getByText("检查登录状态"));
+    });
+    expect(screen.getByText(/无法检查登录状态/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("authorization-code");
   });
 });

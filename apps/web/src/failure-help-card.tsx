@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentCliJob, AgentCliTool, Invocation } from "@superhive/protocol";
+import { LoginRecovery } from "./login-recovery";
 import { Button } from "./button";
 import { ConfirmPopover } from "./confirm-popover";
 import { CommandSteps, JobStatus, cliPlan, pending, useJobPolling } from "./agent-clis";
@@ -20,12 +21,14 @@ export function FailureHelpCard({
   provider,
   agentName,
   invocation,
+  onSource,
   leave,
 }: {
   help: FailureHelp;
   provider: string | undefined;
   agentName: string;
   invocation?: Invocation | undefined;
+  onSource?: (() => void) | undefined;
   leave?: (() => void) | undefined;
 }) {
   const actions = useDiagnosticsActions();
@@ -77,6 +80,43 @@ export function FailureHelpCard({
         ) : null;
     }
   };
+  if (help.kind === "auth" && (tool === "claude" || tool === "codex")) {
+    const local = actions.local;
+    const agent =
+      invocation?.status === "failed" &&
+      !invocation.resolution &&
+      local?.enabled &&
+      local.canManage &&
+      local.mode === "local"
+        ? actions.loginAgentFor?.(invocation)
+        : undefined;
+    return (
+      <section className="failure-help" aria-label={t("这是什么问题")}>
+        {local && agent?.provider === tool && actions.openRuntimeSettings ? (
+          <LoginRecovery
+            key={JSON.stringify([
+              invocation?.id,
+              invocation?.attempts,
+              agent.id,
+              agent.resolvedProfileId,
+              agent.profilePendingRestart,
+            ])}
+            provider={tool}
+            agent={agent}
+            local={local}
+            settings={then(() => actions.openRuntimeSettings!(tool))}
+            onSource={onSource ?? leave}
+          >
+            {button("logs")}
+          </LoginRecovery>
+        ) : (
+          <p className="failure-help-text">
+            {t("认证失败，请在运行这个 Agent 的电脑上检查接入配置。")}
+          </p>
+        )}
+      </section>
+    );
+  }
   const buttons = help.actions.map(button).filter(Boolean);
   return (
     <section className="failure-help" aria-label={t("这是什么问题")}>
