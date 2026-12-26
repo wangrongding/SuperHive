@@ -168,7 +168,7 @@ export class UpdateCoordinator {
     this.schedule(this.options.firstCheckDelayMs ?? DEFAULT_FIRST_CHECK_DELAY_MS);
   }
 
-  /** 交给网页的新版快照；off 模式下隐藏被动缓存提示（已就绪、手动下载中或手动查到的照常显示） */
+  /** 交给网页的新版快照；off 模式下隐藏被动缓存提示（已就绪、不可中断的安装阶段、手动下载中或手动查到的照常显示） */
   snapshot(): DesktopUpdate | null {
     if (!this.options.enabled) return null;
     const checker = this.options.checker();
@@ -176,8 +176,12 @@ export class UpdateCoordinator {
     if (!info) return null;
     const install = this.options.installer().view(info.version, checker.installPackage());
     if (this.mode === "off" && !this.manualRevealed) {
+      const uncancelableInFlight =
+        (install.state.phase === "downloading" || install.state.phase === "verifying") &&
+        install.state.cancelable === false;
       const keepVisible =
         install.state.phase === "ready" ||
+        uncancelableInFlight ||
         (install.state.phase !== "idle" && install.state.auto !== true);
       if (!keepVisible) return null;
     }
@@ -283,13 +287,19 @@ export class UpdateCoordinator {
     return ok;
   }
 
-  /** 由 UpdateInstaller 状态变更回调通知：记录后台自动下载失败，防循环重试 */
+  /** 由 UpdateInstaller 状态变更回调通知：记录失败以防循环重试（坏包无论自动还是手动都持久化跳过） */
   onInstallerStateChange(version: string | undefined, state: InstallState): void {
-    if (state.phase === "failed" && state.auto && version) {
+    if (state.phase !== "failed" || !version) return;
+    const permanent = PERMANENT_AUTO_FAILURES.has(state.reason);
+    if (permanent) this.rememberAutoSkipped(version);
+    if (state.auto) {
       this.autoFailed.add(version);
-      if (PERMANENT_AUTO_FAILURES.has(state.reason)) this.rememberAutoSkipped(version);
       this.options.log?.(
         `update mode: background download of v${version} failed (${state.reason}); suppressing auto-retry`,
+      );
+    } else if (permanent) {
+      this.options.log?.(
+        `update mode: manual download of v${version} failed (${state.reason}); skipping auto-download`,
       );
     }
   }

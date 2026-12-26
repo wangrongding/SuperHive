@@ -463,16 +463,82 @@ describe("UpdateCoordinator", () => {
     expect(ctx.coordinator.snapshot()?.install.state).toEqual({ phase: "ready" });
   });
 
-  it("Windows 不可取消的校验/安装阶段切离 auto 时不强行中断，等它安全走到 ready", async () => {
+  it("手动下载遇到坏包（checksum/bad-package）也会持久化跳过，切回 auto 不再重复白下；临时网络失败不写入跳过", async () => {
+    const ctx = setup({
+      initialPrefs: { mode: "prompt", autoSkipped: [] },
+      initialInfo: makeInfo("0.9.14"),
+      stale: false,
+    });
+    expect(ctx.coordinator.startManualInstall("0.9.14")).toBe(true);
+    ctx.pending[0]!.reject(new InstallError("bad-package"));
+    await flush();
+    expect(ctx.getPrefs().autoSkipped).toEqual(["0.9.14"]);
+
+    // 重启后以 auto 模式载入同一份持久化跳过记录：不再自动重下坏包 0.9.14
+    const nextSession = setup({
+      initialPrefs: { mode: "auto", autoSkipped: ctx.getPrefs().autoSkipped },
+      initialInfo: makeInfo("0.9.14"),
+      stale: false,
+    });
+    nextSession.coordinator.start();
+    await nextSession.fireNextTimer();
+    expect(nextSession.backend.prepare).not.toHaveBeenCalled();
+
+    // 手动下载遇到临时网络问题不记入 autoSkipped，重启以 auto 模式会照常尝试自动下载
+    const netCtx = setup({
+      initialPrefs: { mode: "prompt", autoSkipped: [] },
+      initialInfo: makeInfo("0.9.15"),
+      stale: false,
+    });
+    expect(netCtx.coordinator.startManualInstall("0.9.15")).toBe(true);
+    netCtx.pending[0]!.reject(new InstallError("network"));
+    await flush();
+    expect(netCtx.getPrefs().autoSkipped).toEqual([]);
+    const nextNetSession = setup({
+      initialPrefs: { mode: "auto", autoSkipped: netCtx.getPrefs().autoSkipped },
+      initialInfo: makeInfo("0.9.15"),
+      stale: false,
+    });
+    nextNetSession.coordinator.start();
+    await nextNetSession.fireNextTimer();
+    expect(nextNetSession.backend.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows 不可取消的校验/安装与兜底阶段切到 off 时不中断且保持可见，直至走到 ready 或失败收起", async () => {
     const ctx = setup({ initialInfo: makeInfo("0.9.14"), stale: false });
     ctx.coordinator.start();
     await ctx.fireNextTimer();
     ctx.hooks().verifying({ cancelable: false });
     ctx.coordinator.setMode("off");
     expect(ctx.hooks().signal.aborted).toBe(false);
+    // 不可中断阶段在 off 快照里仍保持可见，避免闪烁消失再突然出现
+    expect(ctx.coordinator.snapshot()?.install.state).toEqual({
+      phase: "verifying",
+      cancelable: false,
+      auto: true,
+    });
     ctx.pending[0]!.resolve();
     await flush();
     expect(ctx.coordinator.snapshot()?.install.state).toEqual({ phase: "ready", auto: true });
+
+    // 兜底下载阶段（fallback=true, cancelable=false）切到 off 同样保持可见；若最终失败则安静收起
+    const fb = setup({ initialInfo: makeInfo("0.9.15"), stale: false });
+    fb.coordinator.start();
+    await fb.fireNextTimer();
+    fb.hooks().fallback?.();
+    fb.coordinator.setMode("off");
+    expect(fb.hooks().signal.aborted).toBe(false);
+    expect(fb.coordinator.snapshot()?.install.state).toEqual({
+      phase: "downloading",
+      received: 0,
+      total: 0,
+      cancelable: false,
+      fallback: true,
+      auto: true,
+    });
+    fb.pending[0]!.reject(new InstallError("network"));
+    await flush();
+    expect(fb.coordinator.snapshot()).toBeNull();
   });
 
   it("自动检查在途时用户切到 off，检查返回后不触发后台下载、也不再排下一次定时器", async () => {
