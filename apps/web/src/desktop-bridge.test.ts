@@ -156,6 +156,24 @@ describe("desktopBridge", () => {
     expect(broken && ("whatsNew" in broken || "seenWhatsNew" in broken)).toBe(false);
   });
 
+  it("keeps the auto-update mode methods only when all three are functions", () => {
+    const base = { get: fn, open: fn, dismiss: fn, onChange: fn };
+    const full = { ...base, getSettings: fn, setMode: fn, onSettingsChange: fn };
+    expect(
+      desktopBridge({ version: 1, platform: "darwin", terminal, updates: full })?.updates,
+    ).toBe(full);
+    const partial = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      updates: { ...base, getSettings: fn, setMode: fn },
+    })?.updates;
+    expect(partial?.get).toBe(fn);
+    expect(partial && "getSettings" in partial).toBe(false);
+    expect(partial && "setMode" in partial).toBe(false);
+    expect(partial && "onSettingsChange" in partial).toBe(false);
+  });
+
   it("drops only a malformed LAN access API", () => {
     const lan = { get: fn, set: fn, firewall: fn, onChange: fn };
     expect(desktopBridge({ version: 1, platform: "win32", terminal, lan })?.lan).toBe(lan);

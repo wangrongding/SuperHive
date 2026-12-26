@@ -18,6 +18,8 @@ export type UpdateCenterState = {
   desktopDialog: boolean;
   /** 进度卡片被「—」收起到状态栏了 */
   cardCollapsed: boolean;
+  /** 后台自动下载卡片默认静默不弹出；只有用户点开入口或「检查更新」后才展开 */
+  autoCardExpanded: boolean;
   /** 刚在这个页面里「忽略这个版本」的桌面端版本：等桌面端回话前入口先收起 */
   desktopDismissed: string | undefined;
   /** 网页版（npm）检查更新：NpmUpdateEntry 挂着时才有 */
@@ -32,6 +34,7 @@ const initial: UpdateCenterState = {
   notice: undefined,
   desktopDialog: false,
   cardCollapsed: false,
+  autoCardExpanded: false,
   desktopDismissed: undefined,
   npmCheck: undefined,
   slot: null,
@@ -94,11 +97,18 @@ export function closeDesktopUpdateDialog() {
 
 /** 展开进度卡片（开始更新、点状态栏里的进度、下载完成或失败时） */
 export function expandUpdateCard() {
-  if (state.cardCollapsed) update({ cardCollapsed: false });
+  if (state.cardCollapsed || !state.autoCardExpanded)
+    update({ cardCollapsed: false, autoCardExpanded: true });
 }
 
 export function collapseUpdateCard() {
-  if (!state.cardCollapsed) update({ cardCollapsed: true });
+  if (!state.cardCollapsed || state.autoCardExpanded)
+    update({ cardCollapsed: true, autoCardExpanded: false });
+}
+
+/** 切到新版本开始后台自动下载时恢复静默状态，避免自动弹出卡片 */
+export function resetAutoCardExpanded() {
+  if (state.autoCardExpanded) update({ autoCardExpanded: false });
 }
 
 export function setDesktopDismissed(version: string | undefined) {

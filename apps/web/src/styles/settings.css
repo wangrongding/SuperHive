@@ -759,14 +759,21 @@
   overflow-wrap: anywhere;
 }
 
-.network-proxy-restart {
+.network-proxy-restart,
+.desktop-update-settings-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.network-proxy-restart .settings-note {
+.desktop-update-settings-footer {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.network-proxy-restart .settings-note,
+.desktop-update-settings-footer .settings-note {
   margin: 0;
 }
 

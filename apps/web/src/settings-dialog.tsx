@@ -37,6 +37,7 @@ import { playNotificationTone, type BrowserNotificationPermission } from "./brow
 import { KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
 import { NearbySettingsGroup } from "./nearby";
 import { DesktopAutostartGroup } from "./desktop-autostart";
+import { DesktopUpdateSettingsGroup } from "./desktop-update-settings";
 import { DataUsageSettingsGroup } from "./room-storage";
 import { TelemetrySettingsGroup } from "./telemetry";
 import { ownerDevicesIntro } from "./owner-devices-dialog";
@@ -598,6 +599,7 @@ export function SettingsDialog({
                 <NetworkProxySettingsGroup local={local} />
                 <DataUsageSettingsGroup local={local} />
                 <DesktopAutostartGroup />
+                <DesktopUpdateSettingsGroup onCheckUpdates={closeSettings} />
                 {nearby && (
                   <NearbySettingsGroup
                     base={nearby.base}

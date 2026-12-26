@@ -705,6 +705,75 @@ describe("StatusBar", () => {
       fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
       await waitFor(() => expect(updateCenter().notice?.text).toBe("已是最新版本 0.4.9"));
       expect(checkNow).toHaveBeenCalledOnce();
+      // 老版本桌面端没有自动更新设置接口：不显示自动更新模式单选组
+      expect(screen.queryByRole("radiogroup", { name: "自动更新" })).toBeNull();
+    });
+
+    it("桌面端版本弹层里可直接切换三档自动更新模式，且关掉自动更新后仍可手动检查", async () => {
+      const fn = vi.fn();
+      let currentMode: "auto" | "prompt" | "off" = "auto";
+      const settingsListeners = new Set<
+        (settings: {
+          supported: boolean;
+          mode: "auto" | "prompt" | "off";
+          canAutoDownload: boolean;
+        }) => void
+      >();
+      const setMode = vi.fn(async (mode: "auto" | "prompt" | "off") => {
+        currentMode = mode;
+        const next = { supported: true, mode, canAutoDownload: true };
+        for (const listener of settingsListeners) listener(next);
+        return next;
+      });
+      const checkNow = vi.fn(async () => ({ status: "latest" as const, currentVersion: "0.9.13" }));
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: Object.fromEntries(
+          ["create", "write", "resize", "kill", "onData", "onExit", "onNewRequest"].map((name) => [
+            name,
+            fn,
+          ]),
+        ),
+        updates: {
+          get: vi.fn(async () => null),
+          open: fn,
+          dismiss: fn,
+          onChange: vi.fn(() => () => undefined),
+          checkNow,
+          getSettings: vi.fn(async () => ({
+            supported: true,
+            mode: currentMode,
+            canAutoDownload: true,
+          })),
+          setMode,
+          onSettingsChange: vi.fn((listener) => {
+            settingsListeners.add(listener);
+            return () => settingsListeners.delete(listener);
+          }),
+        },
+      };
+      renderBar();
+      open();
+      const group = await screen.findByRole("radiogroup", { name: "自动更新" });
+      expect(
+        within(group)
+          .getByRole("radio", { name: /自动下载更新（推荐）/ })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      fireEvent.click(within(group).getByRole("radio", { name: /关闭自动更新/ }));
+      expect(setMode).toHaveBeenCalledWith("off");
+      await waitFor(() =>
+        expect(
+          within(group)
+            .getByRole("radio", { name: /关闭自动更新/ })
+            .getAttribute("aria-checked"),
+        ).toBe("true"),
+      );
+      // 关掉自动更新后，底部的手动「检查更新」仍可用
+      fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+      await waitFor(() => expect(updateCenter().notice?.text).toBe("已是最新版本 0.9.13"));
+      expect(checkNow).toHaveBeenCalledOnce();
     });
   });
 

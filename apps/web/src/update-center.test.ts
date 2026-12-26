@@ -5,6 +5,7 @@ import {
   dismissUpdateNotice,
   expandUpdateCard,
   registerNpmUpdateCheck,
+  resetAutoCardExpanded,
   resetUpdateCenter,
   showUpdateNotice,
   updateCenter,
@@ -35,11 +36,16 @@ describe("update center", () => {
     expect(updateCenter().notice).toBeUndefined();
   });
 
-  it("进度卡片收起 / 展开；网页版检查只认最后注册的那一个", () => {
+  it("进度卡片收起 / 展开与后台自动下载展开态；网页版检查只认最后注册的那一个", () => {
+    expect(updateCenter().autoCardExpanded).toBe(false);
     collapseUpdateCard();
     expect(updateCenter().cardCollapsed).toBe(true);
+    expect(updateCenter().autoCardExpanded).toBe(false);
     expandUpdateCard();
     expect(updateCenter().cardCollapsed).toBe(false);
+    expect(updateCenter().autoCardExpanded).toBe(true);
+    resetAutoCardExpanded();
+    expect(updateCenter().autoCardExpanded).toBe(false);
     const a = vi.fn(async () => undefined);
     const b = vi.fn(async () => undefined);
     const offA = registerNpmUpdateCheck(a);

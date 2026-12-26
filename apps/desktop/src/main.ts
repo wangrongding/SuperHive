@@ -76,6 +76,7 @@ import {
   type TerminalLayoutAction,
   type TakeoverRequest,
   type UpdateCheckNowResult,
+  type UpdateSettings,
 } from "./ipc-contract.js";
 import { imageContextMenu } from "./image-context-menu.js";
 import { PagePrompts } from "./page-prompts.js";
@@ -178,6 +179,7 @@ import {
 import { createMacUpdater } from "./mac-update.js";
 import { appendLogLine, createWindowsUpdater } from "./win-update.js";
 import { UpdateInstaller, type DesktopUpdate, type InstallBackend } from "./update-install.js";
+import { loadUpdatePrefs, saveUpdatePrefs, UpdateCoordinator } from "./update-mode.js";
 import {
   classifyNetworkError,
   createLauncherPlanLoader,
@@ -569,11 +571,12 @@ function runApp(): void {
 
   // ---------- 检查新版、应用内更新 ----------
   // 打包后的正式版才查；开发时设 SUPERHIVE_DESKTOP_UPDATE_CHECK=1 也查，设 0 一律不查
+  const updateCheckDisabledByEnv = process.env.SUPERHIVE_DESKTOP_UPDATE_CHECK === "0";
   const updateCheckEnabled =
     process.env.SUPERHIVE_DESKTOP_UPDATE_CHECK === "1" ||
-    (app.isPackaged && process.env.SUPERHIVE_DESKTOP_UPDATE_CHECK !== "0");
+    (app.isPackaged && !updateCheckDisabledByEnv);
   let updates: UpdateChecker | undefined;
-  let updateTimer: NodeJS.Timeout | undefined;
+  let coordinator: UpdateCoordinator | undefined;
   /**
    * 更新后右下角「已更新到 x」卡片的客户端那一半（见 whats-new.ts）：和检查更新一样只在正式版上做。
    * 启动时（开窗口之前）就看是不是第一次装，第一次装的这一版不出
@@ -637,11 +640,15 @@ function runApp(): void {
     return updates;
   };
   /** 应用内更新只在打包后的正式版上做：开发版没有 .app / Update.exe 可替换 */
+  let resolvedBackend: InstallBackend | undefined;
+  let backendResolved = false;
   const installBackend = (): InstallBackend | undefined => {
+    if (backendResolved) return resolvedBackend;
+    backendResolved = true;
     if (!app.isPackaged) return undefined;
     if (process.platform === "darwin" && process.arch === "arm64") {
       const updatesDir = path.join(app.getPath("userData"), "updates");
-      return createMacUpdater({
+      resolvedBackend = createMacUpdater({
         exePath: process.execPath,
         pid: process.pid,
         workDir: path.join(updatesDir, "work"),
@@ -654,9 +661,10 @@ function runApp(): void {
           app.quit();
         },
       });
+      return resolvedBackend;
     }
     if (process.platform === "win32" && process.arch === "x64") {
-      return createWindowsUpdater({
+      resolvedBackend = createWindowsUpdater({
         execPath: process.execPath,
         updater: () => autoUpdater,
         fetch: (url, init) => updateNetwork().fetch(url, init),
@@ -673,6 +681,7 @@ function runApp(): void {
           };
         },
       });
+      return resolvedBackend;
     }
     return undefined;
   };
@@ -680,6 +689,7 @@ function runApp(): void {
   const updateInstaller = (): UpdateInstaller => {
     installer ??= new UpdateInstaller({
       backend: installBackend(),
+      onStateChange: (version, state) => coordinator?.onInstallerStateChange(version, state),
       onChange: () => pushUpdate(),
       proxy: () => network?.current(),
     });
@@ -716,15 +726,30 @@ function runApp(): void {
     });
     return gate;
   };
-  /** 交给网页的新版信息：检查结果 + 应用内更新的状态（含等 Agent 做完再重启） */
-  const updateSnapshot = (): DesktopUpdate | null => {
-    const checker = updateChecker();
-    const info = checker.current();
-    if (!info) return null;
-    const install = updateInstaller().view(info.version, checker.installPackage());
-    const restart = install.state.phase === "ready" ? gate?.view() : undefined;
-    return { ...info, install: restart ? { ...install, restart } : install };
+  const updateModeFile = () => path.join(app.getPath("userData"), "desktop-update-mode.json");
+  const updateCoordinator = (): UpdateCoordinator => {
+    coordinator ??= new UpdateCoordinator({
+      enabled: updateCheckEnabled,
+      disabledReason: updateCheckDisabledByEnv ? "disabled" : "dev",
+      unsupportedMessage: () => t("updateModeUnsupported"),
+      checker: updateChecker,
+      installer: updateInstaller,
+      installUnavailableReason: () => {
+        const backend = installBackend();
+        return backend ? backend.unavailableReason() : "not-installed";
+      },
+      restartWait: () => gate?.view(),
+      loadPrefs: () => loadUpdatePrefs(updateModeFile()),
+      savePrefs: (prefs) => saveUpdatePrefs(updateModeFile(), prefs),
+      onUpdateChange: () => pushUpdate(),
+      onSettingsChange: () => pushUpdateSettings(),
+      log: updateLog,
+      firstCheckDelayMs: UPDATE_FIRST_CHECK_DELAY_MS,
+    });
+    return coordinator;
   };
+  /** 交给网页的新版信息：检查结果 + 应用内更新的状态（含等 Agent 做完再重启） */
+  const updateSnapshot = (): DesktopUpdate | null => updateCoordinator().snapshot();
   let lastSentUpdate: string | undefined;
   /** 把当前新版信息和安装进度告诉主窗口里的网页（和上次一样就不发） */
   const pushUpdate = () => {
@@ -736,23 +761,14 @@ function runApp(): void {
     lastSentUpdate = key;
     contents.send(IPC.updateChanged, snapshot);
   };
-  const scheduleUpdateCheck = (delay: number) => {
-    clearTimeout(updateTimer);
-    updateTimer = setTimeout(() => {
-      void updateChecker()
-        .check()
-        .then(() => pushUpdate())
-        .catch(() => undefined)
-        .finally(() => scheduleUpdateCheck(updateChecker().msUntilNextCheck() || 60 * 60 * 1000));
-    }, delay);
+  const pushUpdateSettings = (settings: UpdateSettings = updateCoordinator().settings()) => {
+    const contents = mainContents();
+    if (!allowedOrigin || !contents || contents.isDestroyed()) return;
+    contents.send(IPC.updateSettingsChanged, settings);
   };
-  /** 「下载并更新」：只认当前正在提示的版本，要下载的包由主进程自己从检查结果里挑 */
-  const startInstall = (version: unknown): boolean => {
-    const checker = updateChecker();
-    const info = checker.current();
-    if (!info || info.version !== version) return false;
-    return updateInstaller().start(checker.installPackage());
-  };
+  /** 「下载并更新」：只认当前可见的版本，要下载的包由主进程自己从检查结果里挑 */
+  const startInstall = (version: unknown): boolean =>
+    updateCoordinator().startManualInstall(version);
   ipcMain.handle(IPC.updateGet, (event) => {
     if (!trusted(event)) throw new Error("Forbidden");
     if (!updateCheckEnabled) return null;
@@ -763,16 +779,14 @@ function runApp(): void {
   ipcMain.handle(IPC.updateOpen, (event, target: unknown) => {
     if (!trusted(event) || !updateCheckEnabled) return false;
     // 地址只从主进程自己的检查结果里取，网页传什么都不会被当成地址
-    const url = updateChecker().urlFor(target);
+    const url = updateCoordinator().urlFor(target);
     if (!isAllowedReleaseUrl(url)) return false;
     void shell.openExternal(url);
     return true;
   });
   ipcMain.handle(IPC.updateDismiss, (event, version: unknown) => {
     if (!trusted(event) || !updateCheckEnabled) return false;
-    const ok = updateChecker().dismiss(version);
-    if (ok) pushUpdate();
-    return ok;
+    return updateCoordinator().dismiss(version);
   });
   // 客户端更新到了哪一版、还没看过：网页在右下角出「已更新到 x」（和 Hive 那边的合成一张）
   ipcMain.handle(IPC.updateWhatsNew, (event) => {
@@ -787,10 +801,18 @@ function runApp(): void {
     if (!trusted(event) || !updateCheckEnabled) return false;
     return startInstall(version);
   });
-  // 「取消」下载：回到「有新版本」，下了一半的文件删掉
+  // 「取消」下载：回到「有新版本」，下了一半的文件删掉，且本版不再自动下载
   ipcMain.handle(IPC.updateCancel, (event) => {
     if (!trusted(event) || !updateCheckEnabled) return false;
-    return installer?.cancel() ?? false;
+    return updateCoordinator().cancelInstall();
+  });
+  ipcMain.handle(IPC.updateSettingsGet, (event): UpdateSettings => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return updateCoordinator().settings();
+  });
+  ipcMain.handle(IPC.updateSettingsSet, (event, mode: unknown): UpdateSettings => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return updateCoordinator().setMode(mode);
   });
   ipcMain.handle(
     IPC.updateRestart,
@@ -876,12 +898,7 @@ function runApp(): void {
     });
   });
   /** 人主动检查（菜单、网页按钮）：马上查，忽略过的版本重新提示，并把结果推给网页 */
-  const manualUpdateCheck = async () => {
-    const checker = updateChecker();
-    const info = await checker.checkNow().catch(() => null);
-    pushUpdate();
-    return { checker, info };
-  };
+  const manualUpdateCheck = () => updateCoordinator().checkNow();
   // 网页状态栏「检查更新」：结果由网页在右下角提示，不弹系统对话框
   ipcMain.handle(IPC.updateCheckNow, async (event): Promise<UpdateCheckNowResult> => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -3771,7 +3788,7 @@ function runApp(): void {
       clean("storage", () => allWebContents.fromId(id)?.close());
     for (const window of [...remoteWindows.values()])
       if (!window.isDestroyed()) clean("remote", () => window.destroy());
-    clearTimeout(updateTimer);
+    clean("updateCoordinator", () => coordinator?.dispose());
     clearInterval(externalTimer);
     if (tray && !tray.isDestroyed()) clean("tray", () => tray?.destroy());
     tray = undefined;
@@ -3929,7 +3946,7 @@ function runApp(): void {
     if (updateCheckEnabled) {
       // 清掉上次下载了但没换上的临时文件（Mac 暂存在 .app 旁边的目录）
       updateInstaller().cleanup();
-      scheduleUpdateCheck(UPDATE_FIRST_CHECK_DELAY_MS);
+      updateCoordinator().start();
     }
   });
 }

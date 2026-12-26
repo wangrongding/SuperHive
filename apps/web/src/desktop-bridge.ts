@@ -107,7 +107,8 @@ export type DesktopInstallState =
    * cancelable=能不能取消（老版本桌面端没有这两项）；
    * stalled=网络卡住了：好几秒没收到数据，或者连接断了正在等着重试（接着下），收到数据就去掉（老版本桌面端没有）；
    * 没数据时 bytesPerSecond 会降到 0；
-   * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel，只认系统代理）：没有进度、不能取消
+   * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel，只认系统代理）：没有进度、不能取消；
+   * auto=由自动更新模式在后台静默发起（下载中和失败时不自动弹打扰卡片）
    */
   | {
       phase: "downloading";
@@ -117,12 +118,19 @@ export type DesktopInstallState =
       cancelable?: boolean;
       stalled?: true;
       fallback?: true;
+      auto?: true;
     }
   /** cancelable=false：Windows 在装，不能中断 */
-  | { phase: "verifying"; cancelable?: boolean }
-  | { phase: "ready" }
-  /** 网络、代理问题失败时带上当时走的代理；fallback=也改用系统自带的下载方式试过，同样没成功 */
-  | { phase: "failed"; reason: DesktopInstallFailure; proxy?: DesktopProxyView; fallback?: true };
+  | { phase: "verifying"; cancelable?: boolean; auto?: true }
+  | { phase: "ready"; auto?: true }
+  /** 网络、代理问题失败时带上当时走的代理；fallback=也改用系统自带的下载方式试过，同样没成功；auto=后台自动下载失败 */
+  | {
+      phase: "failed";
+      reason: DesktopInstallFailure;
+      proxy?: DesktopProxyView;
+      fallback?: true;
+      auto?: true;
+    };
 
 /**
  * 已下载好、点了「重启以更新」但有本机 Agent 在执行任务：waiting=在等它们做完，做完自动重启；
@@ -165,6 +173,18 @@ export type DesktopUpdateCheckResult = {
   retryAt?: number;
 };
 
+/** 自动更新模式：auto=后台静默下载、重启或退出/打开时安装；prompt=仅检查并提示；off=关闭自动检查 */
+export type DesktopUpdateMode = "auto" | "prompt" | "off";
+
+/** 桌面端自动更新设置状态（和 apps/desktop/src/ipc-contract.ts 的 UpdateSettings 一致） */
+export type DesktopUpdateSettings = {
+  supported: boolean;
+  reason?: "dev" | "disabled";
+  mode: DesktopUpdateMode;
+  canAutoDownload: boolean;
+  autoDownloadReason?: DesktopInstallFailure;
+};
+
 /** 新版提示：打开下载地址或发布页时网页只说打开哪个，地址由桌面端自己取 */
 export type DesktopUpdatesApi = {
   get(): Promise<DesktopUpdateInfo | null>;
@@ -185,6 +205,10 @@ export type DesktopUpdatesApi = {
   whatsNew?(): Promise<string | null>;
   /** 「已更新到 x」看过了（点 × 或展开） */
   seenWhatsNew?(version: string): Promise<boolean>;
+  /** 自动更新模式设置（老版本桌面端没有这三项，设置页与状态栏隐藏自动更新模式选择） */
+  getSettings?(): Promise<DesktopUpdateSettings>;
+  setMode?(mode: DesktopUpdateMode): Promise<DesktopUpdateSettings>;
+  onSettingsChange?(listener: (settings: DesktopUpdateSettings) => void): () => void;
 };
 
 /** 远程房间子会话的状态枚举（见 apps/desktop/src/remote-rooms.ts 的 REMOTE_SESSION_STATUSES） */
@@ -1004,6 +1028,17 @@ export function desktopBridge(
     const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
     delete cleaned.whatsNew;
     delete cleaned.seenWhatsNew;
+    return desktopBridge({ ...value, updates: cleaned });
+  }
+  const updateSettingsMethods = ["getSettings", "setMode", "onSettingsChange"] as const;
+  if (
+    updates &&
+    updateSettingsMethods.some((name) => name in updates) &&
+    updateSettingsMethods.some((name) => typeof updates[name] !== "function")
+  ) {
+    // 自动更新模式的三个方法要一起在：缺了或形状不对就都去掉，不显示自动更新模式选择
+    const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
+    for (const name of updateSettingsMethods) delete cleaned[name];
     return desktopBridge({ ...value, updates: cleaned });
   }
   const remote = value.remote as Partial<DesktopRemoteApi> | undefined;

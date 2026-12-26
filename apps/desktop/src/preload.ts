@@ -9,6 +9,7 @@ import {
   IPC,
   RESTART_CHOICES,
   TERMINAL_LAYOUT_ACTIONS,
+  UPDATE_MODES,
   UPDATE_OPEN_TARGETS,
   PAGE_PROMPT_RESULTS,
   type PagePromptResult,
@@ -19,7 +20,9 @@ import {
   type TerminalLayoutAction,
   type TerminalSessionInfo,
   type UpdateCheckNowResult,
+  type UpdateMode,
   type UpdateOpenTarget,
+  type UpdateSettings,
   type BringAgentRequest,
   type JoinInspectView,
   type JoinRequest,
@@ -139,6 +142,15 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       cancelRestart: (): Promise<boolean> => ipcRenderer.invoke(IPC.updateCancelRestart),
       /** 「检查更新」：马上查一次；有新版时详情照常从 onChange 推过来 */
       checkNow: (): Promise<UpdateCheckNowResult> => ipcRenderer.invoke(IPC.updateCheckNow),
+      /** 自动更新模式设置：读、改、监听变化（自动下载 / 仅提示 / 关闭） */
+      getSettings: (): Promise<UpdateSettings> => ipcRenderer.invoke(IPC.updateSettingsGet),
+      setMode: (mode: UpdateMode): Promise<UpdateSettings> =>
+        ipcRenderer.invoke(IPC.updateSettingsSet, UPDATE_MODES.includes(mode) ? mode : ""),
+      onSettingsChange: (listener: (settings: UpdateSettings) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, settings: UpdateSettings) => listener(settings);
+        ipcRenderer.on(IPC.updateSettingsChanged, handler);
+        return () => ipcRenderer.removeListener(IPC.updateSettingsChanged, handler);
+      },
       onChange: (listener: (info: DesktopUpdate | null) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, info: DesktopUpdate | null) => listener(info);
         ipcRenderer.on(IPC.updateChanged, handler);
