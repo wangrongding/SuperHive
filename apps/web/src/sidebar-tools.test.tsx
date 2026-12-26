@@ -6,6 +6,7 @@ import { MIN_TOOL_SLOT_WIDTH, SidebarToolsBar, visibleToolCount } from "./sideba
 
 type ResizeObserverStub = {
   fire: (width: number) => void;
+  observerCount: () => number;
   restore: () => void;
 };
 
@@ -14,6 +15,7 @@ function stubToolbarWidth(initialWidth: number): ResizeObserverStub {
   let width = initialWidth;
   let callback: ResizeObserverCallback | undefined;
   let observed: Element | undefined;
+  let created = 0;
   const OriginalRO = globalThis.ResizeObserver;
   const rectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
@@ -34,6 +36,7 @@ function stubToolbarWidth(initialWidth: number): ResizeObserverStub {
 
   class FakeResizeObserver {
     constructor(cb: ResizeObserverCallback) {
+      created += 1;
       callback = cb;
     }
     observe(target: Element) {
@@ -62,6 +65,9 @@ function stubToolbarWidth(initialWidth: number): ResizeObserverStub {
           );
         });
       }
+    },
+    observerCount() {
+      return created;
     },
     restore() {
       rectSpy.mockRestore();
@@ -318,10 +324,12 @@ describe("SidebarToolsBar 响应式方案二 + 方案三", () => {
         window.removeEventListener("keydown", onWindowKeyDown);
       }
 
-      // 点外部关闭
+      // 点外部关闭（捕获 pointerdown，兼容触屏与长按监听）
       fireEvent.click(more);
+      const openedMenu = screen.getByRole("menu");
+      fireEvent.pointerDown(openedMenu);
       expect(screen.getByRole("menu")).toBeTruthy();
-      fireEvent.mouseDown(document.body);
+      fireEvent.pointerDown(document.body);
       expect(screen.queryByRole("menu")).toBeNull();
 
       // 弹层开着时拖宽侧栏到 260px（内宽 244px）：自动展开回 5 格并收起弹层
@@ -332,6 +340,132 @@ describe("SidebarToolsBar 响应式方案二 + 方案三", () => {
       expect(screen.queryByRole("button", { name: /^更多工具/ })).toBeNull();
       expect(screen.getByRole("button", { name: "连接 IM" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "连接器，1 个需要处理" })).toBeTruthy();
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("打开「更多」后点同排直出按钮（含指针与键盘激活）会先收起「更多」弹层", () => {
+    const openProgress = vi.fn();
+    const openIncidents = vi.fn();
+    const ro = stubToolbarWidth(204);
+    try {
+      render(
+        <SidebarToolsBar
+          {...baseProps({
+            incidentEntry: { count: 1, open: openIncidents },
+            openProgress,
+          })}
+        />,
+      );
+      const more = screen.getByRole("button", { name: "更多工具" });
+      const progress = screen.getByRole("button", { name: "所有房间的进展" });
+      const incidents = screen.getByRole("button", { name: "故障，1 条待处理" });
+
+      // 指针按下同排直出按钮即关闭「更多」弹层，避免滞留在大面板/弹窗背后
+      fireEvent.click(more);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      fireEvent.pointerDown(progress);
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.click(progress);
+      expect(openProgress).toHaveBeenCalledWith(progress);
+
+      // 键盘激活（仅触发 click、无 pointerdown）同样关闭「更多」弹层
+      fireEvent.click(more);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      fireEvent.click(incidents);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(openIncidents).toHaveBeenCalledWith(incidents);
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("存在上层 dialog / sheet-panel 或输入法组合期时，Esc 不被「更多」截胡也不抢焦点", () => {
+    const ro = stubToolbarWidth(204);
+    try {
+      render(<SidebarToolsBar {...baseProps()} />);
+      const more = screen.getByRole("button", { name: "更多工具" });
+      const upperEscape = vi.fn();
+      const onWindowKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") upperEscape(event);
+      };
+      window.addEventListener("keydown", onWindowKeyDown);
+      try {
+        fireEvent.click(more);
+        expect(screen.getByRole("menu")).toBeTruthy();
+
+        // 上层 sheet-panel 打开时让位给面板，不关「更多」也不抢焦点
+        const sheet = document.createElement("div");
+        sheet.className = "sheet-panel";
+        const sheetInput = document.createElement("button");
+        sheet.append(sheetInput);
+        document.body.append(sheet);
+        sheetInput.focus();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(upperEscape).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("menu")).toBeTruthy();
+        expect(document.activeElement).toBe(sheetInput);
+        sheet.remove();
+
+        // 上层 dialog[open] 同理让位
+        const dialog = document.createElement("dialog");
+        dialog.setAttribute("open", "");
+        document.body.append(dialog);
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(upperEscape).toHaveBeenCalledTimes(2);
+        expect(screen.getByRole("menu")).toBeTruthy();
+        dialog.remove();
+
+        // 输入法组合期（isComposing）同样不拦截
+        fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+        expect(upperEscape).toHaveBeenCalledTimes(3);
+        expect(screen.getByRole("menu")).toBeTruthy();
+      } finally {
+        window.removeEventListener("keydown", onWindowKeyDown);
+      }
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("仅更新计数或传入新的 incidentEntry 引用重渲染时不重建 ResizeObserver", () => {
+    const ro = stubToolbarWidth(204);
+    try {
+      const { rerender } = render(
+        <SidebarToolsBar
+          {...baseProps({
+            incidentEntry: { count: 1, open: vi.fn() },
+            connectorIssues: 1,
+          })}
+        />,
+      );
+      expect(ro.observerCount()).toBe(1);
+
+      // 模拟 App 每次渲染传入新对象字面量与变动计数：不应重建 observer
+      rerender(
+        <SidebarToolsBar
+          {...baseProps({
+            incidentEntry: { count: 2, open: vi.fn() },
+            scheduleCounts: { pending: 3, attention: 1 },
+            progressCounts: { blocked: 2, inProgress: 4 },
+            connectorIssues: 5,
+          })}
+        />,
+      );
+      rerender(
+        <SidebarToolsBar
+          {...baseProps({
+            incidentEntry: { count: 3, open: vi.fn() },
+            connectorIssues: 0,
+          })}
+        />,
+      );
+      expect(ro.observerCount()).toBe(1);
+
+      // 真正增减入口或切换语言导致标签变化时才重新挂载
+      rerender(<SidebarToolsBar {...baseProps({ incidentEntry: undefined })} />);
+      expect(ro.observerCount()).toBe(2);
     } finally {
       ro.restore();
     }

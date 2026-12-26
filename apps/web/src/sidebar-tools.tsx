@@ -263,14 +263,14 @@ export function SidebarToolsBar({
     setImDialogOpen,
   ]);
 
-  const captions = useMemo(() => tools.map((tool) => tool.caption), [tools]);
-  const captionsKey = captions.join("\0");
+  const captionsKey = tools.map((tool) => tool.caption).join("\0");
   const moreLabel = t("更多");
   const [visibleCount, setVisibleCount] = useState(tools.length);
 
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav) return;
+    const captions = captionsKey ? captionsKey.split("\0") : [];
     let disposed = false;
     const recompute = (observedWidth?: number) => {
       if (disposed) return;
@@ -315,7 +315,7 @@ export function SidebarToolsBar({
       observer?.disconnect();
       window.removeEventListener("resize", onResize);
     };
-  }, [captions, captionsKey, locale, moreLabel]);
+  }, [captionsKey, locale, moreLabel]);
 
   const clampedVisible = Math.min(visibleCount, tools.length);
   const directTools = tools.slice(0, clampedVisible);
@@ -329,20 +329,31 @@ export function SidebarToolsBar({
 
   useEffect(() => {
     if (!moreOpen) return;
-    const closeOnOutside = (event: MouseEvent) => {
-      if (!navRef.current?.contains(event.target as Node)) setMoreOpen(false);
+    const closeOnOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      // 只放行「更多」按钮本身和弹层内部；点同排直出按钮或页内其它区域均关闭弹层
+      if (moreButtonRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setMoreOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      // 上层已有弹窗或大面板打开时让位给它们处理 Esc，不截胡也不抢焦点
+      if (
+        document.querySelector("dialog[open], [aria-modal='true'], .app-dialog-layer, .sheet-panel")
+      ) {
+        return;
+      }
       // 仅关闭「更多」弹层并把焦点还给「更多」按钮，不连带关掉移动端侧栏抽屉
+      event.preventDefault();
       event.stopImmediatePropagation();
       setMoreOpen(false);
       returnFocus(moreButtonRef.current);
     };
-    document.addEventListener("mousedown", closeOnOutside);
+    document.addEventListener("pointerdown", closeOnOutside, true);
     window.addEventListener("keydown", closeOnEscape, true);
     return () => {
-      document.removeEventListener("mousedown", closeOnOutside);
+      document.removeEventListener("pointerdown", closeOnOutside, true);
       window.removeEventListener("keydown", closeOnEscape, true);
     };
   }, [moreOpen]);
@@ -410,7 +421,10 @@ export function SidebarToolsBar({
           name={tool.name}
           detail={tool.detail}
           count={tool.count}
-          onClick={tool.onClick}
+          onClick={(trigger) => {
+            if (moreOpen) setMoreOpen(false);
+            tool.onClick(trigger);
+          }}
         />
       ))}
       {overflowTools.length > 0 && (
