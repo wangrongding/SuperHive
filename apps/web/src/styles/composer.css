@@ -652,7 +652,7 @@
 }
 
 /* 手机、平板只用手指时：输入框底部的小按钮放大一档，好点 */
-@media (hover: none) and (pointer: coarse) {
+@media (any-hover: none) and (pointer: coarse) {
   .composer-tool {
     height: 36px;
     min-width: 36px;

@@ -951,7 +951,7 @@
 }
 
 /* 触屏的「更多」菜单包含引用、复制、提及和撤回等操作。给正文留足宽度。 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .message-actions {
     height: 24px;
     opacity: 1;
@@ -1129,7 +1129,7 @@
   }
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .question-options .question-option {
     min-height: 44px;
   }

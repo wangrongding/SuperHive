@@ -181,7 +181,7 @@
 }
 
 /* 触屏上选择圈始终可见 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .select-indicator {
     opacity: 1;
   }

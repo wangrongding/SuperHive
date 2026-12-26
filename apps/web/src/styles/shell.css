@@ -207,12 +207,12 @@
 
 /* 最右边那个（连接器）从角标的左边缘往右只剩 22.5px：按钮里 16px 加侧栏内边距 8px，再扣掉外圈 1.5px。
    一位数、两位数照旧；长到 99+ 时整体往左让出多的那一点（translate 的百分比按角标自己的宽算），不被侧栏边裁掉。
-   触屏上格子宽，用不着让，见下面 hover: none 那段 */
+   桌面与触屏均保持单行 5 格，最右格统一保留此防裁切偏移 */
 .sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
   translate: min(0px, calc(22px - 100%));
 }
 
-/* 工具固定在房间列表下方，桌面和触屏都保留文字。 */
+/* 工具固定在房间列表下方，桌面和触屏均保留文字：中文统一为单行 5 格，英文统一为 2 列左图右文。 */
 .sidebar-tools {
   flex: none;
   padding-block: 6px;
@@ -236,119 +236,61 @@
   text-align: center;
 }
 
-@media (hover: none) {
-  .sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
-    translate: none;
-  }
+/* 英文入口统一按两列左图右文排列（桌面、平板、手机抽屉通用），避免 Connect IM 和 Connectors 在单行 5 格下放不下或截成 Connect… */
+:root[lang="en"] .sidebar-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 
+:root[lang="en"] .sidebar-tools > .sidebar-tool {
+  grid-column: auto;
+  flex-direction: row;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px;
+}
+
+:root[lang="en"] .sidebar-tools > .sidebar-tool:has(.sidebar-icon-badge) {
+  gap: 15px;
+}
+
+:root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+  font-size: 12px;
+  flex: initial;
+}
+
+:root[lang="en"] .sidebar-search > .sidebar-action:first-child {
+  gap: 4px;
+  padding-right: 2px;
+}
+
+/* 纯触屏（所有输入设备均无法悬停且主指针为粗指针，避免误伤带鼠标/触控板的 Windows 触屏本、远程桌面与接键鼠的平板）：
+   保持与客户端一致的单行 5 格中文 / 2 列英文，仅略微增大点击热区；侧栏内没有要复制的字，手指划过时不选中一片（rd #12916） */
+@media (any-hover: none) and (pointer: coarse) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
     height: auto;
     min-height: 52px;
-    flex-direction: column;
-    gap: 4px;
     padding: 6px 0;
   }
 
-  /* 带上 span 压过上面「半行宽的入口」那条省略号规则 */
-  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-    max-width: none;
-    overflow: visible;
-    color: var(--text-secondary);
-    font-size: 11px;
-    line-height: 13px;
-    text-align: center;
-    text-overflow: clip;
-    white-space: normal;
+  :root[lang="en"] .sidebar-tools > .sidebar-tool {
+    height: auto;
+    min-height: 44px;
+    padding: 4px 0;
   }
 
-  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-    font-size: 10.5px;
-  }
-}
-
-/* 平板（触屏、宽于 720px，侧栏是停靠着的一栏）：一行放不下五个带名字的入口——260px 的侧栏里一格不到 48px，
-   「定时任务」折成两行（rd 在 9.7 寸 iPad 上提的，rd #12914）。改成两行、图标在上名字在下：底下铺 6 列，一个入口占 2 列，
-   一行 3 个、一格 80px，13px 的名字（中英文）都不折行，两行一共比原来多占 54px。
-   「加入别人的房间」挪走以后（rd #313）有「故障」时 5 个、没有时 4 个，都不留空格子：5 个时第二行的两个各占半行，
-   4 个时排成 2 列 2 行 */
-@media (hover: none) and (min-width: 721px) {
-  .sidebar-tools {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 2px;
-  }
-
-  .sidebar-tools > .sidebar-tool {
-    grid-column: span 2;
-    min-width: 0;
-  }
-
-  /* 按 button 数（of-type）：每个入口后面跟着一个藏起来的悬停说明 <span>，nth-child 会把它也数进去 */
-  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4),
-  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4) ~ .sidebar-tool,
-  .sidebar-tools
-    > .sidebar-tool:first-of-type:nth-last-of-type(5)
-    ~ .sidebar-tool:nth-of-type(n + 4) {
-    grid-column: span 3;
-  }
-
-  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-    font-size: 13px;
-    line-height: 16px;
-    white-space: nowrap;
-  }
-
-  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-    font-size: 13px;
-  }
-}
-
-/* 手机抽屉里照旧一行：名字 11px 提到 12px，最多五格（有「故障」时）一格 55px 上下，12px 的四个字（48px）放得下；
-   英文沿用触屏的字号 */
-@media (hover: none) and (max-width: 720px) {
-  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
-    font-size: 12px;
-    line-height: 14px;
-  }
-}
-
-/* 触屏：侧栏里没有要复制的字（房间名、「房间列表」这类说明、计数），手指划过时不要选中一片——
-   想拖把手没对准、划到房间行上，也不再变成选字（rd #12916）。对话区的消息正文不在这里，照旧能选能复制 */
-@media (hover: none) {
   .rooms-panel {
     -webkit-user-select: none;
     user-select: none;
   }
 }
 
-/* 桌面英文入口按两列排列，避免 Connect IM 和 Connectors 都截成 Connect… */
-@media (hover: hover) {
-  :root[lang="en"] .sidebar-tools {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  :root[lang="en"] .sidebar-tools > .sidebar-tool {
-    grid-column: auto;
-    flex-direction: row;
-    gap: 6px;
-    height: 36px;
-    min-height: 36px;
-  }
-
-  :root[lang="en"] .sidebar-tools > .sidebar-tool:has(.sidebar-icon-badge) {
-    gap: 15px;
-  }
-
-  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+/* 手机抽屉（宽约 300px）中文单行 5 格每格宽约 55px，名字提到 12px（四个字 48px）仍单行不折行；英文沿用 12px 两列 */
+@media (any-hover: none) and (pointer: coarse) and (max-width: 720px) {
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 12px;
-    flex: initial;
-  }
-
-  :root[lang="en"] .sidebar-search > .sidebar-action:first-child {
-    gap: 4px;
-    padding-right: 2px;
+    line-height: 14px;
   }
 }
 
@@ -613,7 +555,7 @@
   display: none;
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .room-group-toggle {
     height: 44px;
     padding-right: 4px;
@@ -1892,7 +1834,7 @@
 }
 
 /* 触屏：「⋯」排在这一行最右边，打开和右键一样的成员菜单；长按整行也行，按住时不弹系统菜单 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .member-row {
     display: flex;
     align-items: center;
@@ -1967,7 +1909,7 @@ div.member[role="button"] {
 }
 
 /* 可以展开全员详情，桌面默认也能悬停或用键盘聚焦，原位查看单个成员。 */
-@media (hover: hover) {
+@media (any-hover: hover) {
   .member-list:not([data-details]) .member:not(:hover, :focus-within) .member-info {
     height: 0;
   }
@@ -1998,7 +1940,7 @@ div.member[role="button"] {
   }
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .btn.member-details-toggle {
     --btn-height: 36px;
   }
@@ -2014,7 +1956,7 @@ div.member[role="button"] {
 }
 
 /* 极窄抽屉里收紧头像周围的留白，给名字、提醒和触屏按钮留位置。 */
-@media (hover: none) and (max-width: 360px) {
+@media (any-hover: none) and (pointer: coarse) and (max-width: 360px) {
   .member-row > .member {
     padding-inline: 2px;
     gap: 6px;
@@ -2082,7 +2024,7 @@ div.member[role="button"] {
 }
 
 /* 触屏每行已有「⋯」菜单可 @，不在每行常显 @ 按钮以免挤占名字空间。 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .member-shortcuts .member-mention-action,
   .member-shortcuts:not(:has(.agent-settings-trigger)) {
     display: none;
@@ -2333,7 +2275,7 @@ div.member[role="button"] {
 
 /* 触屏没有右键和悬停：每行右边只放一个「⋯」打开房间菜单（里面有「新建子会话」和「管理房间…」），
    不再常驻多个操作按钮；长按整行也能打开同一份菜单，按住时不选字、不弹系统菜单 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .room-item .btn.room-item-more {
     display: inline-flex;
     flex: 0 0 auto;
@@ -2430,7 +2372,7 @@ div.member[role="button"] {
 }
 
 /* 触屏没有悬停：无展开箭头的置顶行常显 24px 把手，从把手拖 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .room-drag-handle {
     width: 24px;
     opacity: 0.6;
@@ -2872,7 +2814,7 @@ body.room-dragging * {
   margin-right: 4px;
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .remote-server-toggle {
     height: 44px;
   }
@@ -2980,7 +2922,7 @@ label.join-remote-check {
 }
 
 /* 手指操作时菜单项加高一点好点；右侧的键盘快捷键提示用不上，收起来 */
-@media (hover: none) and (pointer: coarse) {
+@media (any-hover: none) and (pointer: coarse) {
   .context-menu-item {
     min-height: 40px;
   }

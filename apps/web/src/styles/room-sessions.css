@@ -14,7 +14,7 @@
 .room-item-row:has(.session-expand) .room-item-main {
   padding-left: 0;
 }
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .room-item .btn.session-expand {
     --btn-height: 24px;
   }
@@ -164,7 +164,7 @@
   .session-row {
   padding-right: 28px;
 }
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .session-branch .btn.btn-sm.session-more {
     --btn-height: 28px;
   }

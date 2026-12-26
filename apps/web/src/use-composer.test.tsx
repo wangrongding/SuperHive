@@ -4,12 +4,17 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopBridge, type DesktopPickedFile } from "./desktop-bridge";
 import { pickedToFiles } from "./desktop-files";
+import { resetHardwareKeyboardForTest } from "./touch-input";
 import { useComposer } from "./use-composer";
+
+const originalMatchMedia = window.matchMedia;
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   delete window.superhiveDesktop;
+  window.matchMedia = originalMatchMedia;
+  resetHardwareKeyboardForTest();
 });
 
 /** 记录发出的上传请求，不真的发 */
@@ -267,5 +272,55 @@ describe("引用回复", () => {
     act(() => result.current.setDraft("算了，不引用了"));
     act(() => result.current.sendMessage());
     expect(JSON.parse(send.mock.calls[0]![0] as string).quotedMessageId).toBeUndefined();
+  });
+});
+
+describe("输入框挂载自动聚焦", () => {
+  function mockMedia(matching: string[]) {
+    window.matchMedia = ((query: string) => ({
+      matches: matching.includes(query),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      onchange: null,
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+  }
+
+  it("纯触屏（只用手指）跳过自动聚焦，带鼠标/触控板或仅 hover: none 的桌面设备照常聚焦", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (cb(0), 0));
+    try {
+      // 1. 纯触屏：不自动聚焦（避免一进页面就弹软键盘）
+      mockMedia(["(hover: none)", "(hover: none) and (pointer: coarse)"]);
+      const touchFocus = vi.fn();
+      const touchView = renderComposer();
+      act(() =>
+        touchView.result.current.attachComposer({
+          focus: touchFocus,
+        } as unknown as Parameters<typeof touchView.result.current.attachComposer>[0]),
+      );
+      expect(touchFocus).not.toHaveBeenCalled();
+
+      // 2. Windows 触屏本 / 接键鼠平板（同时有 any-pointer: fine 或仅 hover: none）：照常自动聚焦
+      for (const queries of [
+        ["(hover: none)"],
+        ["(hover: none)", "(hover: none) and (pointer: coarse)", "(any-pointer: fine)"],
+        ["(hover: none)", "(hover: none) and (pointer: coarse)", "(any-hover: hover)"],
+      ]) {
+        mockMedia(queries);
+        const focus = vi.fn();
+        const view = renderComposer();
+        act(() =>
+          view.result.current.attachComposer({
+            focus,
+          } as unknown as Parameters<typeof view.result.current.attachComposer>[0]),
+        );
+        expect(focus, queries.join(", ")).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      raf.mockRestore();
+    }
   });
 });

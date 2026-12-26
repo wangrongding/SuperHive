@@ -28,6 +28,7 @@ import {
 import { initialRoomId } from "./rooms";
 import { resizeComposer, highlightOffsetX } from "./composer-size";
 import { buildQuoteBlock, draftQuotes, insertQuote } from "./message-quote";
+import { isFingerTyping } from "./touch-input";
 import { STEERABLE_PROVIDERS } from "./invocations";
 import type { PendingMessages, PendingPayload } from "./pending-messages";
 
@@ -105,7 +106,7 @@ export function useComposer({
     textareaRef.current = element;
     if (!element || composerAutoFocused.current) return;
     composerAutoFocused.current = true;
-    if (window.matchMedia?.("(hover: none)").matches) return;
+    if (isFingerTyping()) return;
     window.requestAnimationFrame(() => {
       // 已经有别的地方拿到焦点（弹窗、搜索框）就不抢
       const active = document.activeElement;

@@ -327,7 +327,7 @@ button.invocation-summary:hover .invocation-agent {
 }
 
 /* 触屏上按钮需要更大的点击区域 */
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .invocation-chip .btn.btn {
     --btn-height: 28px;
     --btn-pad: 12px;
@@ -344,7 +344,7 @@ button.invocation-summary:hover .invocation-agent {
   font-size: var(--text-xs);
   white-space: nowrap;
 }
-@media (pointer: coarse) {
+@media (any-hover: none) and (pointer: coarse) {
   .invocation-summary {
     min-height: 44px;
   }
@@ -726,7 +726,7 @@ button.invocation-summary:hover .invocation-agent {
   --btn-height: 28px;
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .invocation-row.inline .invocation-summary {
     min-height: 36px;
   }

@@ -1392,7 +1392,9 @@ describe("侧栏房间行布局与置顶视觉（#25805）", () => {
     // 禁止把齿轮放回文档流占死宽
     expect(sessionsCss).not.toMatch(/\.room-item-manage\s*\{[^}]*position:\s*static/);
     // 触屏下隐藏桌面动作组，避免满屏 + 和齿轮
-    const touchIdx = shellCss.indexOf("@media (hover: none) {\n  .room-item .btn.room-item-more");
+    const touchIdx = shellCss.indexOf(
+      "@media (any-hover: none) and (pointer: coarse) {\n  .room-item .btn.room-item-more",
+    );
     expect(touchIdx).toBeGreaterThan(-1);
     const touchSlice = shellCss.slice(touchIdx, touchIdx + 600);
     expect(touchSlice).toMatch(/\.room-item\s+\.room-item-actions\s*\{[^}]*display:\s*none;/);
@@ -1419,7 +1421,7 @@ describe("侧栏房间行布局与置顶视觉（#25805）", () => {
       /\.room-pinned-heading-icon,\s*\.room-group-chevron\s*\{[^}]*width:\s*24px;/,
     );
     expect(sessionsCss).toMatch(
-      /@media\s*\(hover:\s*none\)\s*\{[^}]*\.room-item\s+\.btn\.session-expand\s*\{[^}]*--btn-height:\s*24px;/,
+      /@media\s*\(any-hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)\s*\{[^}]*\.room-item\s+\.btn\.session-expand\s*\{[^}]*--btn-height:\s*24px;/,
     );
   });
 });

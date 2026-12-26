@@ -430,7 +430,7 @@
   opacity: 1;
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .whiteboard-remove {
     opacity: 1;
   }

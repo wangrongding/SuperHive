@@ -1066,7 +1066,7 @@
   color: var(--text);
 }
 
-@media (hover: none) {
+@media (any-hover: none) and (pointer: coarse) {
   .guest-actions-trigger {
     opacity: 1;
   }

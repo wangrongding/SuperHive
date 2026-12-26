@@ -159,7 +159,7 @@
   visibility: hidden;
 }
 
-@media (hover: hover) {
+@media (any-hover: hover) {
   .member-row:not(:hover, :focus-within) .member-recovery-actions:not(.pending) {
     position: absolute;
     right: 8px;
