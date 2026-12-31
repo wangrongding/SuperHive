@@ -4183,10 +4183,13 @@ export function maskNonMentionText(content: string): string {
 /** @ 前紧贴 ASCII 字母数字或点时是邮箱等，不算提及；中文后直接 @ 算 */
 const mentionPattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]{1,32})/gu;
 
+/** 名字里可以有点，但末尾的点是句号或省略号（thanks @codex.），不算名字的一部分 */
+const trailingDots = /\.+$/;
+
 export function parseMentions(content: string): string[] {
   const mentions = new Map<string, string>();
   for (const match of maskNonMentionText(content).matchAll(mentionPattern)) {
-    const username = match[1];
+    const username = match[1]?.replace(trailingDots, "");
     if (username && !mentions.has(username.toLocaleLowerCase())) {
       mentions.set(username.toLocaleLowerCase(), username);
     }

@@ -603,6 +603,15 @@ describe("prompt hardening and throttling", () => {
   });
 });
 
+describe("isMentioned 不把句末的点算进名字", () => {
+  it("句号、省略号前的名字照样认得，名字中间的点保留", () => {
+    expect(isMentioned("please review this, @agent-a.", "agent-a")).toBe(true);
+    expect(isMentioned("@agent-a... 还在吗", "agent-a")).toBe(true);
+    expect(isMentioned("try @gpt-5.5.", "gpt-5.5")).toBe(true);
+    expect(isMentioned("try @gpt-5.5", "gpt-5")).toBe(false);
+  });
+});
+
 describe("isMentioned 跳过代码", () => {
   it("代码里的提及不唤醒，与服务端解析一致", () => {
     expect(isMentioned("正文写了 `@agent-a`", "agent-a")).toBe(false);
