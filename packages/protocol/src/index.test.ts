@@ -287,6 +287,15 @@ describe("mentions", () => {
     ]);
   });
 
+  it("leaves a sentence's period out of the name but keeps dots inside it", () => {
+    expect(parseMentions("can you check this, @codex.")).toEqual(["codex"]);
+    expect(parseMentions("over to you @claude... and @gpt-5.5.")).toEqual(["claude", "gpt-5.5"]);
+    expect(parseMentions("ask @codex. Then ask @Codex")).toEqual(["codex"]);
+    expect(parseMentions("an @. on its own, @... too")).toEqual([]);
+    expect(isMentioned("thanks @codex.", "codex")).toBe(true);
+    expect(isMentioned("use @gpt-5.5", "gpt-5")).toBe(false);
+  });
+
   it("matches an exact username", () => {
     expect(isMentioned("hello @agent-a", "agent-a")).toBe(true);
     expect(isMentioned("hello @agent-ab", "agent-a")).toBe(false);

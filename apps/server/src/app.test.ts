@@ -1042,6 +1042,20 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     return { client, connect: () => client.connect(transport as unknown as Transport) };
   }
 
+  it("wakes the Agent when the @mention ends a sentence", async () => {
+    const { join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    await join("codex", "agent");
+    alice.send({
+      type: "message.send",
+      clientMessageId: "period-1",
+      content: "can you check this, @codex.",
+    });
+    const queued = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
+    expect(queued.agentName).toBe("codex");
+    expect(queued.status).toBe("queued");
+  });
+
   it.each(["main", "B", "A"])(
     "binds MCP to the active %s batch while a deeper delegation waits for retry",
     async (target) => {

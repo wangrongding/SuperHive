@@ -555,7 +555,8 @@ const mentionPattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]{1,32})/gu;
 export function isMentioned(content: string, username: string): boolean {
   const normalized = username.toLocaleLowerCase();
   return [...maskNonMentionText(content).matchAll(mentionPattern)].some(
-    (match) => match[1]?.toLocaleLowerCase() === normalized,
+    // 末尾的点是句号或省略号，和 Server 一样不算名字的一部分
+    (match) => match[1]?.replace(/\.+$/, "").toLocaleLowerCase() === normalized,
   );
 }
 
