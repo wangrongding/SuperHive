@@ -317,6 +317,21 @@ describe("StatusBar", () => {
     expect(setLeadAgent).toHaveBeenCalledWith("rd-claude");
   });
 
+  it("更新提示把主 Agent 入口推到右边时，菜单留在窗口内，变宽后重新对齐入口", () => {
+    renderBar({ setLeadAgent: vi.fn(), leadAgentName: undefined });
+    const trigger = screen.getByRole("button", { name: /这个房间还没有主 Agent/ });
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(476, 718, 112, 20));
+    fireEvent.click(trigger);
+    const panel = screen.getByRole("dialog");
+    Object.defineProperty(panel, "offsetWidth", { value: 340 });
+    vi.stubGlobal("innerWidth", 721);
+    fireEvent(window, new Event("resize"));
+    expect(panel.style.left).toBe("373px");
+    vi.stubGlobal("innerWidth", 960);
+    fireEvent(window, new Event("resize"));
+    expect(panel.style.left).toBe("476px");
+  });
+
   it("自动设的主 Agent 名字后面标「自动」，详情里写明是自动设的", () => {
     renderBar({ leadAuto: true });
     const trigger = screen.getByRole("button", { name: "主 Agent rd-claude（自动设的）：忙碌" });

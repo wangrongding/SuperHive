@@ -282,19 +282,16 @@ function StatusItem({
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
       const bottom = window.innerHeight - rect.top + 6;
-      const maxLeft = panelClassName
-        ? window.innerWidth - (panelRef.current?.offsetWidth ?? 0) - 8
-        : rect.left;
-      setAnchor(
-        align === "end"
-          ? { right: Math.max(8, window.innerWidth - rect.right), bottom }
-          : { left: Math.max(8, Math.min(maxLeft, rect.left)), bottom },
-      );
+      // 更新提示可能把入口推到窗口边缘，弹层两侧都要留出间距。
+      const inset = align === "end" ? window.innerWidth - rect.right : rect.left;
+      const maxInset = window.innerWidth - (panelRef.current?.offsetWidth ?? 0) - 8;
+      const offset = Math.max(8, Math.min(inset, maxInset));
+      setAnchor(align === "end" ? { right: offset, bottom } : { left: offset, bottom });
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open, align, panelClassName]);
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
