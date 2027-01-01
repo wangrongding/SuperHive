@@ -201,7 +201,10 @@ if ! mv "$staged" "$app"; then
 fi
 rm -rf "$old"
 echo "superhive-update: replaced"
-if [ "$relaunch" = "1" ]; then /usr/bin/open -n "$app"; fi
+if [ "$relaunch" = "1" ]; then
+  /usr/bin/open -n "$app"
+  exit $?
+fi
 exit 0
 `;
 

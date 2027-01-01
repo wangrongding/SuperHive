@@ -582,6 +582,17 @@ describe.runIf(process.platform !== "win32")("SWAP_SCRIPT（真的跑 /bin/sh）
     },
   );
 
+  it.each(["0", "1"])("relaunch=%s 时保留 /usr/bin/open 的退出码", async (relaunch) => {
+    const root = tempDir();
+    const app = path.join(root, "SuperHive.app");
+    const staged = path.join(root, "staged");
+    mkdirSync(app);
+    mkdirSync(staged);
+    const script = SWAP_SCRIPT.replace("/usr/bin/open", "sh -c 'exit 42' _");
+    const result = await runSwap(["999999", app, staged, relaunch], script);
+    expect(result.code).toBe(relaunch === "1" ? 42 : 0);
+  });
+
   it("旧版后台进程仍占用旧包内文件时照常完成替换，不中断旧进程并用 open -n 启动新版", async () => {
     const root = tempDir();
     const app = path.join(root, "Super Hive.app");

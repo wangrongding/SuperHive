@@ -1,54 +1,56 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { superhiveHome } from "./hive-server.js";
 import { appBundlePath } from "./mac-update.js";
-import { DEEP_LINK_SCHEME, parseDeepLink } from "./remote-servers.js";
+import { DEEP_LINK_SCHEME, deepLinkFromArgv, parseDeepLink } from "./remote-servers.js";
 
 /** 单次经 /usr/bin/open 转交打开请求的最长等待时间；超时后释放状态并允许后续重试 */
 export const CLI_REOPEN_TIMEOUT_MS = 15_000;
+/** 一次性深链接交接文件的有效期；超时后拒绝消费并由后续清理移除 */
+export const CLI_REOPEN_HANDOFF_TTL_MS = 60_000;
+/** 传给新拉起桌面端的一次性交接编号参数前缀（命令行不含任何完整链接或凭据） */
+export const CLI_REOPEN_HANDOFF_PREFIX = "--superhive-reopen-handoff=";
+/** macOS 经访达/launchd 启动时的基础系统 PATH，由桌面端启动后自行重读登录 shell 与代理 */
+export const DEFAULT_MAC_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
 /** 转交深链接的最大长度，和主进程 IPC 校验口径一致 */
 const MAX_DEEP_LINK_LENGTH = 4_096;
 /** 等待转交的深链接队列上限，防止异常事件洪泛 */
 const MAX_PENDING_DEEP_LINKS = 8;
+/** 交接文件最大允许字节数，防止异常大文件 */
+const MAX_HANDOFF_FILE_BYTES = 8_192;
+const HANDOFF_ID_PATTERN = /^[0-9a-f]{32}$/;
+const HANDOFF_FILE_PATTERN = /^([0-9a-f]{32})\.json$/;
 
-/** CLI / Agent / Server 专用的环境变量：通过 /usr/bin/open -n 唤起桌面端时不能带过去 */
-const CLI_ONLY_ENV = new Set([
-  "HIVE_AGENT_TOKEN",
-  "HIVE_AGENT_LAUNCH_ID",
-  "HIVE_SUPERVISOR_PID",
-  "HIVE_LOCAL_AGENT_CLI",
-  "HIVE_CLAUDE_PROFILE",
-  "HIVE_REMOTE_JOINS_DIR",
-  "HIVE_REMOTE_JOIN_BACKGROUND",
-  "HIVE_REMOTE_JOIN_LOG",
-  "HIVE_DATABASE",
-  "HIVE_SHUTDOWN_TOKEN",
-  "HIVE_INSTANCE_ID",
-  "HIVE_TOKEN",
-  "HIVE_OWNER_PASSWORD",
-  "HIVE_TRUST_LOOPBACK",
-  "HIVE_HANDOVER_FILE",
-  "HIVE_STATIC_DIR",
-  "HIVE_HOST",
-  "HIVE_PORT",
-  "HIVE_PUBLIC_URL",
-  "HIVE_PUBLIC_URL_MANAGED",
-  "HIVE_SERVICE_MODE",
-  "HIVE_NO_OPEN",
-  "HIVE_DESKTOP_PACKAGED",
-  "HIVE_LAUNCH_DIR",
-  "HIVE_LOCAL_AGENTS",
-  "HIVE_DEV_WEB_PORT",
-  "HIVE_DEV_SERVER_SOURCE",
-  "HIVE_DEV_SERVER_OUTPUT",
-]);
-
-/** Server 给单个受管 Agent 注入的账号档位变量：不能经 open -n 污染桌面端、内置终端和其它 Agent */
-const SUPERVISED_AGENT_PROFILE_ENV = new Set([
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "CLAUDE_CONFIG_DIR",
-  "GEMINI_API_KEY",
-  "GOOGLE_GEMINI_BASE_URL",
+/**
+ * `/usr/bin/open -n` 重开桌面端时仅按白名单保留必要系统会话变量；
+ * 旧代理、Provider 档位/密钥、HIVE_*、ELECTRON_*、自带 Node 与 Agent PATH 一律不回流。
+ */
+const REOPEN_ENV_ALLOWLIST = new Set([
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "LANG",
+  "SSH_AUTH_SOCK",
+  "XPC_FLAGS",
+  "XPC_SERVICE_NAME",
+  "__CF_USER_TEXT_ENCODING",
 ]);
 
 export type CliReopenApp = {
@@ -77,6 +79,9 @@ export type ForwardCliReopenOptions = {
   run?: CliReopenRunner;
   timeoutMs?: number;
   env?: () => NodeJS.ProcessEnv;
+  /** 桌面主进程私有的交接目录（由桌面原本的 userData 算出，不能落在 cli/<agent> 下） */
+  handoffDir?: string;
+  now?: () => number;
 };
 
 function hasControlChar(value: string): boolean {
@@ -87,10 +92,30 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function currentUid(): number | undefined {
+  return process.platform !== "win32" && typeof process.getuid === "function"
+    ? process.getuid()
+    : undefined;
+}
+
+/** 桌面主进程的 Electron userData 目录：指定了 SUPERHIVE_DESKTOP_DATA_DIR 时落在隔离目录里 */
+export function desktopUserDataDir(
+  defaultUserData: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return env.SUPERHIVE_DESKTOP_DATA_DIR
+    ? path.join(superhiveHome(env), "desktop-user-data")
+    : defaultUserData;
+}
+
+/** CLI 与桌面主进程共用的私有深链接一次性交接目录 */
+export function cliReopenHandoffDir(desktopUserData: string): string {
+  return path.join(desktopUserData, "cli-reopen-handoff");
+}
+
 /**
  * 校验并规范化经 macOS open-url 发到后台 CLI 的深链接。
- * 只放行主进程认可的 superhive:// 链接，拒绝控制字符、超长输入和其它协议，
- * 确保传给 `/usr/bin/open --args` 的参数一定以 `superhive:` 开头，不会被当成命令行选项。
+ * 只放行主进程认可的 superhive:// 链接，拒绝控制字符、原始及编码后超长输入和其它协议。
  */
 export function sanitizeCliDeepLink(raw: unknown): string | undefined {
   if (typeof raw !== "string" || hasControlChar(raw)) return undefined;
@@ -99,6 +124,7 @@ export function sanitizeCliDeepLink(raw: unknown): string | undefined {
   if (!parseDeepLink(trimmed)) return undefined;
   try {
     const normalized = new URL(trimmed).href;
+    if (normalized.length > MAX_DEEP_LINK_LENGTH) return undefined;
     if (!normalized.startsWith(`${DEEP_LINK_SCHEME}:`)) return undefined;
     return parseDeepLink(normalized) ? normalized : undefined;
   } catch {
@@ -108,20 +134,338 @@ export function sanitizeCliDeepLink(raw: unknown): string | undefined {
 
 /**
  * `/usr/bin/open -n` 会把调用方环境变量带给新拉起的桌面端。
- * 清理掉 CLI / Agent 专用变量和受管 Agent 的账号档位变量，保留普通系统环境及
- * `SUPERHIVE_DESKTOP_*` 等桌面端隔离变量。
+ * 这里按严格白名单重构干净的桌面环境（基础系统 PATH + 必要会话变量 + 桌面隔离变量），
+ * 彻底杜绝旧代理、Provider 查询档位/密钥、自带 Node 与 Agent 专用变量回流到桌面端和内置终端。
  */
 export function cliReopenEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const stripProfile = Boolean(base.HIVE_SUPERVISOR_PID || base.HIVE_CLAUDE_PROFILE);
-  const env: NodeJS.ProcessEnv = {};
+  const env: NodeJS.ProcessEnv = { PATH: DEFAULT_MAC_SYSTEM_PATH };
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
-    if (key.startsWith("ELECTRON_")) continue;
-    if (CLI_ONLY_ENV.has(key)) continue;
-    if (stripProfile && SUPERVISED_AGENT_PROFILE_ENV.has(key)) continue;
-    env[key] = value;
+    if (
+      REOPEN_ENV_ALLOWLIST.has(key) ||
+      key.startsWith("LC_") ||
+      (key.startsWith("SUPERHIVE_DESKTOP_") && key !== "SUPERHIVE_DESKTOP_DEV_PID")
+    ) {
+      env[key] = value;
+    }
   }
   return env;
+}
+
+function isSecureHandoffDir(dir: string): boolean {
+  try {
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    const uid = currentUid();
+    if (uid !== undefined && stat.uid !== uid) return false;
+    if (uid !== undefined && (stat.mode & 0o077) !== 0) {
+      chmodSync(dir, 0o700);
+      const after = lstatSync(dir);
+      if (after.isSymbolicLink() || !after.isDirectory() || (after.mode & 0o077) !== 0) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureSecureHandoffDir(dir: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return false;
+  }
+  return isSecureHandoffDir(dir);
+}
+
+/** 清理交接目录里已过期或损坏的残留文件（跳过符号链接与非本人文件） */
+export function pruneCliReopenHandoffs(dir: string, now = Date.now()): number {
+  if (!isSecureHandoffDir(dir)) return 0;
+  const uid = currentUid();
+  let removed = 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of entries) {
+    if (!HANDOFF_FILE_PATTERN.test(name)) continue;
+    const file = path.join(dir, name);
+    try {
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (uid !== undefined && stat.uid !== uid) continue;
+      let expired =
+        stat.size > MAX_HANDOFF_FILE_BYTES || now - stat.mtimeMs > CLI_REOPEN_HANDOFF_TTL_MS;
+      if (!expired) {
+        const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+          const parsed = JSON.parse(readFileSync(fd, "utf8")) as { expiresAt?: unknown };
+          expired = typeof parsed.expiresAt !== "number" || now > parsed.expiresAt;
+        } catch {
+          expired = true;
+        } finally {
+          closeSync(fd);
+        }
+      }
+      if (expired) {
+        rmSync(file, { force: true });
+        removed += 1;
+      }
+    } catch {
+      /* 单条清理失败不影响其余条目 */
+    }
+  }
+  return removed;
+}
+
+/** 把合法深链接写入 0600 一次性交接文件，返回无敏感信息的随机 32 位十六进制编号 */
+export function writeCliReopenHandoff(
+  dir: string,
+  rawUrl: string,
+  now = Date.now(),
+): string | undefined {
+  const safeUrl = sanitizeCliDeepLink(rawUrl);
+  if (!safeUrl || !ensureSecureHandoffDir(dir)) return undefined;
+  pruneCliReopenHandoffs(dir, now);
+  const id = randomBytes(16).toString("hex");
+  const file = path.join(dir, `${id}.json`);
+  const payload = JSON.stringify({
+    url: safeUrl,
+    createdAt: now,
+    expiresAt: now + CLI_REOPEN_HANDOFF_TTL_MS,
+  });
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, flags, 0o600);
+    writeFileSync(fd, payload, "utf8");
+    return id;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** 原子读取并立即删除一次性交接文件；编号非法、超时、权限异常或符号链接一律拒绝 */
+export function consumeCliReopenHandoff(
+  dir: string,
+  id: string,
+  now = Date.now(),
+): string | undefined {
+  if (!HANDOFF_ID_PATTERN.test(id) || !isSecureHandoffDir(dir)) return undefined;
+  const file = path.join(dir, `${id}.json`);
+  const uid = currentUid();
+  let fd: number | undefined;
+  let ownedRegularFile = false;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return undefined;
+    if (uid !== undefined && stat.uid !== uid) return undefined;
+    ownedRegularFile = true;
+    if (stat.size > MAX_HANDOFF_FILE_BYTES) return undefined;
+    if (uid !== undefined && (stat.mode & 0o077) !== 0) return undefined;
+    const raw = readFileSync(fd, "utf8");
+    const data = JSON.parse(raw) as { url?: unknown; createdAt?: unknown; expiresAt?: unknown };
+    if (
+      typeof data.url !== "string" ||
+      typeof data.createdAt !== "number" ||
+      typeof data.expiresAt !== "number"
+    ) {
+      return undefined;
+    }
+    if (now > data.expiresAt || data.createdAt > now + 5_000) return undefined;
+    return sanitizeCliDeepLink(data.url);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* 已关闭 */
+      }
+    }
+    if (ownedRegularFile) {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        /* 已被消费或清理 */
+      }
+    }
+  }
+}
+
+/** open 启动直接失败时立即删掉未消费的交接文件 */
+export function removeCliReopenHandoff(dir: string, id: string): void {
+  if (!HANDOFF_ID_PATTERN.test(id) || !isSecureHandoffDir(dir)) return;
+  const file = path.join(dir, `${id}.json`);
+  const uid = currentUid();
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) return;
+    if (uid !== undefined && stat.uid !== uid) return;
+    rmSync(file, { force: true });
+  } catch {
+    /* 已不存在 */
+  }
+}
+
+/** 从进程启动参数里提取 CLI 转交的一次性交接编号 */
+export function cliReopenHandoffFromArgv(argv: readonly string[]): string | undefined {
+  for (const arg of argv) {
+    if (!arg.startsWith(CLI_REOPEN_HANDOFF_PREFIX)) continue;
+    const id = arg.slice(CLI_REOPEN_HANDOFF_PREFIX.length);
+    if (HANDOFF_ID_PATTERN.test(id)) return id;
+  }
+  return undefined;
+}
+
+/** 从 Electron 单实例锁的 additionalData 里提取交接编号（不受 Chromium 重排/裁剪开关影响） */
+export function cliReopenHandoffFromAdditionalData(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const id = (data as { cliReopenHandoff?: unknown }).cliReopenHandoff;
+  return typeof id === "string" && HANDOFF_ID_PATTERN.test(id) ? id : undefined;
+}
+
+/** 解析命令行里的深链接：优先消费 CLI 交接编号，其次兼容 Windows/Linux 直接传入的 superhive:// */
+export function resolveArgvDeepLink(
+  argv: readonly string[],
+  handoffDir: string,
+  now = Date.now(),
+): string | undefined {
+  const id = cliReopenHandoffFromArgv(argv);
+  if (id) return consumeCliReopenHandoff(handoffDir, id, now);
+  return deepLinkFromArgv(argv);
+}
+
+/** 解析 second-instance 传来的深链接：优先消费 additionalData / argv 里的交接编号 */
+export function resolveSecondInstanceDeepLink(
+  argv: readonly string[],
+  additionalData: unknown,
+  handoffDir: string,
+  now = Date.now(),
+): string | undefined {
+  const id = cliReopenHandoffFromAdditionalData(additionalData) ?? cliReopenHandoffFromArgv(argv);
+  if (id) return consumeCliReopenHandoff(handoffDir, id, now);
+  return deepLinkFromArgv(argv);
+}
+
+/**
+ * 桌面端深链接启动队列：初始化时就把冷启动参数排在队首，启动中途到达的 open-url / second-instance
+ * 按真实到达顺序排在后面，避免旧的冷启动邀请反过来盖掉后点击的新邀请。
+ */
+export class DeepLinkQueue {
+  private started = false;
+  private readonly queue: string[] = [];
+
+  constructor(
+    private readonly handle: (raw: string) => void,
+    initialLink?: string,
+  ) {
+    if (initialLink) this.queue.push(initialLink);
+  }
+
+  receive(raw: string): void {
+    if (!this.started) {
+      this.queue.push(raw);
+      return;
+    }
+    this.handle(raw);
+  }
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    for (const raw of this.queue.splice(0)) this.handle(raw);
+  }
+}
+
+/**
+ * 协调本机首页加载与本机房间深链跳转：
+ * 首页必须先写完本机 HttpOnly cookie 再导航；若期间有本机深链跳转，则取消尚未落地的首页加载，
+ * 并等在途 cookie 写完后再加载目标房间，避免首页把目标房间盖掉。
+ */
+export class LocalPageNavigator {
+  private seq = 0;
+  private pendingCookie: Promise<boolean> | undefined;
+
+  async loadHome(
+    syncCookie: () => Promise<boolean>,
+    load: (cookieReady: boolean) => void,
+  ): Promise<void> {
+    const mySeq = ++this.seq;
+    const cookieTask = syncCookie();
+    this.pendingCookie = cookieTask;
+    let cookieReady: boolean;
+    try {
+      cookieReady = await cookieTask;
+    } finally {
+      if (this.pendingCookie === cookieTask) this.pendingCookie = undefined;
+    }
+    if (this.seq !== mySeq) return;
+    load(cookieReady);
+  }
+
+  async loadTarget(load: () => void): Promise<void> {
+    const mySeq = ++this.seq;
+    const waiting = this.pendingCookie;
+    if (waiting) await waiting.catch(() => undefined);
+    if (this.seq !== mySeq) return;
+    load();
+  }
+}
+
+/**
+ * 协调主进程向页面派发 JoinRequest（菜单「加入」与 superhive://agent-join）：
+ * 必须同时满足页面就绪（appReady）与监听器已挂上（joinRequestListen）才派发并清空，
+ * 防止首次填写用户名等页面触发 appReady 时把尚无人接收的 Agent 邀请提前清掉。
+ */
+export class JoinRequestDelivery<T> {
+  private pageReady = false;
+  private listenerReady = false;
+  private pending: T | undefined;
+
+  constructor(private readonly deliver: (request: T) => boolean) {}
+
+  request(item: T): void {
+    if (this.pageReady && this.listenerReady && this.deliver(item)) {
+      this.pending = undefined;
+      return;
+    }
+    this.pending = item;
+  }
+
+  setPageReady(ready: boolean): void {
+    this.pageReady = ready;
+    this.flush();
+  }
+
+  setListenerReady(ready: boolean): void {
+    this.listenerReady = ready;
+    this.flush();
+  }
+
+  resetPage(): void {
+    this.pageReady = false;
+    this.listenerReady = false;
+  }
+
+  hasPending(): boolean {
+    return this.pending !== undefined;
+  }
+
+  private flush(): void {
+    if (!this.pageReady || !this.listenerReady || this.pending === undefined) return;
+    const item = this.pending;
+    if (this.deliver(item)) this.pending = undefined;
+  }
 }
 
 function formatOpenError(error: Error, deepLink?: string): string {
@@ -145,7 +489,8 @@ const defaultRun: CliReopenRunner = (command, args, options, done) => {
 /**
  * 打包版 CLI 和桌面端在 macOS 上共用一个 .app。桌面端退出后，系统可能把
  * 「重新打开」（activate）或 `superhive://` 深链接（open-url）交给仍在线的 Agent。
- * 这里只做安全转交，不让 CLI 自己创建窗口或抢单实例锁。
+ * 这里只做安全转交，不让 CLI 自己创建窗口或抢单实例锁；深链接经 0600 一次性交接文件传递，
+ * 不把完整邀请链接或令牌放进进程启动参数。
  */
 export function forwardCliReopen(
   app: CliReopenApp,
@@ -157,42 +502,67 @@ export function forwardCliReopen(
   if (platform !== "darwin" || !app.isPackaged) return;
   const bundle = appBundlePath(exePath);
   if (!bundle || !bundle.startsWith("/")) return;
+  const bundlePath = bundle;
 
   const run = options.run ?? defaultRun;
   const timeoutMs = options.timeoutMs ?? CLI_REOPEN_TIMEOUT_MS;
   const readEnv = options.env ?? (() => process.env);
+  const handoffDir = options.handoffDir;
+  const now = options.now ?? (() => Date.now());
 
   let inFlight = false;
   let inFlightUrl: string | undefined;
   const pendingUrls: string[] = [];
 
+  function drainNext(): void {
+    const nextUrl = pendingUrls.shift();
+    if (nextUrl) launch(nextUrl);
+  }
+
   function launch(url?: string): void {
+    let handoffId: string | undefined;
+    if (url) {
+      if (!handoffDir) {
+        console.error("[superhive-desktop] failed to reopen desktop: handoff directory missing");
+        drainNext();
+        return;
+      }
+      handoffId = writeCliReopenHandoff(handoffDir, url, now());
+      if (!handoffId) {
+        console.error("[superhive-desktop] failed to reopen desktop: cannot write handoff file");
+        drainNext();
+        return;
+      }
+    }
+
     inFlight = true;
     inFlightUrl = url;
-    const args = url ? ["-n", bundle!, "--args", url] : ["-n", bundle!];
+    const args = handoffId
+      ? ["-n", bundlePath, "--args", `${CLI_REOPEN_HANDOFF_PREFIX}${handoffId}`]
+      : ["-n", bundlePath];
     let settled = false;
 
-    const finish = (error: Error | null) => {
+    const finish = (error: Error | null, timedOut = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       inFlight = false;
       inFlightUrl = undefined;
       if (error) {
+        if (handoffId && handoffDir && !timedOut) removeCliReopenHandoff(handoffDir, handoffId);
         console.error("[superhive-desktop] failed to reopen desktop:", formatOpenError(error, url));
       }
-      const nextUrl = pendingUrls.shift();
-      if (nextUrl) launch(nextUrl);
+      drainNext();
     };
 
     const timer = setTimeout(() => {
-      finish(new Error(`open timed out after ${timeoutMs}ms`));
+      finish(new Error(`open timed out after ${timeoutMs}ms`), true);
     }, timeoutMs);
     timer.unref?.();
 
     try {
       // 普通 open 可能再次选中这个 CLI。-n 启动无 CLI 参数的桌面入口；
-      // 若桌面端已在运行，由它的单实例锁和 second-instance 负责唤起原窗口或处理深链接。
+      // 若桌面端已在运行，由它的单实例锁和 second-instance 负责唤起原窗口或消费交接编号。
       run("/usr/bin/open", args, { timeoutMs, env: cliReopenEnv(readEnv()) }, finish);
     } catch (error) {
       finish(error instanceof Error ? error : new Error(String(error)));

@@ -42,6 +42,8 @@ import type { PickFilesRequest, PickFilesResult } from "./file-picker.js";
 import type { PickFolderRequest, PickFolderResult } from "./folder-picker.js";
 import { applyDesktopMarks, parseTitlebarArg, setFullscreenMark } from "./titlebar-dom.js";
 
+/** 本机页面里登记接「加入别人的房间 / 带 Agent 加入」的个数（见 remote.onJoinRequest） */
+let joinRequestListeners = 0;
 /** 本机页面里登记接「带入我的 Agent」的个数（见 remote.onBringAgent） */
 let bringAgentListeners = 0;
 
@@ -275,7 +277,16 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       onJoinRequest: (listener: (request: JoinRequest) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, request: JoinRequest) => listener(request);
         ipcRenderer.on(IPC.joinRequest, handler);
-        return () => ipcRenderer.removeListener(IPC.joinRequest, handler);
+        joinRequestListeners += 1;
+        if (joinRequestListeners === 1) ipcRenderer.send(IPC.joinRequestListen, true);
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          ipcRenderer.removeListener(IPC.joinRequest, handler);
+          joinRequestListeners -= 1;
+          if (joinRequestListeners === 0) ipcRenderer.send(IPC.joinRequestListen, false);
+        };
       },
       /**
        * 嵌着的对方页面点了「带入我的 Agent」：页面弹出选本机 Agent 的面板。登记了主进程才告诉对方页面交给桌面端，
