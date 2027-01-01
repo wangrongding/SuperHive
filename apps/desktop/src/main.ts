@@ -160,7 +160,7 @@ import {
   type SplashPhase,
   type SplashTheme,
 } from "./splash.js";
-import { cliUserDataName } from "./cli-mode.js";
+import { cliUserDataName, forwardCliReopen } from "./cli-mode.js";
 import { handleSquirrelEvent, updateExePath } from "./squirrel.js";
 import { TerminalManager, type PtySpawn } from "./terminal-manager.js";
 import { langFor, retryTimeText, text, type Lang, type TextKey } from "./texts.js";
@@ -317,6 +317,7 @@ function runUpdateExe(command: string, args: string[], done: () => void): void {
 }
 
 async function runCli(args: string[]): Promise<void> {
+  forwardCliReopen(app, process.platform, process.execPath);
   // 打包版的 Info.plist 已经不进 Dock；开发时用的 Electron.app 没有这个设置，这里兜底
   app.dock?.hide();
   // 命令行模式不画界面：关掉硬件加速；Chromium 的缓存放到单独目录，不和桌面端、别的 Agent 抢
