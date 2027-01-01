@@ -551,15 +551,36 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
 });
 
 describe.runIf(process.platform !== "win32")("SWAP_SCRIPT（真的跑 /bin/sh）", () => {
-  function runSwap(args: string[]): Promise<{ code: number | null; output: string }> {
+  function runSwap(
+    args: string[],
+    script = SWAP_SCRIPT,
+  ): Promise<{ code: number | null; output: string }> {
     return new Promise((resolve) => {
-      const child = spawn("/bin/sh", ["-c", SWAP_SCRIPT, "superhive-update", ...args]);
+      const child = spawn("/bin/sh", ["-c", script, "superhive-update", ...args]);
       let output = "";
       child.stdout.on("data", (chunk) => (output += chunk));
       child.stderr.on("data", (chunk) => (output += chunk));
       child.on("close", (code) => resolve({ code, output }));
     });
   }
+
+  it.each(["0", "1"])(
+    "替换后按需用新实例启动，保留路径中的空格（relaunch=%s）",
+    async (relaunch) => {
+      const root = tempDir();
+      const app = path.join(root, "Super Hive.app");
+      const staged = path.join(root, "staged");
+      mkdirSync(app);
+      mkdirSync(staged);
+      // 只替换 open 可执行文件，保留脚本实际的条件、参数和 shell 引号。
+      const script = SWAP_SCRIPT.replace("/usr/bin/open", "printf 'arg=<%s>\\n'");
+      const result = await runSwap(["999999", app, staged, relaunch], script);
+      expect(result.code).toBe(0);
+      expect(result.output.split("\n").filter((line) => line.startsWith("arg="))).toEqual(
+        relaunch === "1" ? ["arg=<-n>", `arg=<${app}>`] : [],
+      );
+    },
+  );
 
   it("等主进程退出后换上新版本，删掉旧的", async () => {
     const root = tempDir();

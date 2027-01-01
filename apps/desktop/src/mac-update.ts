@@ -9,7 +9,7 @@
  *    再用 codesign 核对签名完整（ad-hoc 签名也要完整，否则换上去以后系统拒绝打开）；
  * 4. 暂存到当前 .app 旁边的隐藏目录（同一个卷，后面的替换只是两次 rename）；
  * 5. 应用退出时起一个独立的 /bin/sh：等主进程退出，把旧 .app 挪开、新 .app 挪进来，失败就挪回去；
- *    点了「重启以更新」时再 `open` 新版本。
+ *    点了「重启以更新」时用 `open -n` 启动新版本，避免重新激活仍驻留的旧版 CLI。
  *
  * 当前位置不能写（App Translocation、dmg 等只读卷、没权限）时不下载，网页退回「打开下载页」并写明原因。
  * 不带 quarantine、签名完整时 Gatekeeper 不会拦，替换后能直接打开。0.9.4 及以前是 ad-hoc 签名，
@@ -201,7 +201,7 @@ if ! mv "$staged" "$app"; then
 fi
 rm -rf "$old"
 echo "superhive-update: replaced"
-if [ "$relaunch" = "1" ]; then /usr/bin/open "$app"; fi
+if [ "$relaunch" = "1" ]; then /usr/bin/open -n "$app"; fi
 exit 0
 `;
 
