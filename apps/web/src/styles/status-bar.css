@@ -117,6 +117,13 @@
   content: none;
 }
 
+/* 保留完整的产品名和更新提示，避免版本号挤到下一个按钮上。 */
+.status-connection:not(:has(.status-connection-own)),
+.desktop-update-status,
+.npm-update-entry {
+  flex-shrink: 0;
+}
+
 .status-item-meta.warning,
 .status-item.warning {
   color: var(--warning);
@@ -475,7 +482,10 @@
 /* ---------- 宽度不够时逐级收起 ---------- */
 @container status-bar (max-width: 1100px) {
   .status-item .status-item-text,
-  .status-lead .status-item-meta {
+  .status-lead .status-item-meta,
+  .status-bar:has(.desktop-update-status, .npm-update-entry)
+    :is(.status-owner-password, .status-im, .status-plugins, .status-notifications)
+    .status-item-label {
     display: none;
   }
 }

@@ -854,16 +854,18 @@ export function StatusBar(props: StatusBarProps) {
           }
           label={
             <>
-              {meta?.name ?? "Hive"}
-              {version && <span className="status-item-meta">{version}</span>}
-              {/* 桌面端里两边版本不一样时，把客户端的版本也写出来（一样的只在弹层里列） */}
-              {desktop && skew.kind !== "none" && serverInfo?.appVersion && (
-                <span className="status-item-meta">
-                  {t("桌面端 {0}", { 0: serverInfo.appVersion })}
-                </span>
-              )}
-              {skewShortLabel(skew) && (
-                <span className="status-connection-own">{skewShortLabel(skew)}</span>
+              {meta?.name ?? "SuperHive"}
+              {/* 平时点开看版本，提示哪一端需要更新时才在底栏列出版本号。 */}
+              {skew.kind !== "none" && (
+                <>
+                  <span className="status-item-meta">{skew.server}</span>
+                  {serverInfo?.appVersion && (
+                    <span className="status-item-meta">
+                      {t("桌面端 {0}", { 0: serverInfo.appVersion })}
+                    </span>
+                  )}
+                  <span className="status-connection-own">{skewShortLabel(skew)}</span>
+                </>
               )}
               {devFallback && <span className="status-connection-own">{t("桌面端自带")}</span>}
             </>

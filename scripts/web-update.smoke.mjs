@@ -446,11 +446,15 @@ try {
   );
   await until(
     () =>
-      chrome.cdp.evaluate(
-        "document.querySelector('.status-connection')?.textContent.includes('0.4.9')",
-      ),
+      chrome.cdp.evaluate(`(() => {
+        const entry = document.querySelector('.status-connection.ok');
+        if (entry?.textContent !== 'SuperHive') return false;
+        if (entry.getAttribute('aria-expanded') === 'false') entry.click();
+        return [...document.querySelectorAll('.status-popover .status-facts dd')]
+          .some(row => row.textContent.split(' · ')[0] === 'Server 0.4.9');
+      })()`),
     30_000,
-    "browser auto-reconnected with new version",
+    "browser auto-reconnected and shows the new Server version in connection details",
   );
   const updatedImage = await chrome.cdp.send("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync(path.join(output, "05-updated.png"), Buffer.from(updatedImage.data, "base64"));
