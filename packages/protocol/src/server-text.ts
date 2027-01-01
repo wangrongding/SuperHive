@@ -752,7 +752,27 @@ export const serverTexts = {
     zh: "房间或连接已变更，请刷新后重试。",
     en: "The room or connection has changed. Refresh and try again.",
   },
-  "action.actionsWatch": { zh: "跟踪 GitHub Actions 运行", en: "watch a GitHub Actions run" },
+  "replies.created": {
+    zh: "已跟踪 GitHub 新回复 · {target} · 截止 {deadline}，收到后通知一次",
+    en: "Watching for new GitHub replies · {target} · Until {deadline}. You'll be notified once.",
+  },
+  "replies.completed": {
+    zh: "GitHub 收到 {count} 条新回复 · {target}\n{items}",
+    en: "New GitHub replies ({count}) · {target}\n{items}",
+  },
+  "replies.cancelled": {
+    zh: "已停止跟踪 GitHub 新回复 · {target}",
+    en: "Stopped watching for GitHub replies · {target}",
+  },
+  "replies.timeout": {
+    zh: "等待已到期，未查到符合条件的 GitHub 新回复 · {target}",
+    en: "Watch expired without finding matching GitHub replies · {target}",
+  },
+  "replies.unavailable": {
+    zh: "GitHub 回复查询失败，结果未知 · {target}",
+    en: "Could not check GitHub replies. Result unknown · {target}",
+  },
+  "action.actionsWatch": { zh: "使用 GitHub 连接器", en: "use the GitHub connector" },
   "actions.created": {
     zh: "已跟踪 GitHub Actions · {run} · 截止 {deadline}\n{url}",
     en: "Watching GitHub Actions · {run} · Until {deadline}\n{url}",

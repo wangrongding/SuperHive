@@ -226,6 +226,9 @@ Hive Server 在 `/mcp` 提供 Streamable HTTP MCP。工具调用需要有效 Bea
 | `hive_actions_watch_create`                                          | [跟踪一次公开 GitHub Actions 运行](/guides/tasks/)，只接受房主在本房间发起的任务                                                                         |
 | `hive_actions_watch_list`                                            | 查看当前 Agent 为同一房主成员在本会话登记的跟踪                                                                                                          |
 | `hive_actions_watch_cancel`                                          | 用 `watchId` 停止跟踪，GitHub 上的运行不受影响                                                                                                           |
+| `hive_github_reply_watch_create`                                     | 跟踪指定 PR 或 Issue，首次查到匹配的新回复时合并通知一次                                                                                                 |
+| `hive_github_reply_watch_list`                                       | 查看本会话中当前 Agent 为同一房主成员登记的回复跟踪                                                                                                      |
+| `hive_github_reply_watch_cancel`                                     | 按 `watchId` 停止一条回复跟踪                                                                                                                            |
 | `hive_room_create`、`hive_session_create`、`hive_room_post`          | 在房主本人发起且允许的任务中创建房间、在当前房间新建子会话或跨房间／子会话派活；也能发到房主以访客身份加入的别的 Hive 上的房间；结果留在目标房间或子会话 |
 | `hive_worktree_create`、`hive_worktree_list`、`hive_worktree_remove` | 在房主本人、或邀请时允许直接让 Agent 干活的访客发起的本机开发任务中创建、查看和安全清理已登记任务线（访客只能删自己任务开的）；占用保护不能绕过          |
 | `hive_incident_report`                                               | 被派修故障单的 Agent 回报修好或没修成；只能回报派给自己的单                                                                                              |

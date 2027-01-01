@@ -1083,3 +1083,247 @@ describe("GitHub Actions watches", () => {
     expect(s.fetch).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("GitHub reply watches", () => {
+  const issue = "https://github.com/Org/Repo/issues/81";
+  const pull = "https://github.com/Org/Repo/pull/80";
+  const prefix = "https://api.github.com/repositories/456";
+  const event = (id: number, anchor = "issuecomment-", author = "owner", target = pull) => ({
+    id,
+    user: { login: author },
+    html_url: target + "#" + anchor + id,
+    body: "@other private text",
+  });
+  const issueComment = (id: number) => event(id, "issuecomment-", "owner", issue);
+  const review = {
+    ...event(47, "pullrequestreview-"),
+    state: "CHANGES_REQUESTED",
+    submitted_at: "2026-01-01T10:02:00Z",
+  };
+  const inline = (id: number) => ({ ...event(id, "discussion_r"), pull_request_review_id: 47 });
+  type State = Awaited<ReturnType<typeof setup>>;
+  function empty(s: State) {
+    s.fetch.mockImplementation(async () => Response.json([]));
+  }
+  it("does not treat a temporarily missing old comment as a new reply after restart", async () => {
+    const s = await setup();
+    s.fetch
+      .mockResolvedValueOnce(Response.json([issueComment(1)]))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([issueComment(1)]))
+      .mockResolvedValueOnce(Response.json([issueComment(1), issueComment(2)]));
+    await s.watches.createReply(() => s.task, issue, "owner", 30);
+    await s.tick();
+    s.restart();
+    await s.tick();
+    expect(s.messages()).toHaveLength(1);
+    await s.tick();
+    expect(s.messages()[1]?.content).toContain("#issuecomment-2");
+    expect(s.messages()[1]?.content).not.toContain("#issuecomment-1");
+  });
+
+  it("combines a submitted review, multiple inline comments and conversation replies once, surviving rollback and restart", async () => {
+    const s = await setup();
+    empty(s);
+    s.fetch
+      .mockResolvedValueOnce(Response.json([event(1)]))
+      .mockResolvedValueOnce(Response.json([{ ...review, state: "PENDING", submitted_at: null }]));
+    const { watch } = await s.watches.createReply(() => s.task, pull, "Owner", 30);
+    expect(watch).not.toHaveProperty("baseline");
+    expect(s.messages()[0]?.content).toContain(watch.deadline);
+    expect(s.watches.list(s.task)).toEqual([]);
+    expect(s.watches.listReplies(s.main)).toEqual([]);
+    expect(() => s.watches.cancel(s.task, watch.id)).toThrow();
+    expect(() => s.watches.cancelReply(s.main, watch.id)).toThrow();
+    s.restart();
+    await s.tick(224999);
+    expect(s.fetch).toHaveBeenCalledTimes(3);
+    s.fetch
+      .mockResolvedValueOnce(
+        Response.json([
+          { ...event(1), body: "edited" },
+          event(47),
+          event(94, "issuecomment-", "other"),
+        ]),
+      )
+      .mockResolvedValueOnce(Response.json([review]))
+      .mockResolvedValueOnce(Response.json([inline(47), inline(48), inline(48)]));
+    const restore = failSessionReceipt(s.db);
+    await expect(s.tick(1)).rejects.toThrow();
+    restore();
+    expect(s.messages()).toHaveLength(1);
+    s.restart();
+    await s.tick(0);
+    s.restart();
+    await s.tick(300000);
+    expect(s.fetch).toHaveBeenCalledTimes(6);
+    expect(s.messages()).toHaveLength(2);
+    expect(s.messages("main")).toEqual([]);
+    const receipt = s.messages()[1]!;
+    expect(receipt.text?.key).toBe("replies.completed");
+    expect(receipt.mentions).toEqual([]);
+    expect(receipt.content).not.toMatch(/private text|other|issuecomment-1/);
+    for (const item of [event(47), review, inline(47), inline(48)])
+      expect(receipt.content).toContain(item.html_url);
+    expect(s.watches.listReplies(s.task)[0]?.replies?.map((x) => x.type)).toEqual([
+      "comment",
+      "review",
+      "inline",
+      "inline",
+    ]);
+  });
+
+  it("shares PR queries across subscriptions while matching authors and deadlines independently", async () => {
+    const s = await setup();
+    empty(s);
+    const [a, b] = await Promise.all([
+      s.watches.createReply(() => s.task, pull, "OWNER", 10),
+      s.watches.createReply(() => s.main, pull, "other", 5),
+    ]);
+    expect(a.watch.id).not.toBe(b.watch.id);
+    expect(await s.watches.createReply(() => s.task, pull, "owner", 10)).toEqual({
+      ...a,
+      created: false,
+    });
+    expect(s.fetch.mock.calls.map(([url]) => url)).toEqual(
+      ["/issues/80/comments", "/pulls/80/reviews", "/pulls/80/comments"].map(
+        (path) => prefix + path + "?per_page=100&page=1",
+      ),
+    );
+    s.fetch.mockResolvedValueOnce(Response.json([event(2)]));
+    await s.tick(225000);
+    expect(s.fetch).toHaveBeenCalledTimes(6);
+    expect(s.messages()[1]?.text?.key).toBe("replies.completed");
+    expect(s.messages("main")).toHaveLength(1);
+    await s.tick(75000);
+    expect(s.messages("main")[1]?.text?.key).toBe("replies.timeout");
+  });
+
+  it("follows pagination locally, ignores old edits and never uses external links or response bodies", async () => {
+    const s = await setup();
+    const first = () =>
+      Response.json([issueComment(1)], {
+        headers: { Link: '<https://evil.invalid/x>; rel="next"' },
+      });
+    s.fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(Response.json([issueComment(2)]));
+    await s.watches.createReply(() => s.task, issue, undefined, 30);
+    expect(s.fetch.mock.calls[1]?.[0]).toBe(prefix + "/issues/81/comments?per_page=100&page=2");
+    s.fetch
+      .mockResolvedValueOnce(first())
+      .mockResolvedValueOnce(
+        Response.json([{ ...issueComment(2), body: "edited" }, issueComment(3)]),
+      );
+    await s.tick(150000);
+    expect(s.messages()[1]?.content).toContain("#issuecomment-3");
+    expect(s.messages()[1]?.content).not.toMatch(/issuecomment-2|private text|evil/);
+    expect(s.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects malformed URLs, incompatible links, missing grants, invalid logins and incomplete baselines", async () => {
+    const s = await setup();
+    for (const url of [
+      issue + "?key=s",
+      issue + "#fragment",
+      issue.replace("Org", "other"),
+      issue.replace("Org", "me@Org"),
+      issue.replace("Repo", ".."),
+      issue.replace("81", "0"),
+      issue.replace("81", "9007199254740993"),
+    ]) {
+      await expect(s.watches.createReply(() => s.task, url, undefined, 10)).rejects.toThrow();
+    }
+    await expect(s.watches.createReply(() => s.task, issue, "@me", 10)).rejects.toThrow();
+    expect(s.fetch).not.toHaveBeenCalled();
+    s.fetch
+      .mockResolvedValueOnce(Response.json([event(2)]))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(new Response("secret", { status: 502 }));
+    await expect(s.watches.createReply(() => s.task, issue, undefined, 10)).rejects.toThrow(
+      "未登记",
+    );
+    await expect(s.watches.createReply(() => s.task, pull, undefined, 10)).rejects.toThrow(
+      "未登记",
+    );
+    expect(s.messages()).toEqual([]);
+  });
+
+  it.each(["revoke", "recall", "cancel"] as const)(
+    "drops an in-flight result after %s and skips remaining endpoints",
+    async (change) => {
+      const s = await setup();
+      empty(s);
+      const { watch } = await s.watches.createReply(() => s.task, pull, undefined, 30);
+      const reply = s.holdQuery();
+      const sweep = s.tick(225000);
+      if (change === "revoke") s.regrant();
+      if (change === "recall") s.db.deleteMessage(s.task.requester, s.task.parent.id);
+      if (change === "cancel") s.watches.cancelReply(s.task, watch.id);
+      reply(Response.json([event(2)]));
+      await sweep;
+      s.restart();
+      await s.tick(300000);
+      expect(s.fetch).toHaveBeenCalledTimes(4);
+      expect(s.messages().map((x) => x.text?.key)).toEqual(
+        change === "cancel" ? ["replies.created", "replies.cancelled"] : ["replies.created"],
+      );
+    },
+  );
+
+  it("does not deliver partial PR feedback when rate limited, shares backoff with Actions across restart", async () => {
+    const s = await setup();
+    empty(s);
+    await s.watches.createReply(() => s.task, pull, undefined, 30);
+    s.fetch
+      .mockResolvedValueOnce(Response.json([event(3)]))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "retry-after": "300" } }),
+      );
+    await s.tick(225000);
+    expect(s.messages()).toHaveLength(1);
+    s.restart();
+    await s.tick(299999);
+    await expect(s.create()).rejects.toThrow("限流");
+    expect(s.fetch).toHaveBeenCalledTimes(5);
+    s.fetch
+      .mockResolvedValueOnce(Response.json([event(3)]))
+      .mockResolvedValueOnce(Response.json([review]));
+    await s.tick(1);
+    expect(s.messages()[1]?.content).toContain("#issuecomment-3");
+    expect(s.messages()[1]?.content).toContain("#pullrequestreview-47");
+  });
+
+  it("paces requests with the remaining anonymous quota and counts Actions in the same interval", async () => {
+    const s = await setup();
+    await s.create();
+    s.fetch.mockResolvedValueOnce(
+      Response.json([], {
+        headers: {
+          "x-ratelimit-remaining": "2",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1200),
+        },
+      }),
+    );
+    await s.watches.createReply(() => s.task, issue, undefined, 30);
+    await s.tick();
+    expect(s.fetch).toHaveBeenCalledTimes(3);
+    await s.tick(470000);
+    expect(s.fetch).toHaveBeenCalledTimes(3);
+    s.fetch.mockResolvedValueOnce(Response.json([issueComment(3)]));
+    await s.tick(11000);
+    expect(s.messages().at(-1)?.text?.key).toBe("replies.completed");
+  });
+
+  it.each([403, 503])(
+    "distinguishes failed queries (%s) from expiration without matches",
+    async (status) => {
+      const s = await setup();
+      empty(s);
+      await s.watches.createReply(() => s.task, issue, undefined, 3);
+      s.fetch.mockResolvedValueOnce(new Response("secret", { status }));
+      await s.tick();
+      await s.tick(60000);
+      expect(s.messages()[1]?.text?.key).toBe("replies.unavailable");
+      expect(s.messages()[1]?.content).not.toContain("secret");
+    },
+  );
+});

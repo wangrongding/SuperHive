@@ -453,7 +453,7 @@ export function GithubConnector({
                   <GithubMark />
                   <div className="im-card-title">
                     <strong>{connection.repository}</strong>
-                    <small>GitHub Actions</small>
+                    <small>GitHub Actions · PR · Issue</small>
                   </div>
                   <div className="im-card-actions">
                     <Button

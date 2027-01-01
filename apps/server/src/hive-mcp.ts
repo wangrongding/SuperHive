@@ -239,6 +239,13 @@ export type HiveMcpContext = {
   actions?: {
     repositories: string[];
     get: (url: string) => ReturnType<ActionsWatches["get"]>;
+    createReply: (
+      url: string,
+      author: string | undefined,
+      minutes: number,
+    ) => ReturnType<ActionsWatches["createReply"]>;
+    listReplies: () => ReturnType<ActionsWatches["listReplies"]>;
+    cancelReply: (id: string) => ReturnType<ActionsWatches["cancelReply"]>;
     create: (url: string, timeoutMinutes: number) => ReturnType<ActionsWatches["create"]>;
     list: () => ReturnType<ActionsWatches["list"]>;
     cancel: (id: string) => ReturnType<ActionsWatches["cancel"]>;
@@ -985,6 +992,88 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
       "本房间已连接的公开仓库：" +
       actions.repositories.join("、") +
       "。限房主本人在本房间发起的任务，访客和跨房间转来的任务不可用。跟踪按房间、会话、房主成员身份和 Agent 隔离，房主换成员名加入也不共享。";
+    server.registerTool(
+      "hive_github_reply_watch_create",
+      {
+        title: "Watch a GitHub issue or pull request for new replies",
+        description:
+          "仅在明确要求有新回复时通知才登记。Issue 跟踪新评论，PR 同时跟踪普通评论、已提交的 Review 和代码行评论。可指定作者。Server 从登记起查询，命中后在原会话合并通知一次。登记后结束本轮，不要轮询、定时或重复登记。" +
+          watchScope,
+        inputSchema: {
+          targetUrl: z
+            .string()
+            .trim()
+            .max(300)
+            .describe(
+              "https://github.com/owner/repo/issues/123 或 https://github.com/owner/repo/pull/123",
+            ),
+          author: z
+            .string()
+            .trim()
+            .min(1)
+            .max(105)
+            .optional()
+            .describe("只接收此 GitHub 用户名的新回复，不带 @。省略则接收所有作者。"),
+          timeoutMinutes: z
+            .number()
+            .int()
+            .min(3)
+            .max(1440)
+            .optional()
+            .describe("最多等待 3–1440 分钟，默认 24 小时"),
+        },
+      },
+      async ({ targetUrl, author, timeoutMinutes }) => {
+        try {
+          return toolResult(
+            await actions.createReply(targetUrl, author, timeoutMinutes ?? 1440),
+            context.takeInbox(),
+          );
+        } catch (error) {
+          return toolError(error);
+        }
+      },
+    );
+    server.registerTool(
+      "hive_github_reply_watch_list",
+      {
+        title: "List GitHub reply watches",
+        description:
+          "查看当前会话的 GitHub PR 和 Issue 回复跟踪，等待中的在前，最多 50 条。" + watchScope,
+        annotations: { readOnlyHint: true },
+        inputSchema: {},
+      },
+      async () => {
+        try {
+          return toolResult({ watches: actions.listReplies() }, context.takeInbox());
+        } catch (error) {
+          return toolError(error);
+        }
+      },
+    );
+    server.registerTool(
+      "hive_github_reply_watch_cancel",
+      {
+        title: "Stop watching for GitHub replies",
+        description: "停止一条 GitHub PR 或 Issue 回复跟踪。" + watchScope,
+        inputSchema: {
+          watchId: z
+            .string()
+            .uuid()
+            .describe("hive_github_reply_watch_create 或 hive_github_reply_watch_list 返回的 id"),
+        },
+      },
+      async ({ watchId }) => {
+        try {
+          return toolResult(
+            { cancelled: true, watch: actions.cancelReply(watchId) },
+            context.takeInbox(),
+          );
+        } catch (error) {
+          return toolError(error);
+        }
+      },
+    );
     server.registerTool(
       "hive_actions_run_get",
       {

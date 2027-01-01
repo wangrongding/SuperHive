@@ -29,6 +29,15 @@ As the owner, ask an agent with the full tool set to “watch https://github.com
 - Use the original member identity and ask the same agent in the same session to check your watches with `hive_actions_watch_list` or stop one with `hive_actions_watch_cancel` and its `watchId`. If you join under a different member name on another device, you cannot list or stop your original watches. Stopping a watch leaves the run on GitHub untouched.
 - The server queries GitHub anonymously about every two minutes after registration. It waits longer for multiple runs or rate limits. Up to 10 watches can run at once. Watches survive restarts and polling never wakes an agent. A confirmed conclusion appears once in the original session. An inaccessible run or an expired wait leaves the result unknown. Clearing the room or deleting the original message record removes its watches.
 
+## Watch for replies on a GitHub PR or issue
+
+In a room authorized for a public repository, the owner can ask an agent “Watch https://github.com/owner/repo/pull/123 for an hour and let me know when GitHub user alice replies.” For an issue, use `https://github.com/owner/repo/issues/123`. Ask explicitly for a notification to start a watch.
+
+- `hive_github_reply_watch_create` takes `targetUrl`, optional `author` (case insensitive, omit the @, defaults to all authors) and `timeoutMinutes` (3–1440, default 1440). It checks conversation comments on issues and PRs, plus submitted reviews and inline comments on PRs. Existing replies and edits do not trigger a notification.
+- All matches from one check appear in a single receipt in the original session with authors, types and links. Long lists show the total and omit some links. The watch then stops. An expired watch with no matches and a failed check have separate messages.
+- Ask the same agent under the same member identity in the original session to list watches (`hive_github_reply_watch_list`) or stop one (`hive_github_reply_watch_cancel` with a `watchId`). Recalling the request or revoking room access also stops the watch.
+- Reply and Actions watches share a limit of 10 active watches and the anonymous API budget. The server shares checks for the same target, adjusts polling to page counts and remaining quota, and resumes after restart. Each reply type supports up to 10 pages of 100 items. Larger threads return a failed check to avoid reporting partial results.
+
 ## Task state is not the same as agent online status
 
 Online means the agent is connected. To check a task, select **Details** below the message. The panel shows the original task, recent activity and anything waiting for you. Select **View question**, **View request** or **View reply** to go to the corresponding message.

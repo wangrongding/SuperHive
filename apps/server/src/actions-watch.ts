@@ -8,24 +8,81 @@ import {
 } from "@superhive/protocol";
 import type { CreateMessageInput, HiveDatabase } from "./database.js";
 import { checkRun, parseRunUrl, POLL_MS } from "./github-actions.js";
+import { readGithub, type GithubReader } from "./github-reader.js";
+import {
+  checkReplies,
+  parseReplyUrl,
+  replyId,
+  type ReplyTarget,
+  type Reply,
+  type Snapshot,
+} from "./github-replies.js";
 import type { GithubConnections } from "./github-connections.js";
 import type { FetchFn } from "./proxy-fetch.js";
 import { ToolInputError } from "./tool-input-error.js";
 
 type Task = { agent: Participant; requester: Participant; parent: ChatMessage };
-type Watch = {
+type BaseWatch = {
   id: string;
   repository: string;
   repositoryId: number;
+  deadline: string;
+  status: "watching" | "completed" | "cancelled" | "timeout" | "unavailable";
+};
+type RunWatch = BaseWatch & {
   runId: number;
   runAttempt: number;
   workflow: string;
   headSha: string;
   runUrl: string;
-  deadline: string;
-  status: "watching" | "completed" | "cancelled" | "timeout" | "unavailable";
   conclusion?: string;
 };
+type ReplyWatch = BaseWatch &
+  ReplyTarget & {
+    author?: string;
+    replies?: Reply[];
+    baseline: string[];
+    cost: number;
+    lastCheckFailed?: boolean;
+  };
+type Watch = RunWatch | ReplyWatch;
+function publicReply(watch: ReplyWatch) {
+  const {
+    id,
+    repository,
+    repositoryId,
+    targetUrl,
+    number,
+    pull,
+    deadline,
+    status,
+    author,
+    replies,
+  } = watch;
+  return {
+    id,
+    repository,
+    repositoryId,
+    targetUrl,
+    number,
+    pull,
+    deadline,
+    status,
+    ...(author ? { author } : {}),
+    ...(replies ? { replies } : {}),
+  };
+}
+
+// 单个 ServerText 字符串参数最多 4000 字。超长评审保留完整链接，剩余项可在原帖查看。
+function replyLines(replies: Reply[]) {
+  let items = "";
+  for (const item of replies) {
+    const line = item.author + " · " + item.type + " · " + item.url;
+    if (items.length + line.length + 1 > 3998) return items + "\n…";
+    items += (items ? "\n" : "") + line;
+  }
+  return items;
+}
 
 type Origin = {
   room_id: string;
@@ -65,6 +122,11 @@ export class ActionsWatches {
       response: Promise<{ result: Awaited<ReturnType<typeof checkRun>>; observedAt: number }>;
     }
   >();
+  private readonly replyQueries = new Map<
+    string,
+    { grantId: string; revoked: boolean; response: Promise<Snapshot> }
+  >();
+  private quota?: { remaining: number; reset: number };
   private timer: NodeJS.Timeout | undefined;
   private onError: ((error: unknown) => void) | undefined;
   private readonly retryAt = new Map<string, number>();
@@ -183,7 +245,7 @@ export class ActionsWatches {
   /** 连接器撤权时调用。已经发出的共享请求仍可供其他有效订阅使用。 */
   revoke(grantIds: readonly string[]) {
     if (this.stop.signal.aborted || !grantIds.length) return;
-    for (const query of this.queries.values()) {
+    for (const query of [...this.queries.values(), ...this.replyQueries.values()]) {
       if (grantIds.includes(query.grantId)) query.revoked = true;
     }
     const remove = this.db.prepare("DELETE FROM actions_watches WHERE grant_id=?");
@@ -204,17 +266,45 @@ export class ActionsWatches {
     const pending = this.queries.get(key);
     if (pending) return pending;
     // 同一响应只取一次确认时间，避免先写的回执让后处理的订阅跨过截止时间。
-    const response = checkRun(this.fetch, target, this.stop.signal, this.now, (until) => {
-      if (this.stop.signal.aborted) return;
-      this.blockedUntil = Math.max(this.blockedUntil, until);
-      this.database.setSetting(BACKOFF_KEY, String(this.blockedUntil));
-      this.reschedule();
-    })
+    const response = checkRun(this.readGithub, target)
       .then((result) => ({ result, observedAt: this.now() }))
       .finally(() => this.queries.delete(key));
     const query = { grantId, revoked: false, response };
     this.queries.set(key, query);
     return query;
+  }
+
+  private readonly readGithub: GithubReader = async (url) => {
+    if (this.stop.signal.aborted || this.now() < this.blockedUntil) return { kind: "retry" };
+    return readGithub(
+      this.fetch,
+      url,
+      this.stop.signal,
+      this.now,
+      (until) => {
+        if (this.stop.signal.aborted) return;
+        this.blockedUntil = Math.max(this.blockedUntil, until);
+        this.database.setSetting(BACKOFF_KEY, String(this.blockedUntil));
+        this.reschedule();
+      },
+      (remaining, reset) => {
+        this.quota = { remaining, reset };
+      },
+    );
+  };
+
+  // 按目标计费，同一 PR 的三类回复和分页都占用 Actions 共用的匿名额度。
+  private interval(cost: number) {
+    const now = this.now();
+    const quota = this.quota;
+    const paced =
+      quota && quota.reset > now
+        ? Math.min(
+            quota.reset - now,
+            Math.ceil(((quota.reset - now) * cost) / Math.max(1, quota.remaining)),
+          )
+        : 0;
+    return Math.max(POLL_MS, cost * 75_000, paced);
   }
 
   private delegation(originId: string, agentId: string, requesterId: string) {
@@ -298,34 +388,50 @@ export class ActionsWatches {
     return agent;
   }
 
-  list(task: Task): Watch[] {
+  private scoped(task: Task, replies: boolean) {
     return (
       this.db
         .prepare(
           `SELECT * FROM actions_watches WHERE ${scopeWhere}
-      ORDER BY next_at IS NULL, rowid DESC LIMIT 50`,
+      AND (run_key GLOB 'reply/*')=? ORDER BY next_at IS NULL, rowid DESC LIMIT 50`,
         )
-        .all(...scopeOf(task)) as Row[]
+        .all(...scopeOf(task), Number(replies)) as Row[]
     )
       .filter((row) => this.authorized(row))
       .map(read);
   }
 
-  cancel(task: Task, id: string): Watch {
+  list(task: Task) {
+    return this.scoped(task, false).filter((w) => "runId" in w);
+  }
+
+  listReplies(task: Task) {
+    return this.scoped(task, true)
+      .filter((w) => "targetUrl" in w)
+      .map(publicReply);
+  }
+
+  private stopWatch(task: Task, id: string, replies: boolean) {
     const row = this.db
       .prepare(`SELECT * FROM actions_watches WHERE id=? AND next_at IS NOT NULL AND ${scopeWhere}`)
       .get(id, ...scopeOf(task)) as Row | undefined;
-    if (!row) throw new ToolInputError("当前会话中没有你可取消的这条跟踪。");
+    if (!row || "targetUrl" in read(row) !== replies)
+      throw new ToolInputError("当前会话中没有你可取消的这条跟踪。");
     const watch = this.finish(row, "cancelled");
     this.reschedule();
     return watch;
   }
+  cancel(task: Task, id: string) {
+    return this.stopWatch(task, id, false) as RunWatch;
+  }
+  cancelReply(task: Task, id: string) {
+    return publicReply(this.stopWatch(task, id, true) as ReplyWatch);
+  }
 
-  private async query(authorize: () => Task, runUrl: string) {
+  private access(authorize: () => Task, repository: string) {
     const initial = authorize();
     const { parent } = initial;
-    const target = parseRunUrl(runUrl);
-    const grant = this.github.grantFor(initial.agent.roomId, target.repository);
+    const grant = this.github.grantFor(initial.agent.roomId, repository);
     if (!grant) {
       throw new ToolInputError("本房间未授权此 GitHub 仓库。");
     }
@@ -360,6 +466,17 @@ export class ActionsWatches {
         "GitHub 限流，结果未知。请在 " + new Date(this.blockedUntil).toISOString() + " 后重试。",
       );
     }
+    const current = () => {
+      const task = authorize();
+      ensureCurrent(task);
+      return task;
+    };
+    return { current, origin, grantId, repositoryId };
+  }
+
+  private async query(authorize: () => Task, runUrl: string) {
+    const target = parseRunUrl(runUrl);
+    const { current, origin, grantId, repositoryId } = this.access(authorize, target.repository);
     const query = this.check(target, grantId);
     const { result, observedAt } = await query.response;
     if (query.revoked) throw new ToolInputError("仓库授权已失效。");
@@ -391,12 +508,6 @@ export class ActionsWatches {
       headSha: run.head_sha,
       runUrl,
     };
-    // 在最后一个 await 之后复核，保证复核和返回结果或写入订阅之间没有异步间隙。
-    const current = () => {
-      const task = authorize();
-      ensureCurrent(task);
-      return task;
-    };
     return { current, origin, grantId, run, info, observedAt };
   }
 
@@ -409,7 +520,7 @@ export class ActionsWatches {
   async create(authorize: () => Task, runUrl: string, timeoutMinutes: number) {
     const { current, origin, grantId, run, info, observedAt } = await this.query(authorize, runUrl);
     const task = current();
-    const { agent, parent } = task;
+    const { parent } = task;
     const key = [run.repository.id, run.id, run.run_attempt].join("/");
     const existing = this.db
       .prepare(
@@ -419,6 +530,7 @@ export class ActionsWatches {
       .get(...scopeOf(task), key, grantId) as Row | undefined;
     if (existing && this.authorized(existing)) {
       const watch = read(existing);
+      if (!("runId" in watch)) throw new ToolInputError("跟踪类型不匹配。");
       const expired = observedAt >= Date.parse(watch.deadline);
       if (
         watch.status === "watching" &&
@@ -428,7 +540,7 @@ export class ActionsWatches {
           const finished = expired
             ? this.finish(existing, "timeout")
             : this.finish(this.observe(existing, observedAt, run.conclusion!), "observed");
-          return { watch: finished, created: false };
+          return { watch: finished as RunWatch, created: false };
         } catch (error) {
           this.retryAt.set(existing.id, this.now() + 5_000);
           throw error;
@@ -445,18 +557,106 @@ export class ActionsWatches {
       }
     }
     const conclusion = run.status === "completed" ? run.conclusion : null;
-    if (!conclusion) {
-      const active = this.db
-        .prepare("SELECT count(*) AS n FROM actions_watches WHERE next_at IS NOT NULL")
-        .get() as { n: number };
-      if (active.n >= 10) throw new ToolInputError("已有 10 条 GitHub Actions 跟踪，请稍后重试。");
-    }
+    if (!conclusion) this.checkCapacity();
     const watch: Watch = {
       id: randomUUID(),
       ...info,
       deadline: new Date(this.now() + timeoutMinutes * 60_000).toISOString(),
       ...(conclusion ? { status: "completed", conclusion } : { status: "watching" }),
     };
+    return this.register(
+      task,
+      origin,
+      grantId,
+      key,
+      watch,
+      conclusion ? observedAt : null,
+      POLL_MS,
+    );
+  }
+
+  private checkCapacity() {
+    if (this.active().length >= 10)
+      throw new ToolInputError("已有 10 条 GitHub 跟踪，请稍后重试。");
+  }
+
+  async createReply(
+    authorize: () => Task,
+    url: string,
+    author: string | undefined,
+    timeoutMinutes: number,
+  ) {
+    const parsed = parseReplyUrl(url, author);
+    const { current, origin, grantId, repositoryId } = this.access(authorize, parsed.repository);
+    const target = { ...parsed, repositoryId };
+    const key = ["reply", repositoryId, target.pull ? "pull" : "issues", target.number].join("/");
+    const filter = author?.toLowerCase();
+    const existing = (task: Task) => {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM actions_watches WHERE ${scopeWhere} AND run_key=? AND grant_id=? AND (next_at IS NOT NULL OR origin_id=?) ORDER BY rowid DESC`,
+        )
+        .all(...scopeOf(task), key, grantId, origin.origin_id) as Row[];
+      for (const row of rows) {
+        const watch = read(row);
+        if ("targetUrl" in watch && watch.author === filter && this.authorized(row))
+          return { created: false, watch: publicReply(watch) };
+      }
+    };
+    const before = existing(current());
+    if (before) return before;
+    this.checkCapacity();
+    // 相同授权下的并发登记共用基线。重新授权的请求不能加入旧查询。
+    const queryKey = grantId + "/" + key;
+    let query = this.replyQueries.get(queryKey);
+    if (!query) {
+      const response = checkReplies(async (url) => {
+        if (
+          this.stop.signal.aborted ||
+          !this.github.isActive(grantId, { roomId: origin.room_id, repositoryId })
+        )
+          return { kind: "unavailable" };
+        return this.readGithub(url);
+      }, target).finally(() => this.replyQueries.delete(queryKey));
+      query = { grantId, revoked: false, response };
+      this.replyQueries.set(queryKey, query);
+    }
+    const snapshot = await query.response;
+    const task = current();
+    if (query.revoked) throw new ToolInputError("仓库授权已失效。");
+    if (snapshot.kind !== "replies")
+      throw new ToolInputError(
+        "GitHub 回复查询失败，无法确认已有回复，未登记跟踪。请核对链接或稍后重试。",
+      );
+    const duplicate = existing(task);
+    if (duplicate) return duplicate;
+    this.checkCapacity();
+    const watch: ReplyWatch = {
+      ...target,
+      id: randomUUID(),
+      status: "watching",
+      ...(filter ? { author: filter } : {}),
+      baseline: snapshot.replies.map(replyId),
+      lastCheckFailed: true,
+      cost: snapshot.cost,
+      deadline: new Date(this.now() + timeoutMinutes * 60_000).toISOString(),
+    };
+    // 即使只等三分钟，也要为首次复查留出时间。
+    const delay = Math.min(this.interval(snapshot.cost), timeoutMinutes * 60_000 - 30_000);
+    this.register(task, origin, grantId, key, watch, null, delay);
+    return { created: true, watch: publicReply(watch) };
+  }
+
+  private register<T extends Watch>(
+    task: Task,
+    origin: Origin,
+    grantId: string,
+    key: string,
+    watch: T,
+    observedAt: number | null,
+    delay: number,
+  ) {
+    const { agent, parent } = task;
     const data = JSON.stringify(watch);
     this.receipt(agent, parent.sessionId ?? "main", watch, () => {
       this.db
@@ -474,8 +674,8 @@ export class ActionsWatches {
           grantId,
           key,
           data,
-          conclusion ? observedAt : null,
-          conclusion ? null : this.now() + POLL_MS,
+          observedAt,
+          observedAt !== null ? null : this.now() + delay,
         );
     });
     this.reschedule();
@@ -485,12 +685,20 @@ export class ActionsWatches {
   // 回执和投递标记同事务提交。回滚时保留已确认的结果，重启后只补投本条回执。
   private receipt(agent: Participant, scope: string, watch: Watch, onInsert: () => void) {
     const key = watch.status === "watching" ? "created" : watch.status;
-    const text = serverText(`actions.${key}`, {
-      run: `${watch.repository} · ${watch.workflow} · ${watch.headSha.slice(0, 7)} · #${watch.runId} (run_attempt ${watch.runAttempt})`,
-      url: watch.runUrl,
-      ...(key === "created" ? { deadline: this.formatDeadline(watch.deadline) } : {}),
-      conclusion: watch.conclusion ?? "",
-    });
+    const text =
+      "targetUrl" in watch
+        ? serverText(`replies.${key}`, {
+            target: watch.targetUrl + (watch.author ? " · " + watch.author : ""),
+            ...(key === "created" ? { deadline: this.formatDeadline(watch.deadline) } : {}),
+            items: replyLines(watch.replies ?? []),
+            count: watch.replies?.length ?? 0,
+          })
+        : serverText(`actions.${key}`, {
+            run: `${watch.repository} · ${watch.workflow} · ${watch.headSha.slice(0, 7)} · #${watch.runId} (run_attempt ${watch.runAttempt})`,
+            url: watch.runUrl,
+            ...(key === "created" ? { deadline: this.formatDeadline(watch.deadline) } : {}),
+            conclusion: watch.conclusion ?? "",
+          });
     this.post(agent, {
       kind: "receipt",
       text,
@@ -502,14 +710,15 @@ export class ActionsWatches {
   }
 
   // 先于回执事务持久化结果。next_at 非空表示订阅仍有效，可在补投前撤回、撤权或取消。
-  private observe(row: Row, at: number, conclusion?: string): Row {
+  private observe(row: Row, at: number, result?: string | Reply[]): Row {
     const watch = read(row);
-    if (conclusion) {
+    if ("runId" in watch && typeof result === "string") {
       watch.status = "completed";
-      watch.conclusion = conclusion;
-    } else {
-      watch.status = "unavailable";
-    }
+      watch.conclusion = result;
+    } else if ("targetUrl" in watch && Array.isArray(result)) {
+      watch.status = "completed";
+      watch.replies = result;
+    } else watch.status = "unavailable";
     const data = JSON.stringify(watch);
     const saved = this.db
       .prepare(
@@ -525,8 +734,12 @@ export class ActionsWatches {
     if (!agent) throw new ToolInputError("当前会话中没有你可操作的这条跟踪。");
     const watch = read(row);
     if (status !== "observed") {
-      watch.status = status;
-      delete watch.conclusion;
+      watch.status =
+        status === "timeout" && "targetUrl" in watch && watch.lastCheckFailed
+          ? "unavailable"
+          : status;
+      if ("runId" in watch) delete watch.conclusion;
+      else delete watch.replies;
     }
     this.receipt(agent, row.scope, watch, () => {
       const updated = this.db
@@ -605,7 +818,11 @@ export class ActionsWatches {
         if (group) group.push(row);
         else groups.set(key, [row]);
       }
-      const interval = Math.max(POLL_MS, groups.size * 75_000);
+      let cost = 0;
+      for (const group of groups.values()) {
+        const watch = read(group[0]!);
+        cost += "cost" in watch ? watch.cost : 1;
+      }
       // 恢复额度时可能有多次运行同时到期。串行查询，优先保护离截止最近的订阅。
       const deadline = (group: Pending[]) =>
         Math.min(...group.map((row) => Date.parse(read(row).deadline)));
@@ -614,7 +831,20 @@ export class ActionsWatches {
         const due = group.find((row) => row.next_at <= this.now() && ready(row));
         if (!due) continue;
         this.reschedule();
-        const { result, observedAt } = await this.check(read(due), due.grant_id!).response;
+        const target = read(due);
+        const { result, observedAt } =
+          "runId" in target
+            ? await this.check(target, due.grant_id!).response
+            : {
+                result: await checkReplies(async (url) => {
+                  // 每一页发请求前都需要至少一份有效授权。
+                  if (this.stop.signal.aborted || !group.some((row) => ready(row)))
+                    return { kind: "retry" };
+                  return this.readGithub(url);
+                }, target),
+                observedAt: this.now(),
+              };
+        if (result.kind === "replies" && "cost" in target) cost += result.cost - target.cost;
         if (this.stop.signal.aborted) return;
         // 同一轮里即使登记时间错开，也只查一次。只处理请求发出前已存在的订阅。
         const receipts: Row[] = [];
@@ -633,13 +863,35 @@ export class ActionsWatches {
             ) {
               receipts.push(this.observe(row, observedAt, result.run.conclusion));
             } else {
+              const watch = read(row);
+              if ("targetUrl" in watch) {
+                watch.lastCheckFailed = result.kind === "retry";
+                if (result.kind === "replies") {
+                  watch.cost = result.cost;
+                  const seen = new Set(watch.baseline);
+                  const hits = result.replies.filter(
+                    (item) =>
+                      !seen.has(replyId(item)) &&
+                      (!watch.author || watch.author === item.author.toLowerCase()),
+                  );
+                  if (hits.length) {
+                    receipts.push(this.observe(row, observedAt, hits));
+                    continue;
+                  }
+                  // 即使旧回复暂时不可见，重新出现或作者改名时也不能再次命中。
+                  for (const item of result.replies) seen.add(replyId(item));
+                  watch.baseline = [...seen];
+                }
+              }
               const next =
                 result.kind === "retry" && this.blockedUntil > this.now()
                   ? this.blockedUntil
-                  : this.now() + interval;
+                  : this.now() + this.interval(cost);
               this.db
-                .prepare("UPDATE actions_watches SET next_at=? WHERE id=? AND next_at IS NOT NULL")
-                .run(next, row.id);
+                .prepare(
+                  "UPDATE actions_watches SET next_at=?,data=? WHERE id=? AND next_at IS NOT NULL AND observed_at IS NULL",
+                )
+                .run(next, JSON.stringify(watch), row.id);
             }
           } catch (error) {
             retry(row, error);

@@ -207,7 +207,7 @@ const catalog: CatalogItem[] = localized(() => [
     id: "github" as const,
     category: "development",
     label: "GitHub",
-    description: t("查询公开仓库的 Actions 运行，或跟踪到结束"),
+    description: t("查看 Actions 运行，跟踪构建结果和 PR、Issue 新回复"),
   },
 ]);
 
@@ -610,7 +610,7 @@ export function ConnectorsDialog({
                     {detail.item.kind === "github" ? (
                       <p>
                         {t(
-                          "只读访问公开仓库，无需令牌。选定房间后，向 Agent 发送 Actions 运行链接即可查询。只有明确要求通知时才会跟踪。",
+                          "只读访问公开仓库，无需令牌。在授权房间发送 Actions 运行链接可查进度，也可以请 Agent 在构建结束或指定 PR、Issue 有新回复时通知一次。",
                         )}
                       </p>
                     ) : (

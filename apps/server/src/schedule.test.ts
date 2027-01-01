@@ -174,6 +174,9 @@ const watchCall = [
   { runUrl: "https://github.com/org/repo/actions/runs/123" },
 ] as const;
 const watchCalls = [
+  ["hive_github_reply_watch_create", { targetUrl: "https://github.com/org/repo/pull/123" }],
+  ["hive_github_reply_watch_list", {}],
+  ["hive_github_reply_watch_cancel", { watchId: "00000000-0000-4000-8000-000000000001" }],
   ["hive_actions_run_get", { runUrl: "https://github.com/org/repo/actions/runs/123" }],
   watchCall,
   ["hive_actions_watch_list", {}],
@@ -198,6 +201,30 @@ describe("hive_actions_watch", () => {
       if (reason) expect((result.content as Array<{ text: string }>)[0]!.text).toContain(reason);
     }
   };
+
+  it("creates, lists and cancels a reply watch through the authorized connector", async () => {
+    const actionsFetch = vi.fn<FetchFn>();
+    const { app, client } = await executingRoom({ actionsFetch });
+    await connectRepo(app, actionsFetch);
+    actionsFetch.mockImplementation(async () => Response.json([]));
+    const call = (type: string, args: Record<string, unknown> = {}) =>
+      client.callTool({ name: "hive_github_reply_watch_" + type, arguments: args });
+    const targetUrl = "https://github.com/org/repo/pull/81";
+    expect((await call("create", { targetUrl, timeoutMinutes: 2 })).isError).toBe(true);
+    expect(actionsFetch).not.toHaveBeenCalled();
+    const result = await call("create", { targetUrl, author: "Owner", timeoutMinutes: 60 });
+    expect(result.structuredContent).toMatchObject({
+      created: true,
+      watch: { targetUrl, author: "owner", status: "watching", deadline: utc(60) },
+    });
+    const { watch } = result.structuredContent as { watch: { id: string } };
+    expect((await call("list")).structuredContent).toEqual({ watches: [watch] });
+    expect((await call("cancel", { watchId: watch.id })).structuredContent).toMatchObject({
+      cancelled: true,
+      watch: { status: "cancelled" },
+    });
+    expect(actionsFetch).toHaveBeenCalledTimes(3);
+  });
 
   it("does not query GitHub or expose watches outside an active task", async () => {
     const actionsFetch = vi.fn<FetchFn>();
