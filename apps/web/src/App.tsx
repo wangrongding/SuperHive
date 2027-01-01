@@ -1773,6 +1773,7 @@ export function App({
 
     const handleSettingsKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.isComposing) return;
         event.preventDefault();
         closeSettings();
         return;
@@ -1780,7 +1781,7 @@ export function App({
       if (event.key !== "Tab") return;
 
       const focusable = settingsDialogRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'a[href], button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])',
       );
       if (!focusable?.length) return;
       const first = focusable[0];

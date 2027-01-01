@@ -11,7 +11,13 @@ class FakeWorker {
   reply = (data: WorkerReply) => this.onmessage?.({ data });
 }
 
-const START = { asr: "/a", vad: "/v", token: "t", lang: "zh-Hans", hotwords: "" };
+const START = {
+  asr: "/a",
+  vad: "/v",
+  token: "t",
+  lang: "zh-Hans",
+  hotwords: { title: "SuperHive", caption: "codex2", description: "README" },
+};
 const handlers = (): EngineHandlers => ({
   onHeard: vi.fn(),
   onFinished: vi.fn(),

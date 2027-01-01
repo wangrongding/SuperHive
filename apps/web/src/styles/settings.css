@@ -1101,3 +1101,38 @@
 .mobile-access-body .owner-pair .settings-note.error {
   margin: 8px 0 0;
 }
+
+/* 设置 · 聊天与输入 · 语音输入热词 */
+.settings-group.divided.voice-hotwords-settings {
+  padding-top: 16px;
+}
+
+.voice-hotwords-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.voice-hotwords-heading > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.voice-hotwords-meta {
+  display: flex;
+  align-items: baseline;
+  margin-top: 6px;
+}
+
+.voice-hotwords-meta .settings-note {
+  margin: 0;
+}
+
+.voice-hotwords-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-hotwords-settings .settings-note {
+  overflow-wrap: anywhere;
+}

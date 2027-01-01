@@ -44,6 +44,7 @@ import { ownerDevicesIntro } from "./owner-devices-dialog";
 import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agent-updates";
 import { NetworkProxySettingsGroup } from "./network-proxy-settings";
 import { MailImagesSetting } from "./mail-reader";
+import { VoiceHotwordsSetting } from "./voice/voice-hotwords-settings";
 import { RemoteJoinsGroup } from "./remote-joins-settings";
 import { RemoteMentionsSettingsGroup } from "./remote-mentions";
 import { AgentTunnelsGroup } from "./agent-tunnels-settings";
@@ -390,6 +391,8 @@ export function SettingsDialog({
                   </div>
                   <MailImagesSetting />
                 </div>
+
+                <VoiceHotwordsSetting />
               </section>
             )}
 

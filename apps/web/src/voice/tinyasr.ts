@@ -38,6 +38,15 @@ type Exports = {
 };
 
 export type Word = { text: string; join?: boolean };
+/**
+ * 传给 TinyASR `tinyasr_session_set_context` 的三级热词（权重：title 2.0 > caption 1.3 > description 1.0）。
+ * 各槽位为空串时传 NULL（0）。
+ */
+export type RecognizerContext = {
+  title: string;
+  caption: string;
+  description: string;
+};
 export type RecognizerEvent =
   /** 已经定下来的词，接在前面的后面 */
   | { type: "commit"; words: Word[] }
@@ -77,8 +86,8 @@ export class Recognizer {
     );
   }
 
-  /** hotwords：更可能说到的词，用逗号隔开；只影响拿不准的时候选哪个 */
-  start(lang: string, hotwords: string): RecognizerSession {
+  /** hotwords：三级上下文热词（title 2.0 > caption 1.3 > description 1.0）；只影响拿不准的时候选哪个 */
+  start(lang: string, hotwords: RecognizerContext): RecognizerSession {
     const wasm = this.#wasm;
     const session = this.#text(lang, (langAt) =>
       this.#checked((error) =>
@@ -94,8 +103,17 @@ export class Recognizer {
         ),
       ),
     );
-    if (hotwords)
-      this.#text(hotwords, (at) => wasm.tinyasr_session_set_context(session, at, 0, 0, 0));
+    const { title, caption, description } = hotwords;
+    if (title || description || caption) {
+      this.#optionalText(title, (titleAt) =>
+        this.#optionalText(description, (descriptionAt) =>
+          this.#optionalText(caption, (captionAt) =>
+            // C 接口参数顺序是 (session, title, description, caption, score)：description 在 caption 前面
+            wasm.tinyasr_session_set_context(session, titleAt, descriptionAt, captionAt, 0),
+          ),
+        ),
+      );
+    }
     return {
       push: (samples) =>
         this.#bytes(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), (at) =>
@@ -120,6 +138,10 @@ export class Recognizer {
 
   #text<T>(text: string, use: (at: number) => T): T {
     return this.#bytes(new TextEncoder().encode(`${text}\0`), use);
+  }
+
+  #optionalText<T>(text: string, use: (at: number) => T): T {
+    return text ? this.#text(text, use) : use(0);
   }
 
   #string(at: number): string {

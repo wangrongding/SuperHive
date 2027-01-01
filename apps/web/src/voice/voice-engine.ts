@@ -1,3 +1,4 @@
+import type { RecognizerContext } from "./tinyasr";
 import type { WorkerReply, WorkerRequest } from "./voice-worker";
 
 /** 用完放着这么久没再用，就关掉后台线程，把一百多 MB 内存还回去 */
@@ -21,7 +22,7 @@ export type EngineStart = {
   vad: string;
   token: string;
   lang: string;
-  hotwords: string;
+  hotwords: RecognizerContext;
 };
 
 /**

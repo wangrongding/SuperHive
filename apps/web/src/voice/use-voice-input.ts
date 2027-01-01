@@ -4,6 +4,7 @@ import { openMic } from "./mic";
 import { voiceFileUrl, voiceModel } from "./voice-api";
 import { voiceEngine } from "./voice-engine";
 import { voiceHotwords } from "./voice-hotwords";
+import { storedVoiceHotwordsRaw } from "./voice-hotwords-preference";
 import { VoiceInput, type VoiceNotice } from "./voice-input";
 
 /** 这个地址、这个浏览器用不了麦克风的原因；能用时没有 */
@@ -53,7 +54,7 @@ export function useVoiceInput(options: {
               vad: voiceFileUrl(serverBase(), vad),
               token: latest.current.token ?? "",
               lang: voiceLanguage(),
-              hotwords: voiceHotwords(names, messages),
+              hotwords: voiceHotwords(names, messages, storedVoiceHotwordsRaw()),
             },
             handlers,
           );

@@ -35,6 +35,8 @@ export const storedAttentionAgentKey = "superhive.attention-agent";
 export const storedStatusBarKey = "superhive.status-bar";
 /** 看邮件全文时自动加载信里的远程图片：默认开，可在「聊天与输入」里关掉（发件人可能伪造的信不管开关都不自动加载） */
 export const storedMailRemoteImagesKey = "superhive.mail-remote-images";
+/** 语音输入的自定义热词：只保存在当前浏览器，本机识别时最优先传给 TinyASR */
+export const storedVoiceHotwordsKey = "superhive.voice-hotwords";
 export type MessageNotificationMode = "off" | "mentions" | "all";
 export type SendShortcut = "modifier-enter" | "enter";
 export type SettingsTab =

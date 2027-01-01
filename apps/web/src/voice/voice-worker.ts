@@ -1,11 +1,16 @@
 import wasmUrl from "./tinyasr.wasm?url";
 import { fetchBytes } from "./fetch-bytes";
-import { Recognizer, type RecognizerEvent, type RecognizerSession } from "./tinyasr";
+import {
+  Recognizer,
+  type RecognizerContext,
+  type RecognizerEvent,
+  type RecognizerSession,
+} from "./tinyasr";
 import { trimUnfinished, wordsText } from "./voice-text";
 
 export type WorkerRequest =
   | { type: "load"; asr: string; vad: string; token: string }
-  | { type: "start"; id: number; lang: string; hotwords: string }
+  | { type: "start"; id: number; lang: string; hotwords: RecognizerContext }
   | { type: "audio"; id: number; samples: Float32Array }
   | { type: "finish"; id: number }
   | { type: "cancel"; id: number };
@@ -20,7 +25,7 @@ export type WorkerReply =
 type Job = {
   id: number;
   lang: string;
-  hotwords: string;
+  hotwords: RecognizerContext;
   session?: RecognizerSession;
   audio: Float32Array[];
   finishing: boolean;
