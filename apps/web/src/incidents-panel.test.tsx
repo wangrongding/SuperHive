@@ -200,12 +200,50 @@ describe("IncidentsPanel", () => {
     }
   });
 
-  it("lets the owner approve or reject rule proposals", () => {
+  it.each([
+    ["批准", "approve"],
+    ["拒绝", "reject"],
+    ["忽略", "ignore"],
+  ])("sends only the chosen proposal decision for %s", async (label, decision) => {
     const calls = handlers();
     render(<IncidentsPanel data={response({ proposals: [proposal()] })} {...calls} />);
     expect(screen.getByText("合入前先跑全量测试")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "批准" }));
-    expect(calls.onDecide).toHaveBeenCalledWith("p1", "approve");
+    const button = screen.getByRole("button", { name: label });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(calls.onDecide).toHaveBeenCalledWith("p1", decision);
+    expect(calls.onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps dismissed proposals separate and allows only restore when a slot is available", async () => {
+    const calls = handlers();
+    const ignored = proposal({ status: "ignored", text: "暂缓的规则", reason: "保留来由" });
+    const pending = Array.from({ length: 20 }, (_, i) => proposal({ id: `pending-${i}` }));
+    const panel = (list: RuleProposal[]) => (
+      <IncidentsPanel data={response({ proposals: [ignored, ...list] })} {...calls} />
+    );
+    const view = render(panel(pending));
+    const fold = screen.getByRole("button", { name: "已忽略的提议 1" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(ignored.text)).toBeNull();
+    fireEvent.click(fold);
+    const row = within(screen.getByText(ignored.text).closest("li")!);
+    expect(row.getByText(ignored.reason)).toBeTruthy();
+    expect(row.getAllByRole("button")).toHaveLength(1);
+    const restore = row.getByRole("button", { name: "恢复待批" }) as HTMLButtonElement;
+    expect(restore.disabled).toBe(true);
+    expect(screen.getByText(/先处理一条再恢复/, { selector: ".incident-hint" })).toBeTruthy();
+    fireEvent.click(restore);
+    expect(calls.onDecide).not.toHaveBeenCalled();
+    view.rerender(panel(pending.slice(1)));
+    expect(restore.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(restore);
+    });
+    expect(calls.onDecide).toHaveBeenCalledWith(ignored.id, "restore");
+    fireEvent.click(fold);
+    expect(screen.queryByText(ignored.text)).toBeNull();
   });
 
   it("highlights the incident opened from 「需要你处理」 and expands its details", () => {
@@ -340,6 +378,36 @@ describe("incident entry", () => {
     expect(incidents).not.toHaveBeenCalled();
     expect(latest!.unhandled).toBe(0);
     expect(latest!.attentionItems).toEqual([]);
+  });
+
+  it("does not let a late snapshot restore a dismissed proposal or clear a newer count", async () => {
+    const initial = response({ proposals: [proposal()] });
+    const ignored = proposal({ status: "ignored" });
+    const incidents = vi.fn(async () => initial);
+    const local = {
+      incidents,
+      decideRuleProposal: vi.fn().mockResolvedValueOnce(ignored).mockResolvedValueOnce(proposal()),
+    } as unknown as LocalAgentsState;
+    render(<Harness local={local} enabled />);
+    await waitFor(() => expect(latest!.unhandled).toBe(1));
+    let release!: (snapshot: IncidentsResponse) => void;
+    incidents.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    incidents.mockResolvedValueOnce(response({ proposals: [ignored] }));
+    latest!.refresh();
+    await act(() => latest!.decide("p1", "ignore"));
+    expect(latest!.unhandled).toBe(0);
+    expect(latest!.attentionItems).toEqual([]);
+    await act(async () => release(initial));
+    expect(latest!.unhandled).toBe(0);
+    expect(latest!.data?.proposals).toEqual([ignored]);
+    await act(() => latest!.decide("p1", "restore"));
+    expect(latest!.unhandled).toBe(1);
+    expect(latest!.attentionItems.map((item) => item.id)).toEqual(["p1"]);
   });
 
   it("选了只看某个 Agent：规则提议按提的 Agent 筛，故障单不属于哪个 Agent，整个藏起来", () => {
@@ -492,6 +560,44 @@ describe("IncidentsDialog", () => {
     { id: "build", name: "build" },
     { id: "ops", name: "运维" },
   ];
+
+  it("keeps action failures visible across refreshes, prevents repeated clicks and retains Esc when the row disappears", async () => {
+    const onClose = vi.fn();
+    let fail!: (error: Error) => void;
+    const decide = vi.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const dialog = (status: RuleProposal["status"]) => (
+      <IncidentsDialog
+        tab="incidents"
+        incidents={state({ data: response({ proposals: [proposal({ status })] }), decide })}
+        slowOps={slowOps}
+        rooms={rooms}
+        currentRoomId="build"
+        username="rd"
+        loadAgents={loadAgents}
+        onTab={vi.fn()}
+        onClose={onClose}
+      />
+    );
+    const view = render(dialog("pending"));
+    const ignore = screen.getByRole("button", { name: "忽略" });
+    ignore.focus();
+    fireEvent.click(ignore);
+    fireEvent.click(screen.getByRole("button", { name: "批准" }));
+    expect(decide.mock.calls).toHaveLength(1);
+    await act(async () => fail(new Error("处理失败")));
+    view.rerender(dialog("pending"));
+    expect(screen.getByRole("alert").textContent).toBe("处理失败");
+    expect(document.activeElement).toBe(ignore);
+    view.rerender(dialog("ignored"));
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 
   function openSettings(current: IncidentsState, onClose = vi.fn()) {
     render(

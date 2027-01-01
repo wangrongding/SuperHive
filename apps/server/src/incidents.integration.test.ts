@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { ServerEvent } from "@superhive/protocol";
-import { buildApp } from "./app.js";
+import { incidentsResponseSchema, type ServerEvent } from "@superhive/protocol";
+import { buildApp, type BuildAppOptions } from "./app.js";
 import type { IncidentDesk } from "./incident-desk.js";
 import { Peer } from "./test-peer.js";
 
@@ -36,19 +36,26 @@ function sourceRepo(): { repo: string; head: string } {
   return { repo, head: git(repo, ["rev-parse", "HEAD"]) };
 }
 
-async function startRoom(options: { incidentRepo?: string | false } = {}) {
+async function startRoom(
+  options: Pick<BuildAppOptions, "incidentRepo" | "localAgents" | "localSecret"> = {},
+) {
   const app = await buildApp({
     databasePath: ":memory:",
     token: "test-token",
     staticDir: "/definitely-not-present",
-    incidentRepo: options.incidentRepo ?? false,
+    incidentRepo: false,
+    ...options,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });
   cleanup.push(() => app.close());
   const port = (app.server.address() as AddressInfo).port;
   const desk = (app as unknown as { incidentDesk: IncidentDesk }).incidentDesk;
-  const join = async (username: string, participantType: "human" | "agent") => {
-    const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+  const join = async (
+    username: string,
+    participantType: "human" | "agent",
+    headers?: Record<string, string>,
+  ) => {
+    const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`, headers);
     cleanup.push(() => peer.socket.close());
     peer.send({
       type: "participant.join",
@@ -357,5 +364,73 @@ describe("incidents in the running server", () => {
     const after = await (await fetch(`http://127.0.0.1:${port}/agent.md`)).text();
     expect(after).toContain("房主批准的补充规则");
     expect(after).toContain("1. 合入前先跑五个包的全量测试");
+  });
+
+  async function proposalRoom() {
+    const owner = { "x-hive-owner": "test-local-owner" };
+    const { app, join, desk } = await startRoom({
+      localSecret: owner["x-hive-owner"],
+      localAgents: {
+        cli: { command: process.execPath, args: [], sameNodeAsServer: true },
+        serverUrl: "http://127.0.0.1:0",
+        probe: async () => ({ installed: false, version: null }),
+      },
+    });
+    const propose = (text: string) =>
+      desk.propose({ roomId: "general", agentName: "worker" }, text, "漏跑");
+    const proposal = propose("先验证再合入");
+    const decide = (decision: string, headers = owner) =>
+      app.inject({
+        method: "POST",
+        url: `/api/local/rule-proposals/${proposal.id}/decision`,
+        headers,
+        payload: { decision },
+      });
+    return { app, join, desk, propose, proposal, decide, owner };
+  }
+
+  it("limits ignore and restore to owners and updates attention in both owner windows", async () => {
+    const { app, join, proposal, decide, owner } = await proposalRoom();
+    const windows = [await join("Alice", "human", owner), await join("Bob", "human", owner)];
+    const attention = async (count: number) => {
+      for (const peer of windows) {
+        expect(await peer.next((e) => e.type === "incidents.changed")).toMatchObject({
+          attention: count,
+        });
+      }
+    };
+    await attention(1);
+    expect((await decide("ignore", { "x-hive-owner": "test-token" })).statusCode).toBe(401);
+    expect((await decide("ignore")).statusCode).toBe(200);
+    await attention(0);
+    const snapshot = await app.inject({ url: "/api/local/incidents", headers: owner });
+    expect(incidentsResponseSchema.parse(snapshot.json()).proposals).toMatchObject([
+      { ...proposal, status: "ignored", decidedBy: "local-owner" },
+    ]);
+    expect((await decide("restore", { "x-hive-owner": "test-token" })).statusCode).toBe(401);
+    expect((await decide("restore")).json()).toEqual({ proposal });
+    await attention(1);
+    const stale = await decide("restore");
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().code).toBe("RULE_PROPOSAL_DECIDED");
+  });
+
+  it("releases a pending slot on ignore and keeps the proposal ignored if that slot was filled", async () => {
+    const { desk, propose, proposal, decide } = await proposalRoom();
+    for (let i = 1; i < 20; i++) propose(`待批规则 ${i}`);
+    expect(() => propose("第 21 条")).toThrow(
+      expect.objectContaining({ code: "RULE_PROPOSALS_FULL" }),
+    );
+    const ignored = (await decide("ignore")).json().proposal;
+    expect(desk.attention()).toBe(19);
+    const replacement = propose("新规则");
+    const full = await decide("restore");
+    expect(full.statusCode).toBe(409);
+    expect(full.json().code).toBe("RULE_PROPOSALS_FULL");
+    expect(desk.snapshot().proposals).toContainEqual(ignored);
+    expect(desk.attention()).toBe(20);
+    desk.decide(replacement.id, "reject", "local-owner");
+    expect((await decide("restore")).json()).toEqual({ proposal });
+    expect(desk.attention()).toBe(20);
   });
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MAX_PENDING_RULE_PROPOSALS } from "@superhive/protocol";
 import type {
   Incident,
   IncidentActionRequest,
@@ -7,6 +8,7 @@ import type {
   IncidentsResponse,
   Participant,
   RuleProposal,
+  RuleProposalDecisionRequest,
 } from "@superhive/protocol";
 import { AvatarGlyph } from "./avatar";
 import { Select, type SelectOption } from "./select";
@@ -153,7 +155,8 @@ export type IncidentsState = {
   /** 存好了返回 true；失败时错误写进 error */
   updateSettings(patch: Partial<IncidentSettings>): Promise<boolean>;
   act(id: string, action: IncidentActionRequest["action"]): void;
-  decide(id: string, decision: "approve" | "reject" | "retire"): void;
+  /** 失败由弹窗就地提示，后台刷新不能清掉操作错误。 */
+  decide(id: string, decision: RuleProposalDecisionRequest["decision"]): Promise<void>;
 };
 
 /**
@@ -168,13 +171,19 @@ export function useIncidents(
   const [data, setData] = useState<IncidentsResponse>();
   const [error, setError] = useState<string>();
   const { incidents } = local;
+  // 开窗、操作和其它窗口的推送都能触发刷新。迟到的旧快照不能让已忽略的提议重新出现。
+  const request = useRef(0);
   const refresh = useCallback(() => {
+    const current = ++request.current;
     incidents().then(
       (next) => {
+        if (current !== request.current) return;
         setData(next);
         setError(undefined);
       },
-      (reason: unknown) => setError(failureText(reason)),
+      (reason: unknown) => {
+        if (current === request.current) setError(failureText(reason));
+      },
     );
   }, [incidents]);
   const version = signal?.version;
@@ -205,7 +214,24 @@ export function useIncidents(
         },
       ),
     act: (id, action) => run(local.incidentAction(id, action)),
-    decide: (id, decision) => run(local.decideRuleProposal(id, decision)),
+    decide: async (id, decision) => {
+      const before = data?.proposals.find((proposal) => proposal.id === id);
+      try {
+        const updated = await local.decideRuleProposal(id, decision);
+        // 先反映已保存的结果。期间若已收到更新的快照，以重新拉取的状态为准。
+        setData((prev) =>
+          prev && before && prev.proposals.includes(before)
+            ? {
+                ...prev,
+                proposals: prev.proposals.map((item) => (item === before ? updated : item)),
+              }
+            : prev,
+        );
+      } finally {
+        // 另一窗口可能已处理过同一条。即使操作冲突也同步最新列表。
+        refresh();
+      }
+    },
   };
 }
 
@@ -593,11 +619,18 @@ export function IncidentsPanel({
   /** 从「需要你处理」点进来的那一条：滚到它、展开现场 */
   focusId?: string;
   onAction: (id: string, action: IncidentAction) => void;
-  onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
+  onDecide: IncidentsState["decide"];
   onFeedback?: (incident: Incident, contribute?: boolean) => void;
 }) {
   const groups = groupIncidents(data.incidents);
   const pending = data.proposals.filter((proposal) => proposal.status === "pending");
+  const ignored = data.proposals
+    .filter((proposal) => proposal.status === "ignored")
+    .sort((a, b) => (b.decidedAt ?? "").localeCompare(a.decidedAt ?? ""));
+  const restoreBlocked =
+    pending.length >= MAX_PENDING_RULE_PROPOSALS
+      ? t("已有 {0} 条待批提议，先处理一条再恢复。", { 0: MAX_PENDING_RULE_PROPOSALS })
+      : undefined;
   const approved = data.proposals.filter((proposal) => proposal.status === "approved");
   const now = Date.now();
   const rows = (incidents: Incident[]) => (
@@ -621,7 +654,7 @@ export function IncidentsPanel({
           <SectionLabel title={t("待批准的规则提议")} count={pending.length} />
           <ul className="incident-list">
             {pending.map((proposal) => (
-              <PendingProposal
+              <ProposalRow
                 key={proposal.id}
                 proposal={proposal}
                 now={now}
@@ -641,6 +674,21 @@ export function IncidentsPanel({
         )}
       </section>
       <div className="incident-folds">
+        {ignored.length > 0 && (
+          <IncidentFold label={t("已忽略的提议")} count={ignored.length} hint={restoreBlocked}>
+            <ul className="incident-list">
+              {ignored.map((proposal) => (
+                <ProposalRow
+                  key={proposal.id}
+                  proposal={proposal}
+                  now={now}
+                  restoreBlocked={restoreBlocked}
+                  onDecide={onDecide}
+                />
+              ))}
+            </ul>
+          </IncidentFold>
+        )}
         {approved.length > 0 && (
           <IncidentFold
             label={t("已生效的补充规则")}
@@ -915,36 +963,74 @@ const dispatchOutcomeLabel: Record<Incident["dispatches"][number]["outcome"], st
   }),
 );
 
-/** 待批准的提议要人读完再决定：原文整段显示，来由淡字，批准 / 拒绝放在下面 */
-function PendingProposal({
+/** 待批和已忽略都保留原文及来由。恢复只回到待批，不能直接让规则生效。 */
+function ProposalRow({
   proposal,
   now,
   focused = false,
+  restoreBlocked,
   onDecide,
 }: {
   proposal: RuleProposal;
   now: number;
   focused?: boolean;
-  onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
+  restoreBlocked?: string;
+  onDecide: IncidentsState["decide"];
 }) {
+  const [busy, setBusy] = useState(false);
+  const ignored = proposal.status === "ignored";
+  const action = (
+    decision: RuleProposalDecisionRequest["decision"],
+    label: string,
+    hint?: string,
+  ) => (
+    <Tooltip content={busy ? t("正在处理") : hint}>
+      <Button
+        variant={decision === "approve" ? "primary" : ignored ? "secondary" : "ghost"}
+        size="sm"
+        disabled={Boolean(restoreBlocked)}
+        aria-disabled={busy || undefined}
+        onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          try {
+            await onDecide(proposal.id, decision);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {label}
+      </Button>
+    </Tooltip>
+  );
   return (
-    <li className={`incident-proposal${focused ? " focused" : ""}`} data-incident-id={proposal.id}>
+    <li
+      className={`incident-proposal${ignored ? " ignored" : ""}${focused ? " focused" : ""}`}
+      data-incident-id={proposal.id}
+      aria-busy={busy || undefined}
+    >
       <p className="incident-proposal-text">{proposal.text}</p>
       <p className="incident-proposal-reason">{proposal.reason}</p>
       <div className="incident-proposal-foot">
         <small>
-          {t("{0} 提议 · {1}", {
-            0: proposal.agentName,
-            1: formatRelativeTime(proposal.createdAt, now),
-          })}
+          {busy
+            ? t("正在处理")
+            : t("{0} 提议 · {1}", {
+                0: proposal.agentName,
+                1: formatRelativeTime(proposal.createdAt, now),
+              })}
         </small>
         <span className="incident-actions">
-          <Button variant="ghost" size="sm" onClick={() => onDecide(proposal.id, "reject")}>
-            {t("拒绝")}
-          </Button>
-          <Button variant="primary" size="sm" onClick={() => onDecide(proposal.id, "approve")}>
-            {t("批准")}
-          </Button>
+          {ignored ? (
+            action("restore", t("恢复待批"), restoreBlocked)
+          ) : (
+            <>
+              {action("ignore", t("忽略"), t("停止提醒，可在「已忽略的提议」中恢复。"))}
+              {action("reject", t("拒绝"))}
+              {action("approve", t("批准"))}
+            </>
+          )}
         </span>
       </div>
     </li>
@@ -959,7 +1045,7 @@ function RuleRow({
 }: {
   proposal: RuleProposal;
   now: number;
-  onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
+  onDecide: IncidentsState["decide"];
 }) {
   const [open, setOpen] = useState(false);
   const timeFormat = useTimeFormat();

@@ -21,6 +21,22 @@ export type ClaudeProfileAuth = "auto" | "api-key" | "bearer";
 export type ParticipantType = "human" | "agent";
 export type ParticipantStatus = "online" | "offline" | "busy";
 
+/** 与 protocol/incidents.ts 一致。提议只有批准后才进入补充规则。 */
+export type RuleProposal = {
+  id: string;
+  roomId: string;
+  agentName: string;
+  text: string;
+  reason: string;
+  status: "pending" | "ignored" | "approved" | "rejected" | "retired";
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+};
+export type RuleProposalDecisionRequest = {
+  decision: "approve" | "reject" | "ignore" | "restore" | "retire";
+};
+
 /** 和 @superhive/protocol 的 quotaWindowSchema 一致。 */
 export type QuotaWindow = {
   kind: "primary" | "secondary" | "opus" | "sonnet" | "premium" | "chat" | "completions";

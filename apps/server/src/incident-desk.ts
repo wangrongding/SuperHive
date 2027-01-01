@@ -1,5 +1,6 @@
 import {
   DEFAULT_INCIDENT_SETTINGS,
+  MAX_PENDING_RULE_PROPOSALS,
   incidentSettingsSchema,
   serverText,
   type Incident,
@@ -9,6 +10,7 @@ import {
   type IncidentsResponse,
   type Invocation,
   type RuleProposal,
+  type RuleProposalDecisionRequest,
   type ServerText,
   type ServerTextKey,
   type UpdateIncidentSettingsRequest,
@@ -60,6 +62,17 @@ const LESSONS_PER_DISPATCH = 5;
 const RESOLUTION_CHECK_MS = 60_000;
 
 const SETTINGS_KEY = "incidents";
+
+const proposalTransitions = {
+  approve: ["pending", "approved"],
+  reject: ["pending", "rejected"],
+  ignore: ["pending", "ignored"],
+  restore: ["ignored", "pending"],
+  retire: ["approved", "retired"],
+} satisfies Record<
+  RuleProposalDecisionRequest["decision"],
+  [RuleProposal["status"], RuleProposal["status"]]
+>;
 
 /** 故障单的短号：派修消息、提交信息里用 */
 export function incidentShortId(id: string): string {
@@ -606,35 +619,34 @@ export class IncidentDesk {
 
   /* ---------- 规则提议 ---------- */
 
+  private requireProposalSlot(): void {
+    if (this.deps.store.pendingProposalCount() >= MAX_PENDING_RULE_PROPOSALS) {
+      throw new HiveError("RULE_PROPOSALS_FULL", serverText("error.ruleProposal.full"));
+    }
+  }
+
   propose(
     caller: { roomId: string; agentName: string },
     text: string,
     reason: string,
   ): RuleProposal {
-    const pending = this.deps.store.proposals().filter((proposal) => proposal.status === "pending");
-    if (pending.length >= 20) {
-      throw new HiveError("RULE_PROPOSALS_FULL", serverText("error.ruleProposal.full"));
-    }
+    this.requireProposalSlot();
     const proposal = this.deps.store.addProposal({ ...caller, text, reason });
     this.deps.changed();
     return proposal;
   }
 
-  decide(id: string, decision: "approve" | "reject" | "retire", by: string): RuleProposal {
+  decide(id: string, decision: RuleProposalDecisionRequest["decision"], by: string): RuleProposal {
     const proposal = this.deps.store.getProposal(id);
     if (!proposal) {
       throw new HiveError("RULE_PROPOSAL_NOT_FOUND", serverText("error.ruleProposal.notFound"));
     }
-    const allowed =
-      decision === "retire" ? proposal.status === "approved" : proposal.status === "pending";
-    if (!allowed) {
+    const [from, to] = proposalTransitions[decision];
+    if (proposal.status !== from) {
       throw new HiveError("RULE_PROPOSAL_DECIDED", serverText("error.ruleProposal.decided"));
     }
-    const next = this.deps.store.decideProposal(
-      id,
-      decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "retired",
-      by,
-    );
+    if (to === "pending") this.requireProposalSlot();
+    const next = this.deps.store.decideProposal(id, to, by);
     this.deps.changed();
     return next;
   }

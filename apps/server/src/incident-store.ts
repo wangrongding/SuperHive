@@ -459,7 +459,7 @@ export class IncidentStore {
   }
 
   /**
-   * 删除房间：删掉派到这个房间的派修记录，和这个房间里还没生效的规则提议（待批准、已拒绝、已停用）。
+   * 删除房间：删掉派到这个房间的派修记录，和这个房间里未生效的规则提议（待批准、已忽略、已拒绝、已停用）。
    * 已批准的规则对所有 Agent 生效，不属于这个房间，留着
    */
   deleteRoom(roomId: string): { dispatches: number; proposals: number } {
@@ -525,6 +525,13 @@ export class IncidentStore {
 
   /* ---------- 规则提议 ---------- */
 
+  pendingProposalCount(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS total FROM rule_proposals WHERE status = 'pending'")
+      .get() as { total: number };
+    return row.total;
+  }
+
   addProposal(input: {
     roomId: string;
     agentName: string;
@@ -558,7 +565,7 @@ export class IncidentStore {
   decideProposal(id: string, status: RuleProposal["status"], by: string): RuleProposal {
     this.db
       .prepare("UPDATE rule_proposals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?")
-      .run(status, this.iso(), by, id);
+      .run(status, status === "pending" ? null : this.iso(), status === "pending" ? null : by, id);
     return this.getProposal(id)!;
   }
 

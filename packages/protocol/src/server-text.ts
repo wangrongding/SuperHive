@@ -3489,8 +3489,8 @@ export const serverTexts = {
     en: "That proposal has already been handled.",
   },
   "error.ruleProposal.full": {
-    zh: "待批准的规则提议已经有 20 条，等房主处理后再提。",
-    en: "There are already 20 rule proposals waiting for the owner. Wait until they're handled.",
+    zh: "已有 20 条提议待批准，请等房主处理后再试。",
+    en: "There are already 20 pending proposals. Try again after the owner handles one.",
   },
 } as const satisfies Record<string, Entry>;
 

@@ -107,6 +107,9 @@ export const incidentLessonSchema = z.object({
   verified: z.boolean(),
 });
 
+/** 新提议和从已忽略恢复的提议共用待批名额。 */
+export const MAX_PENDING_RULE_PROPOSALS = 20;
+
 /** Agent 提议改协作规则或提示词：房主批准后才加进规则 */
 export const ruleProposalSchema = z.object({
   id: z.string(),
@@ -116,7 +119,7 @@ export const ruleProposalSchema = z.object({
   text: z.string().max(1000),
   /** 为什么：哪次出的问题、这条能防住什么 */
   reason: z.string().max(1000),
-  status: z.enum(["pending", "approved", "rejected", "retired"]),
+  status: z.enum(["pending", "ignored", "approved", "rejected", "retired"]),
   createdAt: z.string().datetime(),
   decidedAt: z.string().datetime().optional(),
   decidedBy: z.string().optional(),
@@ -159,7 +162,7 @@ export const incidentActionRequestSchema = z.object({
 });
 
 export const ruleProposalDecisionRequestSchema = z.object({
-  decision: z.enum(["approve", "reject", "retire"]),
+  decision: z.enum(["approve", "reject", "ignore", "restore", "retire"]),
 });
 
 /** 网页把自己的报错交给 Server 归档成故障单 */

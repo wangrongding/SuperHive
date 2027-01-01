@@ -354,7 +354,7 @@ GET  /api/local/...                 本机 Agent、目录、MCP、保持在线�
 GET  /api/local/incidents           故障单、经验库、规则提议和派修设置（只限本机）
 PATCH /api/local/incidents/settings 改派修设置
 POST /api/local/incidents/:id/action        { action: ignore | reopen | resolve | dispatch }
-POST /api/local/rule-proposals/:id/decision { decision: approve | reject | retire }
+POST /api/local/rule-proposals/:id/decision { decision: approve | reject | ignore | restore | retire }
 POST /api/client-errors             房主页面上报自己的报错（每分钟最多 30 条）
 POST /api/local/rooms/:room/clear    房主（本机或房主设备）清空房间
 GET  /api/local/rooms/:room/delete-preview  删除前预览：各删多少、还没结束的任务、任务目录和 IM 转到哪

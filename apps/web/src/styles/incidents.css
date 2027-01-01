@@ -388,6 +388,11 @@
   gap: 4px;
   padding: 10px 12px;
   background: var(--chat-question);
+  overflow-wrap: anywhere;
+}
+
+.incident-proposal.ignored {
+  background: var(--bg-subtle);
 }
 
 .incident-proposal-text {
@@ -406,10 +411,15 @@
 
 .incident-proposal-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   margin-top: 4px;
+}
+
+.incident-proposal-foot .incident-actions {
+  margin-left: auto;
 }
 
 .incident-proposal-foot small {
@@ -495,10 +505,6 @@
   .incident-detail {
     padding-left: 14px;
   }
-
-  .incident-proposal-foot {
-    flex-wrap: wrap;
-  }
 }
 
 /*
@@ -520,6 +526,19 @@
 
 .incidents-dialog-body > .incidents {
   margin-top: 0;
+}
+
+/* 英文页签带上待批数后，窄屏下移到标题下一行，给关闭按钮留出位置。 */
+@media (max-width: 400px) {
+  .incidents-dialog:lang(en) .app-dialog-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .incidents-dialog:lang(en) .activity-filter {
+    grid-area: 2 / 1 / auto / -1;
+    justify-self: center;
+  }
 }
 
 /* 顶部状态卡：自动派修开没开、派给谁；右边是排查指南和派修设置，派修设置点开就在卡片里往下展开 */
