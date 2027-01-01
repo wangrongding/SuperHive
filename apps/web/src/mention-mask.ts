@@ -62,3 +62,51 @@ export function maskQuotedText(content: string): string {
 export function maskNonMentionText(content: string): string {
   return maskQuotedText(maskMarkdownCode(content));
 }
+
+export const MENTION_MAX_LENGTH = 32;
+
+export type MentionMatch = {
+  /** '@' 在输入文本中的起始偏移（UTF-16） */
+  index: number;
+  /** 整个提及片段（含 '@'，不含末尾句点）的长度 */
+  length: number;
+  /** 去掉 '@' 和末尾句点后的用户名 */
+  username: string;
+};
+
+/** @ 前紧贴 ASCII 字母数字、下划线或点时是邮箱等，不算提及；中文后直接 @ 算 */
+const mentionTokenPattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]+)/gu;
+
+/** 名字里可以有点（如 gpt-5.5），但末尾的点是句号或省略号（thanks @codex.），不算名字的一部分 */
+export function stripTrailingMentionDots(token: string): string {
+  return token.replace(/\.+$/, "");
+}
+
+/**
+ * 在已经遮掉代码/引号/引用行的文本里找出所有合法 @提及 的位置与用户名。
+ * 与 @superhive/protocol 的 matchMentionTokens / matchMentions / parseMentions 逐字一致。
+ */
+export function matchMentionTokens(masked: string): MentionMatch[] {
+  const matches: MentionMatch[] = [];
+  for (const match of masked.matchAll(mentionTokenPattern)) {
+    const username = stripTrailingMentionDots(match[1]!);
+    if (!username || username.length > MENTION_MAX_LENGTH) continue;
+    matches.push({ index: match.index, length: 1 + username.length, username });
+  }
+  return matches;
+}
+
+export function matchMentions(content: string): MentionMatch[] {
+  return matchMentionTokens(maskNonMentionText(content));
+}
+
+export function parseMentions(content: string): string[] {
+  const mentions = new Map<string, string>();
+  for (const { username } of matchMentions(content)) {
+    const key = username.toLocaleLowerCase();
+    if (!mentions.has(key)) {
+      mentions.set(key, username);
+    }
+  }
+  return [...mentions.values()];
+}

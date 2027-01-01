@@ -124,6 +124,37 @@ describe("MessageMarkdown", () => {
     expect(marks("没闭合「@kimi 也算，it’s @rd’s")).toEqual(["@kimi", "@rd"]);
   });
 
+  it("句末句号和省略号留在 @高亮 外，名字中间的点保留，同时仍匹配成员头像", () => {
+    const now = new Date().toISOString();
+    const members = new Map(
+      (["codex", "claude", "gpt-5.5"] as const).map((username) => [
+        username,
+        {
+          id: username,
+          roomId: "general",
+          username,
+          type: "agent" as const,
+          status: "online" as const,
+          joinedAt: now,
+          lastSeenAt: now,
+        },
+      ]),
+    );
+    const { container } = render(
+      <MentionMembers.Provider value={members}>
+        <MessageMarkdown
+          content={"Check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex."}
+        />
+      </MentionMembers.Provider>,
+    );
+    const marks = [...container.querySelectorAll("mark.message-mention")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["@codex", "@claude", "@gpt-5.5"]);
+    expect(container.querySelectorAll(".mention-avatar")).toHaveLength(3);
+    expect(container.textContent).toBe(
+      "Check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex.",
+    );
+  });
+
   it("链接在新标签页打开并带安全属性，裸 URL 自动成链", () => {
     const { container } = render(<MessageMarkdown content={"看这里 https://example.com/a"} />);
     const link = container.querySelector("a");

@@ -3313,6 +3313,7 @@
   "名字不能为空。": "The name can't be empty.",
   "名字最多 {0} 个字符。": "Names can be at most {0} {0|character|characters}.",
   "名字只能用字母、数字和 _ . -，不能有空格。": "Names can only use letters, digits, _ . and -, no spaces.",
+  "名字不能以句点 . 结尾。": "Names cannot end with a period (.).",
   "{0} 已经有人在用了，换一个。": "{0} is already taken. Pick another.",
   "它手上还有任务，做完后才能改名。": "It's still working on something. You can rename it once it's done.",
   "已从 {0} 改名，用新名字重启了。": "Renamed from {0} and restarted under the new name.",

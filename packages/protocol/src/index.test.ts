@@ -6,9 +6,14 @@ import {
   matchesArtifactFilter,
   roomWorkspaceSchema,
   isMentioned,
+  localAgentNameSchema,
+  localAgentSchema,
   maskNonMentionText,
   maskQuotedText,
+  matchMentions,
+  matchMentionTokens,
   parseMentions,
+  stripTrailingMentionDots,
   stripUnsafeCharacters,
   whiteboardArchiveRequestSchema,
   whiteboardRemovedEventSchema,
@@ -290,10 +295,70 @@ describe("mentions", () => {
   it("leaves a sentence's period out of the name but keeps dots inside it", () => {
     expect(parseMentions("can you check this, @codex.")).toEqual(["codex"]);
     expect(parseMentions("over to you @claude... and @gpt-5.5.")).toEqual(["claude", "gpt-5.5"]);
+    expect(parseMentions("try @gpt-5.5... please")).toEqual(["gpt-5.5"]);
     expect(parseMentions("ask @codex. Then ask @Codex")).toEqual(["codex"]);
     expect(parseMentions("an @. on its own, @... too")).toEqual([]);
     expect(isMentioned("thanks @codex.", "codex")).toBe(true);
     expect(isMentioned("use @gpt-5.5", "gpt-5")).toBe(false);
+    expect(isMentioned("use @gpt-5.5...", "gpt-5.5")).toBe(true);
+    expect(isMentioned("just @.", ".")).toBe(false);
+    expect(stripTrailingMentionDots("gpt-5.5...")).toBe("gpt-5.5");
+    expect(stripTrailingMentionDots("...")).toBe("");
+  });
+
+  it("handles 32-char boundaries, spans, code/quote/email exclusions, and CJK punctuation", () => {
+    const u32 = "a".repeat(32);
+    const u31 = "b".repeat(31);
+    const u33 = "c".repeat(33);
+    expect(parseMentions(`check @${u32}. and @${u32}...`)).toEqual([u32]);
+    expect(parseMentions(`check @${u31}.. done`)).toEqual([u31]);
+    // 33 字（含中间点或纯字母）不能被截断成前 31/32 字误匹配
+    expect(parseMentions(`@${u31}.x and @${u33}.`)).toEqual([]);
+    expect(isMentioned(`@${u31}.x`, u31)).toBe(false);
+    expect(isMentioned(`@${u33}.`, u33.slice(0, 32))).toBe(false);
+
+    // 精确位置：句末句点留在提及范围外
+    const text = "hi @codex. @gpt-5.5... @. a@b.com 请@小明。请@小红.";
+    expect(matchMentions(text)).toEqual([
+      { index: 3, length: 6, username: "codex" },
+      { index: 11, length: 8, username: "gpt-5.5" },
+      { index: 35, length: 3, username: "小明" },
+      { index: 40, length: 3, username: "小红" },
+    ]);
+    expect(matchMentionTokens("`@codex.`")).toEqual([{ index: 1, length: 6, username: "codex" }]);
+
+    // 代码、引号、引用块与邮箱里的带句点提及照样忽略
+    expect(parseMentions("`@codex.` 「@claude...」\n> @gpt-5.5.\n\na@codex. x.y@codex.")).toEqual(
+      [],
+    );
+  });
+
+  it("rejects trailing dots for new or renamed local agents while keeping stored records readable", () => {
+    expect(localAgentNameSchema.safeParse("codex").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("gpt-5.5").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("小助手_2").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("codex.").success).toBe(false);
+    expect(localAgentNameSchema.safeParse("gpt-5.5.").success).toBe(false);
+    expect(localAgentNameSchema.safeParse(".").success).toBe(false);
+    expect(localAgentNameSchema.safeParse("...").success).toBe(false);
+    // 历史已存记录（localAgentSchema）仍能正常读取，避免卡住旧房间数据
+    expect(
+      localAgentSchema.safeParse({
+        id: "00000000-0000-4000-8000-000000000001",
+        provider: "codex",
+        name: "legacy.",
+        access: "read-only",
+        cwd: null,
+        model: null,
+        status: "stopped",
+        pid: null,
+        startedAt: null,
+        lastExitCode: null,
+        lastError: null,
+        restarts: 0,
+        createdAt: "2026-12-01T00:00:00.000Z",
+      }).success,
+    ).toBe(true);
   });
 
   it("matches an exact username", () => {

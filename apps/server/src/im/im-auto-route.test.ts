@@ -127,6 +127,24 @@ describe("开头写明去处", () => {
     });
   });
 
+  it("开头 @Agent 带句号或省略号照常路由，裸 @. / @... 不当指令", () => {
+    expect(parseDirective("@codex. check logs", ROOMS, "build")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "rd-codex",
+      content: "@rd-codex. check logs",
+    });
+    expect(parseDirective("@codex... 还在吗", ROOMS, "build")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "rd-codex",
+      content: "@rd-codex... 还在吗",
+    });
+    expect(parseDirective("@claude2. 看下", ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective("@. 不是指令", ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective("@... 也不是", ROOMS, "build")).toEqual({ kind: "none" });
+  });
+
   it("没写去处", () => {
     expect(parseDirective("帮我看下 #zwork 的日志", ROOMS, "build")).toEqual({ kind: "none" });
     expect(parseDirective("", ROOMS, "build")).toEqual({ kind: "none" });

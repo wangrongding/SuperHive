@@ -11,6 +11,7 @@ import {
   findMentionContext,
   type MentionContext,
 } from "./mention-autocomplete";
+import { parseMentions } from "./mention-mask";
 import { createClientMessageId } from "./client-id";
 import { composerHistory, stepComposerHistory } from "./composer-history";
 import type { ComposerHandle, ComposerKeyInfo } from "./rich-composer";
@@ -423,9 +424,7 @@ export function useComposer({
   // 草稿里 @ 到的、正在这个房间执行任务、支持引导的 Agent：可以直接「引导」
   const steerTargets = (() => {
     if (answerId) return [];
-    const named = new Set(
-      [...draft.matchAll(/@([\p{L}\p{N}_.-]+)/gu)].map((match) => match[1]!.toLocaleLowerCase()),
-    );
+    const named = new Set(parseMentions(draft).map((name) => name.toLocaleLowerCase()));
     if (named.size === 0) return [];
     const running = new Set(
       [...invocations.values()]

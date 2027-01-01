@@ -5,16 +5,13 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
-import { maskQuotePairs } from "./mention-mask";
+import { maskQuotePairs, matchMentionTokens } from "./mention-mask";
 import { MessageMention } from "./message-mention";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
 import { ExternalImage, useRemoteContent } from "./remote-content";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
-
-// @ 前紧贴 ASCII 字母数字时是邮箱，不高亮；中文后直接 @ 与服务端一样算提及
-const mentionPattern = /(?<![A-Za-z0-9_.])(@[\p{L}\p{N}_.-]+)/gu;
 
 interface MdNode {
   type: string;
@@ -24,9 +21,9 @@ interface MdNode {
   data?: { hName?: string };
 }
 
-/** masked 是 text 等长遮掉引号片段后的样子：只在没遮掉的地方找 @ */
+/** masked 是 text 等长遮掉引号片段后的样子：只在没遮掉的地方找 @（与服务端同规则，不含句末句点） */
 function splitMentionNodes(text: string, masked: string): MdNode[] | null {
-  const matches = [...masked.matchAll(mentionPattern)];
+  const matches = matchMentionTokens(masked);
   if (matches.length === 0) {
     return null;
   }
@@ -36,12 +33,13 @@ function splitMentionNodes(text: string, masked: string): MdNode[] | null {
     if (match.index > cursor) {
       nodes.push({ type: "text", value: text.slice(cursor, match.index) });
     }
+    const end = match.index + match.length;
     nodes.push({
       type: "mention",
       data: { hName: "mark" },
-      children: [{ type: "text", value: text.slice(match.index, match.index + match[0].length) }],
+      children: [{ type: "text", value: text.slice(match.index, end) }],
     });
-    cursor = match.index + match[0].length;
+    cursor = end;
   }
   if (cursor < text.length) {
     nodes.push({ type: "text", value: text.slice(cursor) });

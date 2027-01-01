@@ -10,10 +10,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as ProseNode } from "@tiptap/pm/model";
-import { maskQuotedText } from "./mention-mask";
-
-/** 和 draft-highlight.ts、服务端一致：邮箱里的 @ 不算提及 */
-const mentionPattern = /(?<![A-Za-z0-9_.])@[\p{L}\p{N}_.-]+/gu;
+import { maskQuotedText, matchMentionTokens } from "./mention-mask";
 
 /**
  * 输入框里写的就是要发出去的 Markdown，不做「防误解析」的转义：
@@ -104,11 +101,9 @@ function mentionDecorations(doc: ProseNode): DecorationSet {
       else if (child.type.name === "hardBreak") text += "\n";
       else text += " ".repeat(child.nodeSize);
     });
-    for (const match of maskQuotedText(text).matchAll(mentionPattern)) {
+    for (const match of matchMentionTokens(maskQuotedText(text))) {
       const from = position + 1 + match.index;
-      decorations.push(
-        Decoration.inline(from, from + match[0].length, { class: "composer-mention" }),
-      );
+      decorations.push(Decoration.inline(from, from + match.length, { class: "composer-mention" }));
     }
     return false;
   });

@@ -346,6 +346,95 @@ describe("引用回复", () => {
     act(() => result.current.sendMessage());
     expect(JSON.parse(send.mock.calls[0]![0] as string).quotedMessageId).toBeUndefined();
   });
+
+  it("句末带句号的 @提及 照常识别引导对象，且点成员去重时不重复插入；代码/引号/邮箱不误触发引导", () => {
+    const now = "2026-11-26T04:00:00.000Z";
+    const participants = [
+      {
+        id: "agent-1",
+        roomId: "build",
+        username: "codex",
+        type: "agent" as const,
+        provider: "codex" as const,
+        status: "busy" as const,
+        joinedAt: now,
+        lastSeenAt: now,
+      },
+      {
+        id: "agent-2",
+        roomId: "build",
+        username: "gpt-5.5",
+        type: "agent" as const,
+        provider: "codex" as const,
+        status: "busy" as const,
+        joinedAt: now,
+        lastSeenAt: now,
+      },
+    ];
+    const invocations = new Map([
+      [
+        "inv-1",
+        {
+          id: "inv-1",
+          roomId: "build",
+          messageId: "m-1",
+          agentId: "agent-1",
+          agentName: "codex",
+          requesterName: "rd",
+          requesterType: "human" as const,
+          status: "running" as const,
+          attempts: 1,
+          traceId: "t-1",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      [
+        "inv-2",
+        {
+          id: "inv-2",
+          roomId: "build",
+          messageId: "m-2",
+          agentId: "agent-2",
+          agentName: "gpt-5.5",
+          requesterName: "rd",
+          requesterType: "human" as const,
+          status: "running" as const,
+          attempts: 1,
+          traceId: "t-2",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    ]);
+    const view = renderHook(() =>
+      useComposer({
+        username: "rd",
+        currentRoomId: "build",
+        participants,
+        messages: [],
+        invocations,
+        autoSaveDraft: false,
+        sendShortcut: "enter",
+        richComposer: false,
+        currentLeadAgent: undefined,
+        base: "http://hive",
+        authToken: "t",
+        socketRef: { current: undefined },
+      }),
+    );
+
+    act(() => view.result.current.setDraft("can you check this, @codex. and @gpt-5.5..."));
+    expect(view.result.current.steerTargets).toEqual(["codex", "gpt-5.5"]);
+
+    // 已经 @codex. 了，再点成员栏去 @codex 不应重复插入
+    act(() => view.result.current.appendMention("codex"));
+    expect(view.result.current.draft).toBe("can you check this, @codex. and @gpt-5.5...");
+
+    // 代码、引号、邮箱里的不算引导对象
+    act(() => view.result.current.setDraft("`@codex.` 「@gpt-5.5.」 a@codex.com @."));
+    expect(view.result.current.steerTargets).toEqual([]);
+  });
 });
 
 describe("输入框挂载自动聚焦", () => {

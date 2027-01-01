@@ -79,7 +79,7 @@ export const createRemoteJoinRequestSchema = z
       .trim()
       .min(1)
       .max(32)
-      .regex(/^[\p{L}\p{N}_.-]+$/u),
+      .regex(/^[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u),
     token: z.string().trim().min(1).max(4096),
     /** 不填 agentId 时必填 */
     runtime: remoteJoinProviderSchema.optional(),

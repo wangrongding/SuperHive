@@ -456,9 +456,9 @@ function plain(text: string): string {
   return text.replace(/@/g, "＠");
 }
 
-/** 房间指令接受开头的全角 ＠，私聊实际选人也要认同一个名字。不转换引用和正文里的全角示例。 */
+/** 房间指令接受开头的全角 ＠，私聊实际选人也要认同一个名字。不转换引用、正文里的全角示例和裸 ＠.。 */
 function privateText(text: string): string {
-  return text.trim().replace(/^＠(?=[\p{L}\p{N}_.-])/u, "@");
+  return text.trim().replace(/^＠(?=[\p{L}\p{N}_.-]*[\p{L}\p{N}_-])/u, "@");
 }
 
 /**
@@ -2232,7 +2232,7 @@ export class ImHub {
     sessionId?: string,
   ): ChatMessage | undefined {
     // 有引用就只认引用目标。普通消息、无权回答或无法解析的引用也不能改答最近的提问。
-    if (message.replyToExternalId || /@[\p{L}\p{N}_.-]/u.test(text)) return undefined;
+    if (message.replyToExternalId || parseMentions(text).length > 0) return undefined;
     // 网页任务的提问是按人发到私聊的（user: 目标），在私聊里作答时两种会话标识都要查
     const recent = [
       ...this.deps.store.recentOutboundMessages(connection.id, message.chatId, 20),
@@ -2268,7 +2268,7 @@ export class ImHub {
     text: string,
     options: { recent: boolean; sessionId?: string },
   ): ChatMessage | undefined {
-    if (/@[\p{L}\p{N}_.-]/u.test(text)) return undefined;
+    if (parseMentions(text).length > 0) return undefined;
     if (message.replyToExternalId) {
       const id = this.deps.store.messageForExternal(connection.id, message.replyToExternalId);
       const quoted = id ? this.deps.getMessage(id) : undefined;
@@ -4786,7 +4786,7 @@ export class ImHub {
     pickedTarget?: string | null,
     clientMessageId?: string,
   ): { content: string; routed: boolean } | typeof WAITING_FOR_AGENT | undefined {
-    const hasMention = sessionId ? parseMentions(text).length > 0 : /@[\p{L}\p{N}_.-]/u.test(text);
+    const hasMention = parseMentions(text).length > 0;
     const agents = this.agentNames(connection.roomId);
     const alias = resolveAliases(text, agents, Boolean(sessionId));
     // 行首引用、代码块前面加人名不能改变 Markdown 语义，否则示例里的 @ 也会派活。

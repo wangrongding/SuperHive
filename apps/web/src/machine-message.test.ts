@@ -70,4 +70,14 @@ describe("machine messages", () => {
       { text: " 截图里「@rd-claude2 · 进行中」", mention: false },
     ]);
   });
+
+  it("句末句号和省略号留在提及外，名字中间的点保留", () => {
+    expect(splitMentions("Check @codex. Also @gpt-5.5... and @.")).toEqual([
+      { text: "Check ", mention: false },
+      { text: "@codex", mention: true },
+      { text: ". Also ", mention: false },
+      { text: "@gpt-5.5", mention: true },
+      { text: "... and @.", mention: false },
+    ]);
+  });
 });

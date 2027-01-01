@@ -7610,6 +7610,45 @@ describe("IM 推送档位", () => {
     });
     await client.close();
   });
+
+  it("IM 里句末带句号的 @简写 照常路由并唤醒 Agent，裸 @. 不误判成提及也不挡住回答最近提问", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd } = env;
+    // 1. 句末带句号的 @简写（@help.）补全为 @helper. 并唤醒 helper
+    fake.emit({ text: "can you check this, @help." });
+    const routed = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(routed.content).toBe("can you check this, @helper.");
+    expect(routed.mentions).toEqual(["helper"]);
+    helper.send({ type: "invocation.report", messageId: routed.id, status: "running" });
+    helper.send({ type: "invocation.report", messageId: routed.id, status: "completed" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === routed.id &&
+        event.invocation.status === "completed",
+    );
+
+    // 2. 等待回答时回复含裸 @. 的文字：不把 @. 误当成 @提及，照常作为该提问的答案
+    const { client, trigger } = await askFromFeishu(env);
+    const question = (await rd.next(
+      (event) =>
+        event.type === "message.created" &&
+        event.message.kind === "question" &&
+        event.message.parentMessageId === trigger.id,
+    )) as { message: ChatMessage };
+    fake.emit({ text: "发测试环境，顺便忽略 @. 和 @..." });
+    const answered = (
+      (await helper.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          event.message.replyToMessageId === question.message.id,
+      )) as { message: ChatMessage }
+    ).message;
+    expect(answered.content).toBe("发测试环境，顺便忽略 @. 和 @...");
+    await client.close();
+  });
 });
 
 describe("parseChoice", () => {

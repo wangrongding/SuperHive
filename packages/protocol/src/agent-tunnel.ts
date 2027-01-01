@@ -79,7 +79,7 @@ const nameSchema = z
   .trim()
   .min(1)
   .max(32)
-  .regex(/^[\p{L}\p{N}_.-]+$/u);
+  .regex(/^[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u);
 
 export const createAgentTunnelRequestSchema = z.object({
   /** 远端打印的接入串 superhive-agent://… */

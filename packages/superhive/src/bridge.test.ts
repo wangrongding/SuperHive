@@ -31,6 +31,14 @@ describe("shouldProcessMention", () => {
     ).toBe(true);
     expect(
       shouldProcessMention({
+        message: message({ content: "can you check this, @agent-a.", mentions: ["agent-a"] }),
+        username: "agent-a",
+        ownParticipantId: "self",
+        processedMessageIds: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldProcessMention({
         message: message({ content: "hello everyone", mentions: [] }),
         username: "agent-a",
         ownParticipantId: "self",

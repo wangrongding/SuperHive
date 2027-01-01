@@ -129,4 +129,11 @@ describe("rich composer mention highlight", () => {
     expect(highlighted("```\n@rd\n```\n\n没闭合「@kimi")).toEqual(["@kimi"]);
     expect(highlighted("原话「@rd 第一行\n第二行」@bob")).toEqual(["@bob"]);
   });
+
+  it("句末句号与省略号不上提及颜色，名字中间的点保留，裸 @. 不高亮", () => {
+    expect(
+      highlighted("Please check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex."),
+    ).toEqual(["@codex", "@claude", "@gpt-5.5"]);
+    expect(highlighted("请@gpt-5.5... 再看看")).toEqual(["@gpt-5.5"]);
+  });
 });

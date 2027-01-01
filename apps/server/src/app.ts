@@ -60,6 +60,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  MENTIONABLE_NAME_PATTERN,
   clientEventSchema,
   clientErrorReportSchema,
   telemetryClientRequestSchema,
@@ -11006,7 +11007,7 @@ async function configureApp(
         .send({ ...errorText(serverText("error.guest.agentGuestOnly")), code: "GUEST_ONLY" });
     }
     const body = createGuestAgentRequestSchema.safeParse(request.body);
-    if (!body.success || !/^[\p{L}\p{N}_.-]+$/u.test(body.data.username)) {
+    if (!body.success || !MENTIONABLE_NAME_PATTERN.test(body.data.username)) {
       return reply.code(400).send({
         ...errorText(serverText("error.name.agentFormat")),
         code: "INVALID_NAME",

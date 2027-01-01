@@ -176,3 +176,22 @@ describe("草稿高亮跳过引号和引用行", () => {
     expect(draftMentions("看下「这个 @rd", "rd")).toBe(true);
   });
 });
+
+describe("草稿高亮与去重不把句末句点算进名字", () => {
+  it("句末句号与省略号留在提及外，已提及去重照常命中", () => {
+    expect(splitDraftMentions("Check @codex. Also @claude... and @gpt-5.5. Not @.")).toEqual([
+      { text: "Check ", mention: false },
+      { text: "@codex", mention: true },
+      { text: ". Also ", mention: false },
+      { text: "@claude", mention: true },
+      { text: "... and ", mention: false },
+      { text: "@gpt-5.5", mention: true },
+      { text: ". Not @.", mention: false },
+    ]);
+    expect(draftMentions("can you check this, @codex.", "codex")).toBe(true);
+    expect(draftMentions("over to you @claude...", "claude")).toBe(true);
+    expect(draftMentions("try @gpt-5.5.", "gpt-5.5")).toBe(true);
+    expect(draftMentions("try @gpt-5.5", "gpt-5")).toBe(false);
+    expect(draftMentions("bare @. and @...", ".")).toBe(false);
+  });
+});

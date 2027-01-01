@@ -91,7 +91,7 @@ export function agentBatchNames(
   return names;
 }
 
-/** 和服务端 localAgentNameSchema 一致：字母、数字、_ . -，最长 32 */
+/** 和服务端 localAgentNameSchema 一致：字母、数字、_ . -，最长 32，不能以句点结尾 */
 const AGENT_NAME_PATTERN = /^[\p{L}\p{N}_.-]+$/u;
 export const AGENT_NAME_MAX = 32;
 
@@ -108,6 +108,7 @@ export function agentNameProblem(
   if (!name) return t("名字不能为空。");
   if (name.length > AGENT_NAME_MAX) return t("名字最多 {0} 个字符。", { 0: AGENT_NAME_MAX });
   if (!AGENT_NAME_PATTERN.test(name)) return t("名字只能用字母、数字和 _ . -，不能有空格。");
+  if (name.endsWith(".")) return t("名字不能以句点 . 结尾。");
   const key = name.toLocaleLowerCase();
   if (key !== current?.toLocaleLowerCase() && takenNames?.has(key))
     return t("{0} 已经有人在用了，换一个。", { 0: name });

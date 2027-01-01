@@ -64,11 +64,30 @@ describe("推进群的正文里的真提及", () => {
   it("名字后面紧跟英文句点、连字符：去掉再认，句点留在提及后面", () => {
     expect(trimMentionToken("zwork.")).toBe("zwork");
     expect(trimMentionToken("a.b")).toBe("a.b");
-    const mentions = [{ id: "ou_zw", name: "ZWork", token: "zwork" }];
-    const text = plainExcept("Ask @ZWork. Then @zwork-- and @zworks.", ["zwork"]);
-    expect(text).toBe("Ask @ZWork. Then @zwork-- and ＠zworks.");
+    const mentions = [
+      { id: "ou_zw", name: "ZWork", token: "zwork" },
+      { id: "ou_gpt", name: "gpt-5.5", token: "gpt-5.5" },
+    ];
+    const text = plainExcept(
+      "Ask @ZWork. Then @zwork-- and @gpt-5.5... and @zworks. Bare @. @...",
+      ["zwork", "gpt-5.5"],
+    );
+    expect(text).toBe("Ask @ZWork. Then @zwork-- and @gpt-5.5... and ＠zworks. Bare ＠. ＠...");
     expect(linkMentions(text, mentions, feishuTextAt)).toBe(
-      'Ask <at user_id="ou_zw">ZWork</at>. Then <at user_id="ou_zw">ZWork</at>-- and ＠zworks.',
+      'Ask <at user_id="ou_zw">ZWork</at>. Then <at user_id="ou_zw">ZWork</at>-- and <at user_id="ou_gpt">gpt-5.5</at>... and ＠zworks. Bare ＠. ＠...',
+    );
+
+    // 32 字用户名紧跟句点照常认，超长 33 字词不截断误认
+    const u32 = "a".repeat(32);
+    const u31 = "b".repeat(31);
+    const boundaryMentions = [
+      { id: "ou_32", name: u32, token: u32 },
+      { id: "ou_31", name: u31, token: u31 },
+    ];
+    const boundaryText = plainExcept(`@${u32}. @${u31}.x @.`, [u32, u31]);
+    expect(boundaryText).toBe(`@${u32}. ＠${u31}.x ＠.`);
+    expect(linkMentions(boundaryText, boundaryMentions, feishuCardAt)).toBe(
+      `<at id=ou_32></at>. ＠${u31}.x ＠.`,
     );
   });
 });

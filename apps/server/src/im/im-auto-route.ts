@@ -8,6 +8,7 @@
  *    拿不准、超时或没有可用的 CLI 时退回关键词匹配，再不行就进当前房间。
  * 这里只放纯函数（解析、关键词匹配），读房间、发消息都在 im-hub.ts。
  */
+import { stripTrailingMentionDots } from "@superhive/protocol";
 import { matchAgents } from "./im-routing.js";
 
 /** 可以去的房间：房主在里面、没归档 */
@@ -164,7 +165,8 @@ function agentDirective(
   currentRoomId: string,
   humans: string[],
 ): Directive {
-  const token = AGENT_TOKEN.exec(rest)?.[0];
+  const rawToken = AGENT_TOKEN.exec(rest)?.[0];
+  const token = rawToken ? stripTrailingMentionDots(rawToken) : "";
   if (!token) return { kind: "none" };
   const current = rooms.find((room) => room.id === currentRoomId);
   // 当前房间就有：照原来的简写规则在当前房间里处理（对上几个时那边会让人选）

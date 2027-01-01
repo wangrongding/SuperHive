@@ -1,4 +1,4 @@
-import { maskNonMentionText } from "@superhive/protocol";
+import { matchMentions, matchMentionTokens } from "@superhive/protocol";
 
 /**
  * 推进飞书群的消息里，Agent 写的 @名字 换成飞书里真正的提及：对得上房主、群里的访客或群里别的机器人（智能体）时，
@@ -6,12 +6,9 @@ import { maskNonMentionText } from "@superhive/protocol";
  */
 export type ImMention = { id: string; name: string; token: string };
 
-/** 和 Hive 认提及同一条规则：@ 前紧贴 ASCII 字母数字或点（邮箱）不算，名字最多 32 个字符 */
-const MENTION = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]{1,32})/gu;
-
 /**
  * 推到 IM 的正文：@ 一律换成全角 ＠（只是转述，不在 IM 里变成提及），只留下 tokens 里那几处半角 @
- * （名字后面紧跟英文句点、连字符的去掉再比），
+ * （末尾句点已由协议提及解析剥离，名字后面紧跟连字符的也去掉再比），
  * 之后由 linkMentions 换成平台的提及写法。代码、引号、引用行里的照样换成全角（和 Hive 认提及同一套规则），
  * 原文本来就写成全角 ＠ 的也不会变成提及
  */
@@ -19,8 +16,8 @@ export function plainExcept(text: string, tokens: readonly string[] = []): strin
   if (!tokens.length || !text.includes("@")) return text.replace(/@/g, "＠");
   const wanted = new Set(tokens.map((token) => token.toLocaleLowerCase()));
   const keep = new Set<number>();
-  for (const match of maskNonMentionText(text).matchAll(MENTION)) {
-    const token = match[1]!.toLocaleLowerCase();
+  for (const match of matchMentions(text)) {
+    const token = match.username.toLocaleLowerCase();
     if (wanted.has(token) || wanted.has(trimMentionToken(token))) keep.add(match.index);
   }
   return text.replace(/@/g, (at: string, index: number) => (keep.has(index) ? at : "＠"));
@@ -34,19 +31,28 @@ export function linkMentions(
 ): string {
   if (!mentions?.length || !text.includes("@")) return text;
   const byToken = new Map(mentions.map((mention) => [mention.token.toLocaleLowerCase(), mention]));
-  return text.replace(MENTION, (whole: string, token: string) => {
-    const exact = byToken.get(token.toLocaleLowerCase());
-    if (exact) return render(exact);
-    // @zwork. 认的是 zwork：句点留在提及后面
-    const trimmed = trimMentionToken(token);
-    const mention = trimmed ? byToken.get(trimmed.toLocaleLowerCase()) : undefined;
-    return mention ? render(mention) + token.slice(trimmed.length) : whole;
-  });
+  const matches = matchMentionTokens(text);
+  if (!matches.length) return text;
+  let out = "";
+  let cursor = 0;
+  for (const match of matches) {
+    const exact = byToken.get(match.username.toLocaleLowerCase());
+    // @zwork-- 这类紧跟连字符的写法：整个对不上就去掉末尾符号再认，符号留在提及后面
+    const trimmed = exact ? undefined : trimMentionToken(match.username);
+    const mention = exact ?? (trimmed ? byToken.get(trimmed.toLocaleLowerCase()) : undefined);
+    if (!mention) continue;
+    const end = match.index + match.length;
+    out += text.slice(cursor, match.index);
+    out += render(mention);
+    if (!exact && trimmed) out += match.username.slice(trimmed.length);
+    cursor = end;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
 }
 
 /**
- * 名字后面紧跟的英文句点、连字符（「问下 @zwork.」）：Hive 认提及时算进名字里，
- * 推进群时整个名字对不上就去掉它们再认（见 groupMentions）
+ * 名字后面紧跟的英文句点、连字符（「问下 @zwork.」「@zwork--」）：
+ * 协议提及已剥掉末尾句点，推进群时若名字后仍紧跟连字符且整个对不上，去掉它们再认（见 groupMentions）
  */
 export function trimMentionToken(token: string): string {
   return token.replace(/[.-]+$/u, "");
