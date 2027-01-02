@@ -1,4 +1,5 @@
 // 独立进程专用。只模拟 ACP 对端，不创建 CLI，不执行收到的命令。
+import { once } from "node:events";
 import { chmodSync, writeSync } from "node:fs";
 import path from "node:path";
 
@@ -10,7 +11,9 @@ const { AgentBridge } = await load("bridge");
 const { AcpResponder } = await load("acp-responder");
 const { RoomClient } = await load("room-client");
 const { StateStore } = await load("state-store");
-const { cwd, identity, mode, offline, anonymous, titleOnly, restart } = JSON.parse(process.argv[2]);
+const { cwd, identity, mode, offline, anonymous, titleOnly, restart, resume } = JSON.parse(
+  process.argv[2],
+);
 const finish = (result) => {
   writeSync(1, result);
   process.exit(0); // 故意不走 stop，也不能等事件循环把保存队列排空。
@@ -29,6 +32,7 @@ store.save = (state) => {
 let room;
 let disconnected;
 const closed = new Promise((resolve) => (disconnected = resolve));
+let rejoin;
 const responder = new AcpResponder(
   { label: "Fixture", command: "fixture", args: [], cwd, access: identity.access, hive: identity },
   {
@@ -61,11 +65,20 @@ const responder = new AcpResponder(
             }
             // 已开工、尚无写操作的旧快照必须真实存在。
             await lastWrite;
+            if (resume && !restart) {
+              writeSync(1, "executing\n");
+              await once(process.stdin, "data");
+              if (resume === "reconnect") {
+                const rejoined = new Promise((resolve) => (rejoin = resolve));
+                room.socket.close();
+                await rejoined;
+              }
+            }
             if (offline) {
               room.stop();
               await closed;
             }
-            if (mode === "denied" || mode === "completed-denied") {
+            if (!restart && (mode === "denied" || mode === "completed-denied")) {
               if (process.platform === "win32" || process.getuid?.() === 0) {
                 // Windows 和 root 不受 POSIX 模式位限制。
                 store.save = async () => {
@@ -82,7 +95,10 @@ const responder = new AcpResponder(
                 ? { rawInput: { command: "gh pr comment 4 -b input-only-marker" } }
                 : {}),
             };
-            if (mode === "immediate" || mode === "saved" || mode === "completed-denied") {
+            if (
+              !restart &&
+              (mode === "immediate" || mode === "saved" || mode === "completed-denied")
+            ) {
               send({
                 method: "session/update",
                 params: {
@@ -121,14 +137,16 @@ const bridge = new AgentBridge(
     },
   },
   store,
-  restart ? { reply: () => finish("replayed") } : responder,
+  // 自动收起后若误重放，让同一模拟命令真正走一遍许可应答。
+  restart && !resume ? { reply: () => finish("replayed") } : responder,
   () => {},
   (options, handlers) =>
     (room = new RoomClient(options, {
       ...handlers,
       async onSnapshot(snapshot) {
         await handlers.onSnapshot(snapshot);
-        if (!restart) writeSync(1, "ready\n");
+        if (rejoin) rejoin();
+        else if (!restart) writeSync(1, "ready\n");
       },
       onReportAck(messageId, attempt) {
         handlers.onReportAck(messageId, attempt);

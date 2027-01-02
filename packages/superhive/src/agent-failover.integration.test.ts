@@ -313,6 +313,9 @@ async function start({ plugins = false, sweep = false, linked = false, persisten
     advance: () => {
       now += LIMITS.invocationStaleMs + 60_000;
     },
+    resetClock: () => {
+      now = Date.now();
+    },
   };
 }
 
@@ -327,19 +330,25 @@ describe("AgentBridge and Server failover", () => {
       { access, anonymous, offline: false, mode: "denied", titleOnly: true },
     ]),
   );
+  const title = { access: "full" as const, anonymous: false, offline: false, titleOnly: true };
   it.each([
     ...["immediate", "completed-denied", "saved"].map((mode) => ({
-      access: "full" as const,
-      anonymous: false,
-      offline: false,
+      ...title,
       mode,
-      titleOnly: true,
+      resume: false,
     })),
-    ...permissions,
+    ...permissions.map((scenario) => ({ ...scenario, resume: false })),
+    ...["online", "reconnect"].flatMap((resume) =>
+      ["immediate", "completed-denied"].map((mode) => ({ ...title, mode, resume })),
+    ),
   ])(
-    "crash recovery $mode $access offline=$offline anonymous=$anonymous title=$titleOnly",
+    "crash recovery $mode $access offline=$offline anonymous=$anonymous title=$titleOnly resume=$resume",
     async (scenario) => {
-      const { db, cwd, send, serverUrl, owner } = await start({ persistent: true });
+      const resuming = Boolean(scenario.resume);
+      const { db, cwd, send, serverUrl, owner, advance, resetClock } = await start({
+        persistent: true,
+        sweep: resuming,
+      });
       const identity = {
         serverUrl,
         roomId,
@@ -362,18 +371,39 @@ describe("AgentBridge and Server failover", () => {
           { cwd: path.resolve(import.meta.dirname, ".."), timeout: 15_000 },
         );
       const first = run(false);
-      const ready = new Promise<void>((resolve) => {
-        let output = "";
-        first.child.stdout!.on("data", (data) => {
-          output += data;
-          if (output.includes("ready\n")) resolve();
+      const checkpoint = (name: string) =>
+        new Promise<void>((resolve) => {
+          let output = "";
+          first.child.stdout!.on("data", (data) => {
+            output += data;
+            if (output.includes(name + "\n")) resolve();
+          });
         });
-      });
       let id: string;
       let result: string;
       try {
-        await Promise.race([ready, first]);
+        await Promise.race([checkpoint("ready"), first]);
+        const executing = resuming && checkpoint("executing");
         id = await send("worker", "check once");
+        if (executing) {
+          await Promise.race([executing, first]);
+          advance();
+          await owner.next(
+            (e) =>
+              e.type === "invocation.updated" &&
+              e.invocation.messageId === id &&
+              e.invocation.status === "timed_out",
+          );
+          resetClock();
+          owner.send({ type: "topic.start" });
+          await owner.next(
+            (e) =>
+              e.type === "invocation.updated" &&
+              e.invocation.messageId === id &&
+              e.invocation.resolution?.kind === "superseded",
+          );
+          first.child.stdin!.end("resume\n");
+        }
         result = (await first).stdout.split("\n").at(-1)!;
       } finally {
         if (first.child.exitCode === null && first.child.signalCode === null) first.child.kill();
@@ -390,6 +420,10 @@ describe("AgentBridge and Server failover", () => {
       const cancelled = offline && denied;
       await vi.waitFor(() => expect(db.findParticipant(roomId, "worker")?.status).toBe("offline"));
       const invocation = db.invocationsForMessage(id)[0]!;
+      if (resuming) {
+        expect(invocation.status).toBe("running");
+        expect(invocation.resolution).toBeUndefined();
+      }
       if (!cancelled || result.startsWith("selected")) {
         expect((await run(true)).stdout).toBe("protected");
         expect(db.invocationsForMessage(id)).toMatchObject([{ status: "timed_out" }]);

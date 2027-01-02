@@ -220,6 +220,90 @@ async function setup(sweep = false, pid?: number) {
 }
 
 describe("automatic failover over WebSocket", () => {
+  it.each([
+    "topic",
+    "later task",
+    "dismissed",
+    "stale",
+    "untagged",
+    "terminal",
+    "finished",
+    "clear",
+    "permanent",
+  ])("restores the same timed-out attempt with its pending effect (%s)", async (mode) => {
+    const { db, agent, owner, task, outcome } = await setup();
+    const worker = await agent("worker", "codex");
+    const { id, messageId, createdAt } = await task(worker, "worker");
+    await outcome(worker, messageId, { status: mode === "terminal" ? "completed" : "uncertain" });
+    if (mode !== "terminal") {
+      if (mode === "dismissed") owner.send({ type: "invocation.dismiss", invocationIds: [id] });
+      else {
+        // 自动收起只认创建时间严格晚于原任务的消息。
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(createdAt)));
+        if (mode === "later task") {
+          const next = await task(worker, "worker");
+          await outcome(worker, next.messageId, { status: "completed" });
+        } else owner.send({ type: "topic.start" });
+      }
+      await owner.next(
+        (e) =>
+          e.type === "invocation.updated" &&
+          e.invocation.id === id &&
+          e.invocation.resolution?.kind === (mode === "dismissed" ? "dismissed" : "superseded"),
+      );
+      expect(db.getInvocation(id)?.finishedAt).toBeUndefined();
+    }
+    if (mode === "finished") db.updateInvocation(id, { finishedAt: new Date().toISOString() });
+    if (mode === "clear") db.updateInvocation(id, { pendingSideEffect: true });
+    if (mode === "permanent") db.updateInvocation(id, { irreversibleSideEffect: true });
+    const before = db.getInvocation(id);
+    const writes = vi.spyOn(db, "updateInvocation");
+    const running = { type: "invocation.report", messageId, status: "running", attempt: 1 };
+    const sideEffectId = randomUUID();
+    worker.send({
+      ...running,
+      attempt: mode === "untagged" ? undefined : mode === "stale" ? 2 : 1,
+      pendingSideEffect: mode !== "clear",
+      sideEffectId,
+    });
+    // 以同一条 WS 的过期终态回执作分界，确认上一帧已处理，不靠延时判断没有回执。
+    worker.send({ ...running, status: "completed", attempt: 99 });
+    await worker.next((e) => e.type === "invocation.report-ack" && e.attempt === 99);
+    const acknowledged = worker.events.some(
+      (e) => e.type === "invocation.report-ack" && e.sideEffectId === sideEffectId,
+    );
+    const patches = writes.mock.calls.filter(([key]) => key === id).map(([, patch]) => patch);
+    writes.mockRestore();
+    if (["dismissed", "stale", "untagged", "terminal", "finished"].includes(mode)) {
+      expect(acknowledged).toBe(false);
+      expect(db.getInvocation(id)).toEqual(before);
+      return;
+    }
+    expect(acknowledged).toBe(mode !== "clear");
+    expect(db.getInvocation(id)).toMatchObject({ status: "running", pendingSideEffect: true });
+    expect(db.getInvocation(id)?.resolution).toBeUndefined();
+    if (mode !== "clear")
+      expect(patches).toEqual([
+        expect.objectContaining({ status: "running", pendingSideEffect: true }),
+      ]);
+    await owner.next(
+      (e) =>
+        e.type === "invocation.updated" &&
+        e.invocation.id === id &&
+        e.invocation.status === "running" &&
+        !!e.invocation.pendingSideEffect,
+    );
+    worker.send({ ...running, pendingSideEffect: false, progress: "verified read" });
+    await owner.next(
+      (e) =>
+        e.type === "invocation.updated" &&
+        e.invocation.id === id &&
+        e.invocation.progress === "verified read",
+    );
+    expect(db.getInvocation(id)?.pendingSideEffect).toBeUndefined();
+    expect(!!db.getInvocation(id)?.irreversibleSideEffect).toBe(mode === "permanent");
+  });
+
   it.each(["pending", "corrected", "permanent", "completed"])(
     "persists %s side effects before acknowledging the exact attempt",
     async (mode) => {

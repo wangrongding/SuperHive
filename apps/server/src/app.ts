@@ -8703,19 +8703,6 @@ async function configureApp(
       !isTerminal(invocation)
     )
       invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
-    // 只接受当前派发轮次的显式变更，普通心跳、旧轮补报和终态都不能撤掉待核实的保护。
-    if (
-      report.status === "running" &&
-      report.attempt === invocation.attempts &&
-      report.pendingSideEffect !== undefined &&
-      report.pendingSideEffect !== Boolean(invocation.pendingSideEffect) &&
-      !isTerminal(invocation) &&
-      !invocation.resolution &&
-      !invocation.finishedAt
-    )
-      invocation = database.updateInvocation(invocation.id, {
-        pendingSideEffect: report.pendingSideEffect,
-      });
     // 检出后断线时，带轮次的终态补报也能还原实际版本。
     if (report.gitHead && !invocation.gitHead && report.gitHead === invocation.gitHandoff?.sha) {
       invocation = database.updateInvocation(invocation.id, { gitHead: report.gitHead });
@@ -8836,10 +8823,22 @@ async function configureApp(
       return;
     }
     if (report.status === "running") {
-      if (isTerminal(invocation)) return;
+      if (isTerminal(invocation) || invocation.finishedAt) return;
       // 人已收起的结果未知：不让迟到的进度、或 Agent 中断后自动恢复把它冲回执行中（最终结果照常落定）。
       // Server 自己标的「已被取代」（之后的任务做完了）不算：Agent 报了进度就说明它还在做，照常改回执行中
       if (invocation.status === "timed_out" && invocation.resolution?.kind === "dismissed") return;
+      // 恢复执行会清除自动收起记录，必须在同一条 UPDATE 中保存首帧的写入保护。
+      // 恢复帧只能加保护，后续同轮确认只读才可解除。旧版不带轮次的普通心跳照常处理。
+      const pending = report.pendingSideEffect;
+      if (pending !== undefined && report.attempt !== invocation.attempts) return;
+      const resuming =
+        invocation.status === "timed_out" && invocation.resolution?.kind === "superseded";
+      const observation = {
+        runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+        ...(pending !== undefined && (!invocation.resolution || (resuming && pending))
+          ? { pendingSideEffect: pending }
+          : {}),
+      };
       // Agent 收到停止，但这一轮还在处理同轮其它没停的消息（比如只撤回了其中一条）：这一轮没停下，
       // 不能一直显示「停止中」，如实改回执行中并写明原因；这一轮结束时 Agent 再把这条报成已停止
       if (invocation.status === "cancelling" && report.stopDeferred) {
@@ -8847,18 +8846,14 @@ async function configureApp(
           database.updateInvocation(invocation.id, {
             status: "running",
             detail: reportDetail(report) ?? serverText("bridge.stopDeferred"),
-            runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+            ...observation,
           }),
         );
         return;
       }
       // 停止未确认前、或提问后等人回答期间的进度和心跳只更新运行观测，不把调用冲回 running
       if (invocation.status === "cancelling" || invocation.status === "waiting_human") {
-        emitInvocation(
-          database.updateInvocation(invocation.id, {
-            runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
-          }),
-        );
+        emitInvocation(database.updateInvocation(invocation.id, observation));
         return;
       }
       const running = database.updateInvocation(invocation.id, {
@@ -8866,7 +8861,7 @@ async function configureApp(
         receivedAt: invocation.receivedAt ?? now,
         startedAt: invocation.startedAt ?? now,
         progress: report.progress ?? invocation.progressText ?? invocation.progress ?? null,
-        runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+        ...observation,
         detail: reportDetail(report) ?? null,
         failure: report.failure,
       });
