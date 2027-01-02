@@ -3392,7 +3392,10 @@ export class AgentBridge {
                 changed = true;
               }
             }
-            const irreversible = isIrreversibleStep(step);
+            // ACP 的展示标题可能早于命令实参。未完成的调用已有 pendingTools 兜底，
+            // 仅凭标题的判断等到完成再落盘，避免误判后即使补报只读实参也无法撤销。
+            const irreversible =
+              (done || step.irreversibleCommand !== "title") && isIrreversibleStep(step);
             // 本机任务目录由服务端幂等绑定，完成后允许在新目录继续。未确认的创建仍交给人。
             if (
               irreversible &&

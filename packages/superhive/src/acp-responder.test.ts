@@ -285,6 +285,94 @@ describe("AcpResponder", () => {
     },
   );
 
+  it.each([
+    ["approved", "yes", true],
+    ["declined", "no", false],
+    ["access denied", "no", false],
+    ["cancelled", undefined, false],
+    ["no allow option", undefined, false],
+    ["other session", "yes", false],
+  ] as const)(
+    "tracks only selected permissions for the active call (%s)",
+    async (scenario, choice, write) => {
+      const ask = scenario === "approved" || scenario === "declined";
+      const { responder, agents } = setup(
+        defaultHandlers({
+          "session/prompt": (message, agent) => {
+            const sessionId = message.params.sessionId;
+            agent.emit({
+              id: "request",
+              method: "session/request_permission",
+              params: {
+                sessionId: scenario === "other session" ? "elsewhere" : sessionId,
+                options: [
+                  { kind: "reject_once", optionId: "no" },
+                  ...(scenario === "no allow option"
+                    ? []
+                    : [{ kind: "allow_once", optionId: "yes" }]),
+                ],
+                toolCall: {
+                  toolCallId: "one",
+                  kind: "execute",
+                  title: "Shell",
+                  rawInput: { command: ["gh", "pr", "comment", "2", "-b", "private-body"] },
+                },
+              },
+            });
+            // 等异步审批的应答，再让另一个调用与本次调用交错结束。
+            queueMicrotask(() => {
+              for (const toolCallId of ["two", "one"]) {
+                agent.update(sessionId, {
+                  sessionUpdate: "tool_call",
+                  toolCallId,
+                  kind: "execute",
+                  title: "Shell",
+                });
+                agent.update(sessionId, {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId,
+                  status: "completed",
+                });
+              }
+              agent.update(sessionId, text("done"));
+              agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+            });
+          },
+        }),
+        {
+          access: ask ? "workspace" : "full",
+          decidePermission: () =>
+            scenario === "cancelled"
+              ? "cancel"
+              : ask || scenario === "access denied"
+                ? "reject"
+                : "allow",
+        },
+      );
+      const steps: TraceStep[] = [];
+      const approval = vi.fn(async () => scenario === "approved");
+      await responder.reply({
+        instructions: "r",
+        prompt: "p",
+        requestApproval: approval,
+        onTrace: (step) => steps.push(step),
+      });
+      expect(approval).toHaveBeenCalledTimes(ask ? 1 : 0);
+      expect(agents[0]!.responseTo("request")?.result.outcome).toEqual(
+        choice ? { outcome: "selected", optionId: choice } : { outcome: "cancelled" },
+      );
+      expect(steps.filter((s) => s.status === "ok").map(isIrreversibleStep)).toEqual([
+        false,
+        write,
+      ]);
+      expect(steps.some(isIrreversibleStep)).toBe(write);
+      expect(
+        JSON.stringify([steps.map(sanitizeTraceStep), approval.mock.calls, agents[0]!.sent]),
+      ).not.toMatch(/private-body|irreversibleCommand/);
+      await responder.close();
+    },
+  );
+
   it("returns the final answer after tool calls and reports tool progress", async () => {
     const { responder } = setup(
       defaultHandlers({

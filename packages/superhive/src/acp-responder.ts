@@ -520,30 +520,37 @@ const acpToolCategories: Record<string, NonNullable<TraceStep["tool"]>> = {
   fetch: "search",
 };
 
-/** 工具名、类别和实参可以分几次到达。只把标题放进摘要，原始命令留在本机判断。 */
+/** 只记命令的判定结果。结构化命令优先于展示标题，已见过的实际写入不能被后续更新抹掉。 */
 function toolTraceFields(update: AcpToolCall, previous?: TraceStep) {
   const raw = (update.rawInput as { command?: unknown } | null)?.command;
-  const command =
-    typeof raw === "string" || (Array.isArray(raw) && raw.every((arg) => typeof arg === "string"))
-      ? raw
-      : undefined;
-  const execute = update.kind === "execute" || previous?.tool === "command" || !!command;
-  const name = execute ? "execute" : typeof update.kind === "string" ? update.kind : previous?.name;
+  const kind = typeof update.kind === "string" ? update.kind : previous?.name;
+  const possibleCommand = !kind || kind === "other" || kind === "execute";
+  let verdict = previous?.irreversibleCommand;
   const summary =
     typeof update.title === "string" && update.title ? update.title : (previous?.summary ?? "");
-  const irreversible =
-    previous?.irreversibleCommand ||
-    (command && isIrreversibleCommand(command)) ||
-    // 同一条更新既补报 execute 又换掉了原命令标题。
-    (execute &&
-      previous?.summary &&
-      previous.summary !== summary &&
-      isIrreversibleCommand(previous.summary));
+  if (
+    (typeof raw === "string" && raw.trim()) ||
+    (Array.isArray(raw) && raw.every((arg) => typeof arg === "string") && raw[0]?.trim())
+  ) {
+    verdict = verdict === true || isIrreversibleCommand(raw);
+  } else if (verdict === "title" && !possibleCommand) {
+    // 有些运行时先给标题，稍后才说明是读取或搜索。
+    verdict = undefined;
+  } else if (
+    verdict === undefined &&
+    possibleCommand &&
+    summary &&
+    isIrreversibleCommand(summary)
+  ) {
+    verdict = "title";
+  }
+  const name =
+    verdict !== undefined || (possibleCommand && previous?.tool === "command") ? "execute" : kind;
   return {
     tool: acpToolCategories[name ?? ""] ?? "other",
     ...(name ? { name } : {}),
     summary,
-    ...(irreversible ? { irreversibleCommand: true as const } : {}),
+    ...(verdict !== undefined ? { irreversibleCommand: verdict } : {}),
   };
 }
 
@@ -725,6 +732,8 @@ type ActiveTurn = {
   requestApproval?: AgentReplyInput["requestApproval"];
   /** 已开始的执行过程条目（按 toolCallId），更新与完成时据此补全 */
   traceSteps: Map<string, TraceStep>;
+  /** 只保留本回合的命令判定和结束状态。迟到的输出不能把已结束的命令重新标成执行中。 */
+  finishedCommands: Map<string, TraceStep>;
   /** 正在进行的思考的步骤 id（收到思考片段时开始，开始说话或调用工具时结束） */
   thinkingStep?: string | undefined;
   /** 思考正文的累积、节流与段数上限 */
@@ -921,6 +930,7 @@ export class AcpResponder implements AgentResponder {
         toolRounds: 0,
         requestApproval: input.requestApproval,
         traceSteps: new Map(),
+        finishedCommands: new Map(),
         thinking: new ThinkingTrace((step) => this.traceStep(turn, step)),
         segments: [""],
         toolTitles: new Map(),
@@ -2048,17 +2058,32 @@ export class AcpResponder implements AgentResponder {
       this.respond(agent, id, { outcome: { outcome: "cancelled" } });
       return;
     }
-    const option = pickPermissionOption(
-      Array.isArray(params?.options) ? params.options : [],
-      decision,
-    );
+    const options: PermissionOption[] = Array.isArray(params?.options) ? params.options : [];
+    const answer = (choice: "allow" | "reject") => {
+      const option = pickPermissionOption(options, choice);
+      if (!option) {
+        this.respond(agent, id, { outcome: { outcome: "cancelled" } });
+        return;
+      }
+      // 只有真正放行、属于当前回合的命令才参与重试判断。先记录再答复，防止执行后立即断线。
+      if (
+        choice === "allow" &&
+        turn &&
+        turn === this.active &&
+        turn.process === agent &&
+        turn.sessionId === sessionId &&
+        !turn.settled &&
+        !turn.cancelled
+      )
+        this.traceTool(turn, toolCall, "permission");
+      this.respond(agent, id, { outcome: { outcome: "selected", optionId: option.optionId } });
+    };
     // 工作区档超出范围（改工作区外的文件）：不直接拒绝，交给人批；只读档照旧拒绝，完全权限档本来就放行
     const ask =
       decision === "reject" && this.options.access === "workspace" && turn && !turn.settled
         ? turn.requestApproval
         : undefined;
     if (ask) {
-      const options: PermissionOption[] = Array.isArray(params?.options) ? params.options : [];
       void ask({
         tool: toolCall.kind ?? "tool",
         summary: truncate(toolCall.title ?? toolCall.kind ?? "未知操作", 300),
@@ -2073,14 +2098,7 @@ export class AcpResponder implements AgentResponder {
               by: "human",
             };
           }
-          const picked = pickPermissionOption(options, allow ? "allow" : "reject");
-          this.respond(
-            agent,
-            id,
-            picked
-              ? { outcome: { outcome: "selected", optionId: picked.optionId } }
-              : { outcome: { outcome: "cancelled" } },
-          );
+          answer(allow ? "allow" : "reject");
         },
         () => this.respond(agent, id, { outcome: { outcome: "cancelled" } }),
       );
@@ -2094,11 +2112,7 @@ export class AcpResponder implements AgentResponder {
         `[hive] ${this.options.label} 请求的操作超出 --access ${this.options.access ?? "read-only"}，已拒绝：${what}`,
       );
     }
-    if (!option) {
-      this.respond(agent, id, { outcome: { outcome: "cancelled" } });
-      return;
-    }
-    this.respond(agent, id, { outcome: { outcome: "selected", optionId: option.optionId } });
+    answer(decision);
   }
 
   /**
@@ -2207,6 +2221,59 @@ export class AcpResponder implements AgentResponder {
     );
   }
 
+  private traceTool(
+    turn: ActiveTurn,
+    update: AcpToolCall & { status?: unknown },
+    source: "tool_call" | "tool_call_update" | "permission",
+  ) {
+    const id = update.toolCallId;
+    if (typeof id !== "string" || !id) return;
+    const started = turn.traceSteps.get(id) ?? turn.finishedCommands.get(id);
+    const fields = toolTraceFields(update, started);
+    if (source === "permission") {
+      // 许可和工具公告可以任意先后到达。只沿用已公开的标题，不传播许可里的私有内容。
+      if (fields.irreversibleCommand === undefined) return;
+      fields.summary = started?.summary ?? "";
+    }
+    // 有些运行时直接发执行更新。第一条可见事件里的命令同样不能漏记。
+    if (!started && source !== "tool_call" && fields.tool !== "command") return;
+    if (!started && turn.traceSteps.size >= 1024 && !fields.irreversibleCommand) return;
+    // 只给出只读许可还没有执行。保留判断，等真正的执行更新再上报 running。
+    const permissionOnly = source === "permission" && !fields.irreversibleCommand;
+    let status = started?.status;
+    if (source !== "permission" && update.status === "completed") status = "ok";
+    else if (source !== "permission" && update.status === "failed") status = "error";
+    else if (!permissionOnly) status ??= "running";
+    const finished = status === "ok" || status === "error";
+    const now = new Date().toISOString();
+    const next: TraceStep = {
+      id,
+      kind: "tool",
+      ...fields,
+      ...(status ? { status } : {}),
+      startedAt: started?.startedAt ?? now,
+      ...(finished ? { endedAt: started?.endedAt ?? now } : {}),
+    };
+    if (finished) {
+      turn.traceSteps.delete(id);
+      if (
+        next.tool === "command" &&
+        (turn.finishedCommands.has(id) || turn.finishedCommands.size < 1024)
+      )
+        turn.finishedCommands.set(id, next);
+    } else if (started || turn.traceSteps.size < 1024) turn.traceSteps.set(id, next);
+    if (permissionOnly) return;
+    if (
+      !started ||
+      source === "tool_call" ||
+      next.status !== started.status ||
+      next.summary !== started.summary ||
+      next.tool !== started.tool ||
+      next.irreversibleCommand !== started.irreversibleCommand
+    )
+      this.traceStep(turn, next);
+  }
+
   private handleUpdate(params: any) {
     const turn = this.active;
     // 只处理当前回合的更新；session/load 回放的历史在回合开始前到达，会被忽略
@@ -2256,59 +2323,14 @@ export class AcpResponder implements AgentResponder {
             ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
           });
         }
-        if (id && turn.traceSteps.size < 1024) {
-          const step: TraceStep = {
-            id,
-            kind: "tool",
-            ...toolTraceFields(update),
-            status:
-              update.status === "failed"
-                ? "error"
-                : update.status === "completed"
-                  ? "ok"
-                  : "running",
-            startedAt: new Date().toISOString(),
-          };
-          turn.traceSteps.set(id, step);
-          this.traceStep(turn, step);
-        }
+        this.traceTool(turn, update, "tool_call");
         this.reportProgress(turn, progressForToolCall(update));
         return;
       }
       case "tool_call_update": {
         // opencode 先以工具名创建调用，执行时才更新为具体命令/路径；标题变化时再上报一次
         const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
-        const started = turn.traceSteps.get(id);
-        const fields = toolTraceFields(update, started);
-        // 有些运行时直接发执行更新。第一条可见事件里的命令同样不能漏记。
-        if (started || (id && fields.tool === "command" && turn.traceSteps.size < 1024)) {
-          const finished = update.status === "completed" || update.status === "failed";
-          const next: TraceStep = {
-            ...(started ?? {
-              id,
-              kind: "tool",
-              status: "running",
-              startedAt: new Date().toISOString(),
-            }),
-            ...fields,
-            ...(finished
-              ? {
-                  status: update.status === "failed" ? "error" : "ok",
-                  endedAt: new Date().toISOString(),
-                }
-              : {}),
-          };
-          if (finished) turn.traceSteps.delete(id);
-          else turn.traceSteps.set(id, next);
-          if (
-            !started ||
-            finished ||
-            next.summary !== started.summary ||
-            next.tool !== started.tool ||
-            next.irreversibleCommand !== started.irreversibleCommand
-          )
-            this.traceStep(turn, next);
-        }
+        this.traceTool(turn, update, "tool_call_update");
         if (
           typeof update.title !== "string" ||
           !update.title ||

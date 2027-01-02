@@ -561,7 +561,10 @@ export function isIrreversibleStep(step: TraceStep): boolean {
     if (hive.startsWith("hive_")) return !readOnlyHiveTools.has(hive);
     return /send|post|publish|create|invoke|ask_human|deploy/i.test(name);
   }
-  return !!step.irreversibleCommand || isIrreversibleCommand(step.summary ?? "");
+  // ACP 给了实际命令时，false 也是明确结论，不能再用展示标题覆盖。
+  return step.irreversibleCommand === undefined
+    ? isIrreversibleCommand(step.summary ?? "")
+    : !!step.irreversibleCommand;
 }
 
 /** 只在命令位置展开 shell。env、变量和控制词可以出现在每个管道或 && 分段的开头。 */

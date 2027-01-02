@@ -26,9 +26,9 @@ export function handoffBranch(dir: string) {
   return inspectBranch(dir, true);
 }
 
-/** 只在接力核验时让 Git 自己解析引用（含 packed-refs）和提交对象。
+/** 只在接力核验时让 Git 一次解析提交、根树和最终引用（含 packed-refs 和多级符号引用）。
  * 固定检查实际发现的仓库，不能因工作树损坏而误认父仓库，也不能联网补取缺失的对象。 */
-function usableCheckout(root: string, gitDir: string): boolean {
+function usableCheckout(root: string, gitDir: string, branch: string): boolean {
   const check = spawnSync(
     "git",
     [
@@ -39,9 +39,12 @@ function usableCheckout(root: string, gitDir: string): boolean {
       "--absolute-git-dir",
       "--git-common-dir",
       "--show-toplevel",
+      "HEAD^{commit}",
+      "HEAD^{tree}",
+      "--symbolic-full-name",
       "--verify",
       "--quiet",
-      "HEAD^{commit}",
+      "HEAD",
     ],
     {
       env: {
@@ -59,8 +62,21 @@ function usableCheckout(root: string, gitDir: string): boolean {
     },
   );
   if (check.status !== 0 || check.error) return false;
-  const [own, common, top, commit] = check.stdout.split(/\r?\n/);
-  if (!own || !common || !top || !commit || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit))
+  const lines = check.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  const [own, common, top, commit, tree, ref] = lines;
+  const oid = /^(?:[a-f\d]{40}|[a-f\d]{64})$/;
+  if (
+    lines.length !== 6 ||
+    !own ||
+    !common ||
+    !top ||
+    !commit ||
+    !oid.test(commit) ||
+    !tree ||
+    !oid.test(tree) ||
+    tree.length !== commit.length ||
+    ref !== `refs/heads/${branch}`
+  )
     return false;
   const shared = realGitPath(root, common);
   const actual = realGitPath(root, own);
@@ -128,7 +144,7 @@ function headOf(dotGit: string, root: string, handoff: boolean): string | undefi
         branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))
       )
         return;
-      return usableCheckout(root, gitDir) && readFileSync(file, "utf8") === raw
+      return usableCheckout(root, gitDir, branch) && readFileSync(file, "utf8") === raw
         ? branch
         : undefined;
     }

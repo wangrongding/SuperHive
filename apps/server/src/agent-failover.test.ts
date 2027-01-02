@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -16,13 +16,39 @@ import {
   type LocalAgentProvider,
   type ServerEvent,
 } from "@superhive/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentFailover, ProviderHealth } from "./agent-failover.js";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
-import { gitBranch } from "./git-branch.js";
 import type { SpawnAgent } from "./local-agents.js";
 import { Peer } from "./test-peer.js";
+import { worktreeGit } from "./worktrees.js";
+
+// PR 预合并检出通常是分离 HEAD。正向接力只使用这个有明确分支的独立仓库。
+let workspace: string;
+beforeAll(async () => {
+  workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "hive-failover-repo-")));
+  const git = async (...args: string[]) => {
+    const result = await worktreeGit(workspace, args);
+    expect(result.code, result.stderr).toBe(0);
+  };
+  await git("init", "-b", "main");
+  await git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=test@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+});
+afterAll(() => {
+  if (workspace) rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
+});
 
 const closers: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -94,7 +120,7 @@ async function setup(sweep = false, pid?: number) {
       participantType: provider ? "agent" : "human",
       provider,
       ...(managed && provider
-        ? { localLaunchId: ids.get(name), workspace: { cwd: process.cwd() } }
+        ? { localLaunchId: ids.get(name), workspace: { cwd: workspace } }
         : {}),
       features,
     });
@@ -118,7 +144,7 @@ async function setup(sweep = false, pid?: number) {
         name,
         provider,
         access,
-        ...(access === "read-only" ? {} : { cwd: process.cwd() }),
+        ...(access === "read-only" ? {} : { cwd: workspace }),
       },
     });
     expect(res.statusCode, res.body).toBe(201);
@@ -237,8 +263,8 @@ describe("automatic failover over WebSocket", () => {
         reason: "网络异常",
         hop: 1,
         steps: "命令完成、写入完成",
-        workspace: process.cwd(),
-        ...(gitBranch(process.cwd()) ? { branch: gitBranch(process.cwd()) } : {}),
+        workspace,
+        branch: "main",
         access: "read-only",
       },
     });
@@ -252,14 +278,12 @@ describe("automatic failover over WebSocket", () => {
     expect(notice).toMatchObject({
       message: { sessionId, mentions: [], content: expect.stringContaining("1/2") },
     });
-    expect(JSON.stringify(notice)).not.toContain(process.cwd());
-    expect(JSON.stringify((await connect("viewer")).snapshot.invocations)).not.toContain(
-      process.cwd(),
-    );
+    expect(JSON.stringify(notice)).not.toContain(workspace);
+    expect(JSON.stringify((await connect("viewer")).snapshot.invocations)).not.toContain(workspace);
     await outcome(lead, messageId, { failure: "quota" });
     expect(await nextTask(backup)).toMatchObject({
       message: { id: messageId, sessionId },
-      failover: { hop: 2, from: "lead", workspace: process.cwd(), access: "read-only" },
+      failover: { hop: 2, from: "lead", workspace, branch: "main", access: "read-only" },
     });
     await agent("free", "codex", "workspace");
     await outcome(backup, messageId, { failure: "auth" });
@@ -322,7 +346,7 @@ describe("automatic failover over WebSocket", () => {
     "pins a %s handoff to the verified room directory, regardless of previous focus",
     async (access) => {
       const { agent, task, outcome, db, app } = await setup();
-      db.updateRoom(roomId, { workspace: process.cwd() });
+      db.updateRoom(roomId, { workspace });
       const source = await agent("source", "codex", access);
       const backup = await agent("backup", "claude", "full");
       const sql = db.connection();
@@ -332,7 +356,7 @@ describe("automatic failover over WebSocket", () => {
       const original = await task(source, "source");
       await outcome(source, original.messageId);
       const next = await nextTask(backup);
-      expect(next.failover?.workspace).toBe(process.cwd());
+      expect(next.failover?.workspace).toBe(workspace);
       const lookup = () =>
         app.inject({
           method: "POST",
@@ -674,7 +698,7 @@ function fixture(file = ":memory:") {
     connected: () => true,
     guest: (member: { id: string }) => guests.has(member.id),
     clock: () => Date.now(),
-    workspace: () => ({ workspace: process.cwd() }),
+    workspace: () => ({ workspace }),
   };
   const failover = new AgentFailover(db, services);
   function add(name: string, provider: LocalAgentProvider = "claude") {

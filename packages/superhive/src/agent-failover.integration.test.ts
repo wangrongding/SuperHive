@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import { LIMITS, PLUGIN_ACCEPT } from "../../protocol/src/index.js";
 import { buildApp } from "../../../apps/server/src/app.js";
 import type { HiveDatabase } from "../../../apps/server/src/database.js";
@@ -44,6 +45,11 @@ async function start({ plugins = false, sweep = false, linked = false } = {}) {
     expect(result.code, result.stderr).toBe(0);
   };
   await git("init", "-b", "main");
+  if (linked) {
+    // Git 可在没有对象文件时合成空树，缺根树的用例必须用非空提交。
+    await writeFile(path.join(repo, "fixture.txt"), "tracked\n");
+    await git("add", "fixture.txt");
+  }
   await git(
     "-c",
     "user.name=Fixture",
@@ -392,11 +398,10 @@ describe("AgentBridge and Server failover", () => {
         await rm(git, { recursive: true });
         await writeFile(git, "gitdir: absent\n");
       } else if (fault === "missing HEAD") await rm(path.join(git, "HEAD"));
-      else
-        await writeFile(
-          path.join(git, "HEAD"),
-          fault === "detached" ? "a".repeat(40) : "ref: refs/heads/invalid..name",
-        );
+      else if (fault === "detached") {
+        const result = await worktreeGit(cwd, ["checkout", "--detach", "HEAD"]);
+        expect(result.code, result.stderr).toBe(0);
+      } else await writeFile(path.join(git, "HEAD"), "ref: refs/heads/invalid..name");
       const backup = vi.fn(async () => ({ text: "unexpected" }));
       await agent("backup", "full", backup);
       await agent("source", "workspace", async () => {
@@ -417,30 +422,45 @@ describe("AgentBridge and Server failover", () => {
     "late common",
     "late objects",
     "late ref",
+    "missing tree",
+    "late tree",
+    "symbolic branch",
+    "late symbolic branch",
   ])("verifies the Git repository on both sides of dispatch (%s)", async (scenario) => {
     const { db, agent, send, cwd, repo } = await start({ linked: scenario !== "normal" });
-    const meta = await worktreeGit(cwd, ["rev-parse", "--absolute-git-dir"]);
-    expect(meta.code).toBe(0);
-    const pointer = path.join(meta.stdout.trim(), "commondir");
+    const git = async (...args: string[]) => {
+      const result = await worktreeGit(cwd, args);
+      if (result.code !== 0) throw new Error(result.stderr);
+      return result.stdout.trim();
+    };
+    const pointer = path.join(await git("rev-parse", "--absolute-git-dir"), "commondir");
     const common = scenario === "normal" ? "" : await readFile(pointer, "utf8");
     const objects = path.join(repo, ".git", "objects");
     const saved = path.join(repo, "saved-objects");
+    const tree = await git("rev-parse", "HEAD^{tree}");
+    const rootTree = path.join(objects, tree.slice(0, 2), tree.slice(2));
+    const branch = "refs/heads/feat/linked";
+    const redirect = () => git("symbolic-ref", branch, "refs/heads/main");
     const backup = vi.fn(async () => ({ text: "done" }));
     await agent("backup", "full", backup);
     await agent("source", "workspace", async () => {
       // 派发时坏、报告前恢复也不能接力。反方向则要求在失败出口重新核实。
       if (scenario === "bad common") await writeFile(pointer, common);
       if (scenario === "missing objects") await rename(saved, objects);
+      if (scenario === "missing tree") await rename(saved, rootTree);
+      if (scenario === "symbolic branch")
+        await git("update-ref", "--no-deref", branch, "refs/heads/main");
       if (scenario === "late common") await writeFile(pointer, "absent\n");
       if (scenario === "late objects") await rename(objects, saved);
-      if (scenario === "late ref") {
-        const result = await worktreeGit(cwd, ["update-ref", "-d", "refs/heads/feat/linked"]);
-        if (result.code) throw new Error(result.stderr);
-      }
+      if (scenario === "late ref") await git("update-ref", "-d", branch);
+      if (scenario === "late tree") await rename(rootTree, saved);
+      if (scenario === "late symbolic branch") await redirect();
       throw new AgentUpstreamError("quota", "s", "quota");
     });
     if (scenario === "bad common") await writeFile(pointer, "absent\n");
     if (scenario === "missing objects") await rename(objects, saved);
+    if (scenario === "missing tree") await rename(rootTree, saved);
+    if (scenario === "symbolic branch") await redirect();
     const id = await send("source", "verify checkout");
     await vi.waitFor(() => expect(db.invocationsForMessage(id)[0]?.failure).toBe("quota"), {
       timeout: 4000,
@@ -714,24 +734,104 @@ describe("AgentBridge and Server failover", () => {
     },
   );
 
+  const shell = { sessionUpdate: "tool_call", title: "Shell", kind: "execute" };
+  const done = { sessionUpdate: "tool_call_update", status: "completed" };
+  const comment = "gh pr comment 2 -b fixture";
+  const announced = { sessionUpdate: "tool_call", title: comment };
+  const rawInput = { command: "gh pr comment 3 -b input-only-marker" };
+  const query = { command: ["gh", "pr", "list", "--search", "input-only-marker"] };
+  const permission = { permission: { title: "Shell", kind: "execute", rawInput } };
+  const display = { ...shell, title: "Search deploy history" };
   it.each([
     ["env", "/usr/bin/env bash -lc 'gh pr merge 1 --squash'", true],
     ["cd", "cd project && bash -lc 'gh pr merge 4 --squash'", true],
     ["nested", `bash -lc "sh -c 'gh pr comment 7 -b fixture'"`, true],
     ["view", "cd project && bash -lc 'gh pr view 4'", false],
     ["search", `env bash -lc 'gh pr list --search "deploy"'`, false],
-    ["ACP late kind", "gh pr comment 2 -b fixture", true],
-    ["ACP raw input", "gh pr comment 3 -b fixture", true],
-    ["ACP late input", "gh issue comment 4 -b fixture", true],
-    ["ACP view", "gh pr view 5 --comments", false],
+    ["ACP late kind", [announced, { ...done, kind: "execute" }], true],
+    ["ACP raw input", [{ ...shell, rawInput }, done], true],
+    [
+      "ACP late input",
+      [shell, { ...done, rawInput: { command: "gh issue comment 4 -b input-only-marker" } }],
+      true,
+    ],
+    ["ACP view", [{ ...shell, rawInput: { command: "gh pr view 5 --comments" } }, done], false],
+    [
+      "ACP renamed before kind",
+      [
+        announced,
+        { sessionUpdate: "tool_call_update", title: "Shell" },
+        { ...done, kind: "execute" },
+      ],
+      true,
+    ],
+    ["ACP permission", [shell, permission, done], true],
+    ["ACP permission first", [permission, shell, done], true],
+    ["ACP permission alone", [permission], true],
+    ["ACP completed without kind", [{ ...announced, status: "completed" }], true],
+    ["ACP completed other", [{ ...announced, status: "completed", kind: "other" }], true],
+    ["ACP completed update only", [{ ...done, title: comment }], true],
+    ["ACP display title", [{ ...display, rawInput: query }, done], false],
+    [
+      "ACP late display title",
+      [
+        { ...shell, rawInput: query },
+        { ...done, title: display.title },
+      ],
+      false,
+    ],
+    ["ACP late query", [display, { ...done, rawInput: query }], false],
+    ["ACP permission query", [{ permission: { rawInput: query } }, display, done], false],
+    ["ACP query permission only", [{ permission: { rawInput: query } }], false],
+    [
+      "ACP unfinished query after permission",
+      [
+        { permission: { rawInput: query } },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+      ],
+      true,
+    ],
+    [
+      "ACP write then query",
+      [
+        { ...shell, rawInput },
+        { ...done, rawInput: query },
+      ],
+      true,
+    ],
+    ["ACP pending title", [announced], true],
+    [
+      "ACP late output",
+      [
+        { ...display, status: "completed", rawInput: query },
+        { sessionUpdate: "tool_call_update", rawOutput: "done" },
+      ],
+      false,
+    ],
+    [
+      "ACP search kind",
+      [
+        { sessionUpdate: "tool_call", title: display.title },
+        { ...done, kind: "search" },
+      ],
+      false,
+    ],
   ] as const)(
     "does not repeat external commands after a network failure (%s)",
-    async (scenario, command, write) => {
-      const { db, agent, send, cwd, serverUrl } = await start();
+    async (_scenario, command, write) => {
+      const { db, agent, send, owner, cwd, serverUrl } = await start();
       const backup = vi.fn(async () => ({ text: "done" }));
       await agent("backup", "full", backup);
       let attempts = 0;
-      if (scenario.startsWith("ACP")) {
+      const sent = vi.spyOn(WebSocket.prototype, "send");
+      const states: string[] = [];
+      const save = StateStore.prototype.save;
+      vi.spyOn(StateStore.prototype, "save").mockImplementation(function (this: StateStore, state) {
+        states.push(JSON.stringify(state));
+        return save.call(this, state);
+      });
+      const approvals: string[] = [];
+      if (typeof command !== "string") {
         // 用实际 ACP 解析和 RPC 错误分类；只有线路另一端是替身，命令日志不执行。
         const responder = new AcpResponder(
           {
@@ -752,7 +852,11 @@ describe("AgentBridge and Server failover", () => {
                 onExit() {},
                 kill() {},
                 write(line) {
-                  const { id, method } = JSON.parse(line);
+                  const { id, method, result } = JSON.parse(line);
+                  if (id === "permission") {
+                    approvals.push(result.outcome.optionId);
+                    return;
+                  }
                   if (id === undefined) return;
                   queueMicrotask(() => {
                     const sessionId = "fixture";
@@ -772,20 +876,21 @@ describe("AgentBridge and Server failover", () => {
                           params: { sessionId, update: { toolCallId: "tc", ...data } },
                         }),
                       );
-                    update({
-                      sessionUpdate: "tool_call",
-                      title: scenario === "ACP late kind" ? command : "Shell",
-                      ...(scenario === "ACP late kind" ? {} : { kind: "execute" }),
-                      ...(scenario === "ACP raw input" || scenario === "ACP view"
-                        ? { rawInput: { command } }
-                        : {}),
-                    });
-                    update({
-                      sessionUpdate: "tool_call_update",
-                      status: "completed",
-                      ...(scenario === "ACP late kind" ? { kind: "execute" } : {}),
-                      ...(scenario === "ACP late input" ? { rawInput: { command } } : {}),
-                    });
+                    for (const event of command) {
+                      if ("permission" in event)
+                        emit(
+                          JSON.stringify({
+                            id: "permission",
+                            method: "session/request_permission",
+                            params: {
+                              sessionId,
+                              toolCall: { toolCallId: "tc", ...event.permission },
+                              options: [{ kind: "allow_once", optionId: "yes" }],
+                            },
+                          }),
+                        );
+                      else update(event);
+                    }
                     emit(
                       JSON.stringify({
                         id,
@@ -822,6 +927,19 @@ describe("AgentBridge and Server failover", () => {
       );
       expect(attempts).toBe(write ? 1 : 3);
       expect(backup).toHaveBeenCalledTimes(write ? 0 : 1);
+      if (typeof command !== "string" && command.some((event) => "permission" in event))
+        expect(approvals).toEqual(Array(attempts).fill("yes"));
+      expect(sent).toHaveBeenCalled();
+      expect(states.length).toBeGreaterThan(0);
+      expect(owner.events.some((event) => event.type === "invocation.updated")).toBe(true);
+      for (const records of [
+        sent.mock.calls.map(([data]) => String(data)),
+        states,
+        owner.events,
+        db.invocationsForMessage(id),
+        db.getRecentMessages(roomId, 20),
+      ])
+        expect(JSON.stringify(records)).not.toMatch(/input-only-marker|irreversibleCommand/);
       if (write)
         expect(db.invocationsForMessage(id)).toMatchObject([
           { irreversibleSideEffect: true, status: "timed_out" },
