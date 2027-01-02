@@ -231,7 +231,7 @@ describe("IncidentsPanel", () => {
     ["批准", "approve"],
     ["拒绝", "reject"],
   ])(
-    "does not apply a second click at the same position to the next proposal: %s",
+    "does not apply a chain of clicks at the same position to the next proposal: %s",
     async (name, decision) => {
       const calls = handlers();
       const list = ["first", "second", "third", "fourth"].map((id) =>
@@ -258,9 +258,15 @@ describe("IncidentsPanel", () => {
       await click(0, 1100, here);
       await click(0, 1650, { ...here, detail: 2 });
       expect(calls.onDecide.mock.calls).toEqual([["first", decision]]);
-      await click(0, 1800, here);
-      await click(1, 1900, { ...here, clientY: 220 });
-      await click(2, 2000, { detail: 0 });
+      // 之后每次点击的 detail 都重置了，保护时间和位置应跟随上一击，目标仍是第一条。
+      for (const time of [1800, 2110, 2420]) await click(0, time, here);
+      await click(0, 2920, { ...here, clientX: 248 });
+      await click(0, 3420, { ...here, clientX: 256 });
+      expect(calls.onDecide.mock.calls).toEqual([["first", decision]]);
+      await click(0, 3921, { ...here, clientX: 256 });
+      expect(calls.onDecide).toHaveBeenLastCalledWith("second", decision);
+      await click(1, 4021, { ...here, clientY: 220 });
+      await click(2, 4121, { detail: 0 });
       expect(calls.onDecide.mock.calls).toEqual(list.map(({ id }) => [id, decision]));
     },
   );
@@ -628,26 +634,41 @@ describe("IncidentsDialog", () => {
     />
   );
 
-  it("keeps Tab and Esc in the dialog when another window fills the last proposal slot", () => {
-    const onClose = vi.fn();
-    const pending = Array.from({ length: 19 }, (_, i) => proposal({ id: `p-${i}` }));
-    const kept = proposal({ id: "kept", status: "ignored" });
-    const other = proposal({ id: "other", status: "ignored" });
-    const view = render(proposalDialog([...pending, other, kept], onClose));
-    const fold = screen.getByRole("button", { name: "已忽略的提议 2" });
-    fireEvent.click(fold);
-    const restore = screen.getAllByRole("button", { name: "恢复待批" })[1]!;
-    restore.focus();
-    expect(document.activeElement).toBe(restore);
-    view.rerender(proposalDialog([...pending, proposal({ id: other.id }), kept], onClose));
-    expect(restore.matches(":disabled")).toBe(true);
-    const dialog = screen.getByRole("dialog");
-    expect([fold, dialog]).toContain(document.activeElement);
-    expect(fireEvent.keyDown(document.activeElement!, { key: "Tab" })).toBe(false);
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledOnce();
-  });
+  it.each([false, true])(
+    "keeps Tab and Esc in the dialog when the last slot fills (scrolled away: %s)",
+    (scrolledAway) => {
+      const onClose = vi.fn();
+      const pending = Array.from({ length: 19 }, (_, i) => proposal({ id: `p-${i}` }));
+      const kept = proposal({ id: "kept", status: "ignored" });
+      const other = proposal({ id: "other", status: "ignored" });
+      const view = render(proposalDialog([...pending, other, kept], onClose));
+      const fold = screen.getByRole("button", { name: "已忽略的提议 2" });
+      fireEvent.click(fold);
+      const restore = screen.getAllByRole("button", { name: "恢复待批" })[1]!;
+      const dialog = screen.getByRole("dialog");
+      const focusDialog = vi.spyOn(dialog, "focus");
+      const body = screen.getByRole("tabpanel");
+      vi.spyOn(body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+      vi.spyOn(restore, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(200, 1700 - body.scrollTop, 80, 28),
+      );
+      body.scrollTop = 1600;
+      restore.focus();
+      if (scrolledAway) body.scrollTop = 0;
+      expect(document.activeElement).toBe(restore);
+      view.rerender(proposalDialog([...pending, proposal({ id: other.id }), kept], onClose));
+      expect(restore.matches(":disabled")).toBe(true);
+      expect(document.activeElement).toBe(scrolledAway ? dialog : fold);
+      if (scrolledAway) {
+        expect(focusDialog).toHaveBeenCalledWith({ preventScroll: true });
+        expect(body.scrollTop).toBe(0);
+      }
+      expect(fireEvent.keyDown(document.activeElement!, { key: "Tab" })).toBe(false);
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["ignore", "restore"])(
     "anchors the focused approval when another window changes a proposal above it: %s",

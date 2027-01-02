@@ -646,6 +646,11 @@ class IncidentLists extends Component<{ children: ReactNode }, unknown, Proposal
     const { button, body, top } = focus;
     const active = document.activeElement;
     if (!button.isConnected || (active !== button && active !== document.body)) return;
+    if (top === null) {
+      // 等待刷新时用户已滚走，不能因满额回焦再把列表拉到底部。
+      body.closest<HTMLElement>(".incidents-dialog")?.focus({ preventScroll: true });
+      return;
+    }
     if (button.disabled) {
       // Firefox 可能在布局后才将禁用按钮的焦点退到 body。满额时主动回到分组标题。
       button
@@ -654,10 +659,8 @@ class IncidentLists extends Component<{ children: ReactNode }, unknown, Proposal
         ?.focus();
       return;
     }
-    if (top !== null) {
-      const delta = button.getBoundingClientRect().top - top;
-      if (delta) body.scrollTop += delta;
-    }
+    const delta = button.getBoundingClientRect().top - top;
+    if (delta) body.scrollTop += delta;
     if (visibleButtonTop(button, body) === null)
       body.closest<HTMLElement>(".incidents-dialog")?.focus({ preventScroll: true });
   }
@@ -679,6 +682,8 @@ class IncidentLists extends Component<{ children: ReactNode }, unknown, Proposal
         this.lastClick = proposal ? { button, x, y, time } : undefined;
         return;
       }
+      // 按相邻两击判断整串连点。保留首次目标，避免下一击被当成对补位按钮的重试。
+      this.lastClick = { button: last.button, x, y, time };
     } else {
       // 键盘和辅助技术不受连点限制，但手动滚走后不能用回车处理看不见的提议。
       const body = proposal?.closest<HTMLElement>(".incidents-dialog-body");
