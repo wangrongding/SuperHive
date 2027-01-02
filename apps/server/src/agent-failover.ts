@@ -86,9 +86,11 @@ type Services = {
   clock: () => number;
   guest: (participant: Participant) => boolean;
   local: () => LocalAgent[];
-  connected: (member: Participant, sessionId: string | undefined) => boolean;
-  roomBranch?: (roomId: string) => string | undefined;
-  workspace: (invocation: Invocation) => { workspace: string; branch: string } | undefined;
+  connected: (member: Participant, sessionId: string | undefined, workspace: string) => boolean;
+  /** 仅返回已核实的本次派发目录；不能接手其他成员的独占 worktree。 */
+  workspace: (
+    invocation: Invocation,
+  ) => { workspace: string; branch?: string | undefined } | undefined;
 };
 
 export class AgentFailover {
@@ -152,6 +154,7 @@ export class AgentFailover {
     current: Invocation,
     lead: string | undefined,
     agents: LocalAgent[],
+    workspace: string,
   ) {
     const { database, services } = this;
     const tried = new Set(
@@ -172,7 +175,7 @@ export class AgentFailover {
         !member.provider ||
         this.health.degraded(member.provider, now) ||
         services.guest(member) ||
-        !services.connected(member, current.sessionId) ||
+        !services.connected(member, current.sessionId, workspace) ||
         !database.agentAllowed(current.roomId, member.username)
       )
         return [];
@@ -308,23 +311,39 @@ export class AgentFailover {
         const origin = agents.find((item) => item.id === id);
         if (!origin || origin.accessPendingRestart || origin.status === "stopped") return;
         // 断线可能只是失联。已经开工且进程仍在时，等 Bridge 明确上报已停。
-        if (current.detailText?.key === "invocation.stale" && origin.pid != null) return;
+        if (
+          origin.pid != null &&
+          (current.detailText?.key === "invocation.stale" ||
+            current.detailText?.key === "invocation.unacknowledged")
+        )
+          return;
+        const location = services.workspace(current);
+        if (!location) return;
         const previous = this.handoff(current);
+        if (
+          previous &&
+          (previous.workspace !== location.workspace || previous.branch !== location.branch)
+        )
+          return;
         const access = previous?.access ?? origin.access;
-        const agent = this.choose(source, access, current, room.leadAgent, agents);
+        const agent = this.choose(
+          source,
+          access,
+          current,
+          room.leadAgent,
+          agents,
+          location.workspace,
+        );
         if (!agent) return;
         const reason = failureReason(current);
         const hop = hops + 1;
-        const location = services.workspace(current);
         const handoff = failoverHandoffSchema.parse({
           from: source.username,
           reason: zhText(reason),
           hop,
           access,
           steps: stepSummary(steps),
-          workspace:
-            location?.workspace ?? previous?.workspace ?? room.workspace ?? origin.cwd ?? undefined,
-          branch: location?.branch ?? previous?.branch ?? services.roomBranch?.(room.id),
+          ...location,
         });
         const { invocation, created } = database.createInvocation({
           message,

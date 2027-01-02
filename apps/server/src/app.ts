@@ -112,6 +112,7 @@ import {
   type Invocation,
   type InvocationBlockReason,
   type Participant,
+  type LocalAgentAccess,
   type RoomSummary,
   type Schedule,
   type SearchMember,
@@ -4238,17 +4239,86 @@ async function configureApp(
     });
   }
 
+  // 以实际派发时的本机 Bridge、权限和默认目录为准。缺少派发证据（包括旧端和重启前的执行）交人。
+  const dispatches = new Map<
+    string,
+    {
+      attempt: number;
+      launchId: string;
+      agentId: string;
+      workspace: string;
+      roomWorkspace: string | undefined;
+      branch: string | undefined;
+      access: LocalAgentAccess;
+    }
+  >();
+  function verifiedDirectory(expected: string, cwd: string): boolean {
+    try {
+      return (
+        path.isAbsolute(cwd) &&
+        userFs.realpathSync.native(expected) === cwd &&
+        userFs.statSync(cwd).isDirectory()
+      );
+    } catch {
+      return false;
+    }
+  }
+  function rememberDispatch(item: Invocation, connection: Connection) {
+    if (
+      !localAgents ||
+      item.requesterType !== "human" ||
+      item.parentInvocationId ||
+      item.resolution
+    )
+      return;
+    const previous = dispatches.get(item.id);
+    if (previous && previous.attempt === item.attempts) return;
+    dispatches.delete(item.id);
+    const member = connection.participant;
+    const launchId = connection.localLaunchId;
+    if (
+      !member ||
+      !launchId ||
+      !member.provider ||
+      !connection.workspace?.cwd ||
+      !connection.features?.includes(AGENT_FEATURES.failover) ||
+      !connection.local ||
+      connection.tunnel ||
+      connection.principal?.kind !== "admin"
+    )
+      return;
+    const agentId = database.matchLocalLaunch(member.username, member.provider, launchId);
+    if (!agentId || agentId !== database.getParticipantManagedAgentId(item.agentId)) return;
+    const agent = database.getLocalAgent(agentId);
+    if (!agent) return;
+    const workspace = connection.workspace.cwd;
+    const roomWorkspace = database.getRoom(item.roomId)?.workspace;
+    const expected = roomWorkspace ?? agent.cwd ?? workspace;
+    if (connection.workspace.note || !verifiedDirectory(expected, workspace)) return;
+    dispatches.set(item.id, {
+      attempt: item.attempts,
+      launchId,
+      agentId,
+      workspace,
+      roomWorkspace,
+      access: agent.access,
+      branch: gitBranch(workspace),
+    });
+  }
+
   const failover = new AgentFailover(database, {
     clock,
     guest: (member) => !!guestSessionOf(member),
     local: () => localAgents?.list() ?? [],
-    connected: (member, sessionId) => {
+    connected: (member, sessionId, workspace) => {
       const target = onlineAgent(member.roomId, member.username);
       return !!(
         target?.local &&
         !target.tunnel &&
         target.principal?.kind === "admin" &&
         target.localLaunchId &&
+        target.workspace?.cwd === workspace &&
+        !target.workspace?.note &&
         member.provider &&
         target.socket.readyState === target.socket.OPEN &&
         target.features?.includes(AGENT_FEATURES.failover) &&
@@ -4257,14 +4327,35 @@ async function configureApp(
           database.getParticipantManagedAgentId(member.id)
       );
     },
-    roomBranch: (id) => roomBranches.get(id),
-    workspace: (invocation) =>
-      database
-        .connection()
-        .prepare(
-          "SELECT w.path AS workspace, w.branch FROM managed_worktree_bindings b JOIN managed_worktrees w ON w.id = b.worktree_id WHERE b.invocation_id = ?",
-        )
-        .get(invocation.id) as { workspace: string; branch: string } | undefined,
+    workspace: (item) => {
+      const origin = dispatches.get(item.id);
+      if (
+        !origin ||
+        item.attempts !== origin.attempt ||
+        origin.agentId !== database.getParticipantManagedAgentId(item.agentId) ||
+        origin.access !== database.getLocalAgent(origin.agentId)?.access ||
+        origin.roomWorkspace !== database.getRoom(item.roomId)?.workspace
+      )
+        return;
+      const live = onlineAgent(item.roomId, item.agentName);
+      if (
+        live &&
+        (live.localLaunchId !== origin.launchId ||
+          !live.features?.includes(AGENT_FEATURES.failover))
+      )
+        return;
+      const { workspace, branch } = origin;
+      if (
+        database
+          .connection()
+          .prepare("SELECT 1 FROM managed_worktree_bindings WHERE invocation_id = ?")
+          .get(item.id) ||
+        !verifiedDirectory(origin.roomWorkspace ?? workspace, workspace) ||
+        gitBranch(workspace) !== branch
+      )
+        return;
+      return { workspace, branch };
+    },
   });
 
   // 只有明确的失败出口才能交接。补账、重发终态、人工停止和仍有进程在跑的超时不触发。
@@ -4283,6 +4374,8 @@ async function configureApp(
         app.log.warn({ err: error, invocationId: invocation.id }, "agent failover failed");
       }
     }
+    if (isTerminal(invocation) || invocation.status === "timed_out" || invocation.resolution)
+      dispatches.delete(invocation.id);
     broadcastAll({ type: "invocation.updated", invocation });
     endTrace(invocation);
     // 这一轮结束了：它还在等的权限申请作废
@@ -4417,7 +4510,11 @@ async function configureApp(
   }
 
   // 调用者一律取自在线连接，不能从面板参数指定成员、组别或房间。
-  function pluginActor(member: Participant, principal: Principal): PluginActor {
+  function pluginActor(
+    member: Participant,
+    principal: Principal,
+    mode?: LocalAgentAccess,
+  ): PluginActor {
     const agent = member.type === "agent";
     const guest = principal.kind === "guest" ? principal.rooms.get(member.roomId) : undefined;
     const current = database.getParticipant(member.id);
@@ -4431,10 +4528,7 @@ async function configureApp(
       member: current,
       identity: guest ? "guest:" + guest.session.id : member.id,
       group: guest ? (agent ? "guestAgent" : "guest") : agent ? "agent" : "owner",
-      readOnly:
-        agent &&
-        !guest &&
-        localAgents?.list().find((a) => a.name === member.username)?.access === "read-only",
+      readOnly: agent && !guest && mode === "read-only",
     };
   }
 
@@ -4597,6 +4691,7 @@ async function configureApp(
     const handoff = invocation && failover.handoff(invocation);
     if (handoff && (!target.localLaunchId || !target.features?.includes(AGENT_FEATURES.failover)))
       return;
+    if (invocation) rememberDispatch(invocation, target);
     const laneKey = invocation?.laneKey;
     const lead = invocation?.lead ?? legacyLeadDispatch(message, agent);
     send(target.socket, {
@@ -6317,6 +6412,8 @@ async function configureApp(
       Boolean,
     ).length;
     if (picked !== 1) throw new HiveError("MAIL_MARK_PICK", serverText("error.mail.markPick"));
+    // 包括整箱、批量和撤销审批。在第一次异步查询前就标记，避免断流时再建一张卡。
+    markExternalAction(invocation);
     const direct = async (plan: Parameters<typeof mailHub.mark>[1], action: string) => {
       const result = await mailHub.mark(mailbox, { ...plan, agent: agent.username });
       mailAudit(action, mailbox, result, { agent: agent.username, approval: "direct" });
@@ -7072,13 +7169,30 @@ async function configureApp(
     }
   }
 
-  function localWorktreeAgent(agent: Participant, local: boolean, write: boolean): string {
+  // 本机权限与任务权限取较小者。并发会话按当前批次取，无法确定批次时保守检查正在执行的全部调用。
+  function effectiveAccess(agent: Participant, batch?: Invocation[]): LocalAgentAccess | undefined {
+    let mode = localAgents?.list().find((a) => a.name === agent.username)?.access;
+    if (!mode || mode === "read-only") return mode;
+    for (const item of batch?.length ? batch : database.listExecutingInvocations(agent.id)) {
+      const limit = failover.handoff(item)?.access;
+      if (limit === "read-only") return limit;
+      if (limit === "workspace") mode = limit;
+    }
+    return mode;
+  }
+
+  function localWorktreeAgent(
+    agent: Participant,
+    local: boolean,
+    write: boolean,
+    mode?: LocalAgentAccess,
+  ): string {
     const configured = localAgents?.list().find((item) => item.name === agent.username);
     if (
       !local ||
       guestSessionOf(agent) ||
       !configured ||
-      (write && configured.access === "read-only")
+      (write && (!mode || mode === "read-only" || configured.access === "read-only"))
     ) {
       throw new HiveError("WORKTREE_LOCAL_ONLY", serverText("error.worktree.localOnly"));
     }
@@ -8901,8 +9015,7 @@ async function configureApp(
         );
         continue;
       }
-      // 从没确认收到 = 一定还没开工，重新派发是安全的：先补发一次（连接抖动、事件丢失都能接上），
-      // 补发后仍不确认才判为结果未知
+      // 未回执也可能已经开工。先向同一 Bridge 补发一次，仍在线则只请求停止，不能并行换人。
       const message = database.getMessage(invocation.messageId);
       const agent = database.getParticipant(invocation.agentId);
       if (online && invocation.detailText?.key !== "invocation.redelivered" && message && agent) {
@@ -8919,8 +9032,9 @@ async function configureApp(
           status: "timed_out",
           detail: serverText("invocation.unacknowledged"),
         }),
-        true,
+        !online,
       );
+      if (online) send(online.socket, { type: "agent.cancel", messageId: invocation.messageId });
     }
   }
 
@@ -9079,6 +9193,7 @@ async function configureApp(
       const receiver = onlineAgent(requester.roomId, target.username);
       if (
         !parent ||
+        (parentInvocation && effectiveAccess(requester, [parentInvocation]) === "read-only") ||
         sender?.participant?.id !== requester.id ||
         sender.gitProject !== project ||
         receiver?.participant?.id !== target.id ||
@@ -11702,7 +11817,7 @@ async function configureApp(
         !isLocalNetwork(request.raw).local ||
         guestSessionOf(participant) ||
         !configured ||
-        configured.access === "read-only"
+        (configured.access === "read-only" && messageIds.length !== 1)
       ) {
         reply
           .code(403)
@@ -11716,9 +11831,18 @@ async function configureApp(
         sessionScope: string;
         ancestorIds: string[];
         earlierIds: string[];
+        failover: boolean;
       }> = [];
       for (const messageId of messageIds) {
         const invocation = database.getInvocationFor(messageId, participant.id);
+        const transfer = invocation && failover.handoff(invocation);
+        // 原生只读 Bridge 仅能核实自己接力调用的默认目录，不能查询或沿用任何任务目录。
+        if (configured.access === "read-only" && !transfer) {
+          reply
+            .code(403)
+            .send({ error: "Writable local agent required", code: "LOCAL_AGENT_REQUIRED" });
+          return undefined;
+        }
         // 结果未知（timed_out）还没人收起时，Agent 可能仍在做：比如等模型服务恢复后接着做，
         // 迟到的进度和结果照常落定，这一轮的任务目录也要照常能复核；人收起后才不再替它选目录。
         // 同房间这个 Agent 后来的任务做完时，Server 会自己把结果未知标成「已被取代」：那只是猜它不做了，
@@ -11740,6 +11864,19 @@ async function configureApp(
           reply.code(409).send({ error: "An active task is required" });
           return undefined;
         }
+        if (
+          transfer &&
+          (!transfer.workspace ||
+            !verifiedDirectory(
+              database.getRoom(invocation.roomId)?.workspace ?? transfer.workspace,
+              transfer.workspace,
+            ) ||
+            gitBranch(transfer.workspace) !== transfer.branch)
+        ) {
+          reply.code(409).send({ error: "Handoff workspace changed" });
+          return undefined;
+        }
+        if (configured.access === "read-only" || transfer?.access === "read-only") continue;
         const ancestors = database.invocationAncestors(invocation.id);
         // 别的房间替房主转来的任务也算房主的：照样能建任务线（hive_worktree_create 用同一套判断）
         const { requester: owner } = chainOwner([invocation, ...ancestors]);
@@ -11751,6 +11888,7 @@ async function configureApp(
           tasks.push({
             messageId,
             invocationId: invocation.id,
+            failover: !!transfer,
             ownerName: worktreeOwner(invocation, participant, owner).username,
             sessionScope: invocation.sessionId ?? "main",
             ancestorIds: [...work],
@@ -11862,6 +12000,7 @@ async function configureApp(
         ? turnsBySession.get(requestedScope)
         : connection?.turn;
     const batch = executingBatch(participant, requestedScope);
+    const mode = effectiveAccess(participant, batch);
     const trigger = batch && inferExecutingParent(participant, batch);
     const isCurrentTurn = () => {
       if (onlineAgent(participant.roomId, participant.username) !== connection) return false;
@@ -12068,7 +12207,7 @@ async function configureApp(
                   !ensureActive(connection)
                 )
                   throw new PluginDataError("PERMISSION_DENIED", "Online room agent required");
-                return pluginActor(participant, principal);
+                return pluginActor(participant, principal, mode);
               },
             },
           }
@@ -12122,7 +12261,12 @@ async function configureApp(
         return { entry: result.entry, changed: result.changed };
       },
       createWorktree: async (input) => {
-        const workspace = localWorktreeAgent(participant, isLocalNetwork(request.raw).local, true);
+        const workspace = localWorktreeAgent(
+          participant,
+          isLocalNetwork(request.raw).local,
+          true,
+          mode,
+        );
         const { invocation, requester } = ownerTask(
           participant,
           serverText("action.worktree"),
@@ -12130,11 +12274,7 @@ async function configureApp(
           requestedScope,
         );
         const handoff = worktreeRuntimeAgents.has(participant.id);
-        if (
-          !handoff &&
-          localAgents!.list().find((item) => item.name === participant.username)!.access ===
-            "workspace"
-        )
+        if (!handoff && mode === "workspace")
           throw new HiveError(
             "WORKTREE_RUNTIME_REQUIRED",
             serverText("error.worktree.runtimeRequired"),
@@ -12160,7 +12300,12 @@ async function configureApp(
       listWorktrees: () =>
         worktrees.list(localWorktreeAgent(participant, isLocalNetwork(request.raw).local, false)),
       removeWorktree: (input) => {
-        const workspace = localWorktreeAgent(participant, isLocalNetwork(request.raw).local, true);
+        const workspace = localWorktreeAgent(
+          participant,
+          isLocalNetwork(request.raw).local,
+          true,
+          mode,
+        );
         const { requester, guest } = ownerTask(
           participant,
           serverText("action.worktree"),
@@ -13720,6 +13865,7 @@ async function configureApp(
             !["queued", "running", "timed_out"].includes(item.status)
           )
             continue;
+          if (item.status === "queued" && !item.receivedAt) rememberDispatch(item, connection);
           const handoff = failover.handoff(item);
           if (handoff) item.failover = handoff;
         }

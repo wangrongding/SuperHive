@@ -30,6 +30,8 @@ export type ToolHistory = {
 
 /** 单个会话槽的执行意图（主对话落顶层 inflight，子会话按 sessionScope 落 inflights） */
 export type InflightState = ToolHistory & {
+  /** 接班线程单独恢复，不能写回常驻会话。 */
+  handoff?: true;
   messageIds: string[];
   /** 同批的每条消息可以处于不同的服务端重试轮次。旧记录只按首轮恢复。 */
   attempts?: Record<string, number>;

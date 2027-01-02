@@ -70,6 +70,16 @@ describe("换个模型重试", () => {
     expect(screen.queryByRole("button", { name: /换个模型重试/ })).toBeNull();
   });
 
+  it("hides both retry actions on a transferred failure even before resolution arrives", () => {
+    const transferred = { ...failed, failoverTo: "00000000-0000-4000-8000-000000000002" };
+    const { container } = render(
+      <InvocationChips {...chipProps} invocations={[transferred]} onRetryWithModel={vi.fn()} />,
+    );
+    expect(screen.getByText("已转交")).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: /重试|继续/ })).toHaveLength(0);
+    expect(container.querySelector(".invocation-consequence")).toBeNull();
+  });
+
   it("says under the buttons what retrying will do", () => {
     render(
       <InvocationChips

@@ -624,6 +624,8 @@ type RepositoryRef = Pick<ManagedWorktree, "repo" | "commonDir" | "path"> & {
 };
 
 type RuntimeTask = {
+  /** 接力从核实过的默认工作区开工，之后只认本调用显式创建的目录。 */
+  failover?: boolean;
   ownerName: string;
   invocationId: string;
   /** 所属的房间会话（"main" 或子会话 UUID）；按会话分槽记住上次用的任务目录，防止跨子会话串用 worktree */
@@ -3287,7 +3289,11 @@ export class WorktreeManager {
         : (mainFocus.get(actor.roomId, actor.username) as { worktree_id: string } | undefined);
     const selections = tasks.map((task) => {
       const bound = binding.get(task.invocationId) as { worktree_id: string } | undefined;
-      return { ...task, bound, selected: bound ?? focusFor(task.sessionScope) };
+      return {
+        ...task,
+        bound,
+        selected: bound ?? (task.failover ? undefined : focusFor(task.sessionScope)),
+      };
     });
     const result = new Map<string, ManagedWorktree | RemovedWorktree | FocusDropped | undefined>(
       tasks.map((task) => [task.invocationId, undefined]),

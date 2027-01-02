@@ -3648,6 +3648,130 @@ describe("AgentBridge", () => {
       },
     );
 
+    it.each(["main", "topic", "failed"] as const)(
+      "keeps the terminal session when the temporary %s session reports an ID",
+      async (mode) => {
+        const sessionId = mode === "topic" ? "00000000-0000-4000-8000-000000000123" : undefined;
+        const isolated = new ControlledResponder();
+        const close = vi.spyOn(isolated, "close");
+        const topic = chat({ kind: "topic", content: "new topic", mentions: [] });
+        if (!sessionId) room.messages.push(topic);
+        const base = { threadId: "regular", workspace: directory, topicSeq: topic.seq };
+        const parkedSessions = [
+          {
+            threadId: "parked",
+            lane: "sibling",
+            workspace: directory,
+            seenSeq: topic.seq,
+            parkedAt: topic.createdAt,
+          },
+        ];
+        await startBridge(
+          {
+            ...baseState(),
+            parkedSessions,
+            ...(sessionId ? { sessions: { [sessionId]: base } } : base),
+          },
+          [],
+          [],
+          self,
+          { cwd: directory, access: "full", createResponder: () => isolated },
+        );
+        const message = chat({
+          content: "@previous task",
+          mentions: ["previous"],
+          ...(sessionId ? { sessionId } : {}),
+        });
+        room.messages.push(message);
+        room.handlers.onMention(
+          message,
+          message.seq,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          undefined,
+          "lane",
+          1,
+          {
+            from: "previous",
+            reason: "quota",
+            hop: 1,
+            steps: "",
+            access: "read-only",
+            workspace: directory,
+          },
+        );
+        await waitUntil(() => isolated.calls.length === 1);
+        isolated.calls[0]!.onSession?.("temporary");
+        expect(room.sessions.some((item) => item.sessionId === "temporary")).toBe(false);
+        if (mode === "failed") isolated.fail(new AgentUpstreamError("quota", "temporary", "quota"));
+        else isolated.finish("done", "temporary");
+        await waitUntil(() => close.mock.calls.length === 1);
+        expect(room.sessions.at(-1)?.sessionId).toBe("regular");
+        const stored = await store.load();
+        expect((sessionId ? stored?.sessions?.[sessionId] : stored)?.threadId).toBe("regular");
+        expect(stored?.parkedSessions).toEqual(parkedSessions);
+        expect(JSON.stringify(stored)).not.toContain("temporary");
+      },
+    );
+
+    it("keeps the terminal session after a crash with missing handoff metadata", async () => {
+      const message = chat();
+      room.messages.push(message);
+      await startBridge(
+        {
+          ...baseState(),
+          workspace: directory,
+          threadId: "regular",
+          inflight: crashed([message.id], { handoff: true, threadId: "temporary", cwd: directory }),
+        },
+        [invocationFor(message, "running")],
+        [],
+        self,
+        { cwd: directory, access: "full" },
+      );
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      expect(room.reports.at(-1)?.detailText?.key).toBe("bridge.failoverAccess");
+      expect(responder.calls).toHaveLength(0);
+      expect((await store.load())?.threadId).toBe("regular");
+    });
+
+    it("reports a translated refusal if a reduced runtime is unavailable", async () => {
+      await startBridge(baseState(), [], [], self, { cwd: directory, access: "full" });
+      const message = chat();
+      room.messages.push(message);
+      room.handlers.onMention(
+        message,
+        message.seq,
+        false,
+        false,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        "lane",
+        1,
+        {
+          from: "previous",
+          reason: "quota",
+          hop: 1,
+          steps: "",
+          access: "read-only",
+          workspace: directory,
+        },
+      );
+      await waitUntil(() => room.statuses(message.id).includes("failed"));
+      expect(room.reports.at(-1)?.detailText).toMatchObject({
+        key: "bridge.unsafe",
+        params: { reason: { key: "bridge.failoverAccess" } },
+      });
+      expect(responder.calls).toHaveLength(0);
+    });
+
     it.each(["first", "reconnect"])(
       "recovers a private failover outside the snapshot window (%s)",
       async (mode) => {
@@ -3659,12 +3783,15 @@ describe("AgentBridge", () => {
           hop: 1,
           access: "read-only" as const,
           steps: "写入完成",
-          workspace: "task-dir",
+          workspace: directory,
           branch: "feat/task",
         };
         await startBridge(
           mode === "first" ? undefined : { ...baseState(), lastProcessedSeq: message.seq + 10 },
           [invocationFor(message, "queued", { failover })],
+          [],
+          self,
+          { cwd: directory },
         );
         await waitUntil(() => responder.calls.length === 1);
         const prompt = responder.calls[0]!.prompt;
@@ -5921,6 +6048,67 @@ describe("AgentBridge", () => {
     expect(room.reports.at(-1)?.irreversibleSideEffect).toBe(true);
   });
 
+  it.each(["saving", "queued", "dequeued"] as const)(
+    "stops retry on delayed external receipt while %s",
+    async (phase) => {
+      extraTuning = { networkRetryDelaysMs: [phase === "queued" ? 150 : 10] };
+      await startBridge(baseState());
+      const message = chat();
+      room.messages.push(message);
+      room.handlers.onMention(message, message.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const receipt = () =>
+        room.handlers.onSideEffect?.({
+          id: "trigger",
+          agentId: SELF,
+          agentName: self.username,
+          status: "running",
+          attempts: 1,
+          messageId: message.id,
+          roomId: message.roomId,
+          irreversibleSideEffect: true,
+        });
+      const save = store.save.bind(store);
+      let sent = false;
+      vi.spyOn(store, "save").mockImplementation(async (state) => {
+        await save(state);
+        if (
+          !sent &&
+          ((phase === "saving" && !!state.waitingAttempts?.[message.id]) ||
+            (phase === "dequeued" &&
+              !!state.inflight &&
+              room.reports.some((r) => r.progress?.includes("自动继续"))))
+        ) {
+          sent = true;
+          receipt();
+        }
+      });
+      responder.fail(
+        new AgentUpstreamError("workspace routing discovery timed out", "s", "network"),
+      );
+      if (phase === "queued") {
+        await waitUntil(() => room.reports.some((r) => r.progress?.includes("自动继续")));
+        const next = chat();
+        room.messages.push(next);
+        room.handlers.onMention(next, next.seq, false);
+        await waitUntil(() => responder.calls.length === 2);
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === message.id && r.progress?.includes("排在手上")),
+        );
+        receipt();
+        responder.finish();
+        await waitUntil(() => room.statuses(next.id).includes("completed"));
+      }
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      await flush();
+      expect(room.reports.filter((r) => r.status === "uncertain")).toEqual([
+        expect.objectContaining({ messageId: message.id, irreversibleSideEffect: true }),
+      ]);
+      expect(responder.calls).toHaveLength(phase === "queued" ? 2 : 1);
+      expect((await store.load())?.waitingAttempts).toBeUndefined();
+    },
+  );
+
   it("retries a Codex routing timeout twice on the same thread before reporting failure", async () => {
     await startBridge(baseState());
     const mention = chat();
@@ -5945,7 +6133,7 @@ describe("AgentBridge", () => {
     expect(room.statuses(mention.id)).not.toContain("uncertain");
   });
 
-  it.each(["group", "mail", "push", "pending", "server", "generic"] as const)(
+  it.each(["group", "mail", "mark", "push", "pending", "server", "generic"] as const)(
     "holds an interrupted external action for human confirmation (%s)",
     async (kind) => {
       await startBridge(baseState());
@@ -5973,7 +6161,7 @@ describe("AgentBridge", () => {
           startedAt,
           status: kind === "pending" ? "running" : "ok",
           ...(kind === "push"
-            ? { tool: "command" as const, summary: "git push origin main" }
+            ? { tool: "command" as const, summary: 'git -C "/path with space" push origin main' }
             : kind === "group"
               ? {
                   tool: "collaboration" as const,
@@ -5983,7 +6171,11 @@ describe("AgentBridge", () => {
               : {
                   tool: "collaboration" as const,
                   name:
-                    kind === "pending" ? "hive.hive_worktree_create" : "mcp__hive__hive_mail_send",
+                    kind === "pending"
+                      ? "hive.hive_worktree_create"
+                      : kind === "mark"
+                        ? "hive.hive_mail_mark"
+                        : "mcp__hive__hive_mail_send",
                 }),
         });
       for (let n = 0; n < 22; n++)

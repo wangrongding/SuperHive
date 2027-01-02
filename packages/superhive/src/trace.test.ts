@@ -441,6 +441,10 @@ describe("isIrreversibleStep", () => {
     for (const summary of [
       "git push origin main",
       "git -C ../x push",
+      'git -C "/path with space" push origin main',
+      "git -C '/path with space' -c 'key=value with space' push",
+      "git --work-tree=/path\\ with\\ spaces push",
+      "/bin/zsh -lc 'cd dir && /usr/bin/git -C \"folder name\" push origin main'",
       "npm publish --access public",
       "pnpm db:migrate",
       "curl -s -X POST https://api.example.com/x",
@@ -463,6 +467,10 @@ describe("isIrreversibleStep", () => {
       "pnpm test",
       "curl https://example.com",
       "git commit -m x",
+      "rg 'git push' docs",
+      "git grep 'git push' README.md",
+      "grep -n 'git push origin main' docs/*",
+      "git commit -m 'document git push'",
     ])
       expect(isIrreversibleStep(tool(summary)), summary).toBe(false);
   });

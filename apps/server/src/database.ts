@@ -4157,7 +4157,7 @@ export class HiveDatabase {
            EXISTS (SELECT 1 FROM invocations d WHERE d.room_id = c.room_id AND d.agent_id = c.agent_id AND d.session_id IS c.session_id
              AND d.status = 'completed' AND d.created_at > c.created_at) AS later_completed
          FROM invocations c
-         WHERE c.resolved_at IS NULL
+         WHERE c.resolved_at IS NULL AND COALESCE(c.irreversible_side_effect, 0) = 0
            AND (? IS NULL OR c.room_id = ?)
            AND (c.status IN ('failed', 'timed_out')
              OR (c.status = 'blocked' AND COALESCE(c.block_reason, '') <> 'guest_approval'))
@@ -4173,7 +4173,7 @@ export class HiveDatabase {
     const now = new Date().toISOString();
     const statement = this.db.prepare(
       `UPDATE invocations SET resolution_kind = 'superseded', resolved_at = ?, resolution_note = ?,
-         resolution_note_text = ? WHERE id = ? AND resolved_at IS NULL`,
+         resolution_note_text = ? WHERE id = ? AND resolved_at IS NULL AND COALESCE(irreversible_side_effect, 0) = 0`,
     );
     this.db.transaction(() => {
       for (const row of rows) {

@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentFailover, ProviderHealth } from "./agent-failover.js";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
+import { gitBranch } from "./git-branch.js";
 import type { SpawnAgent } from "./local-agents.js";
 import { Peer } from "./test-peer.js";
 
@@ -33,14 +34,14 @@ type Mention = Extract<ServerEvent, { type: "agent.mentioned" }>;
 const nextTask = async (peer: Peer) =>
   (await peer.next((e) => e.type === "agent.mentioned")) as Mention;
 
-async function setup(sweep = false) {
+async function setup(sweep = false, pid?: number) {
   let now = Date.now();
   const ids = new Map<string, string>();
   const spawn: SpawnAgent = (_command, args, opts) => {
     ids.set(args.find((a) => a.startsWith("--name="))!.slice(7), opts.env.HIVE_AGENT_LAUNCH_ID!);
     let end: (code: number) => void;
     return {
-      pid: undefined,
+      pid,
       onOutput() {},
       onExit(listener) {
         end = listener;
@@ -92,7 +93,9 @@ async function setup(sweep = false) {
       token,
       participantType: provider ? "agent" : "human",
       provider,
-      ...(managed && provider ? { localLaunchId: ids.get(name) } : {}),
+      ...(managed && provider
+        ? { localLaunchId: ids.get(name), workspace: { cwd: process.cwd() } }
+        : {}),
       features,
     });
     const snapshot = await peer.next((e) => e.type === "room.snapshot" || e.type === "error");
@@ -177,6 +180,7 @@ async function setup(sweep = false) {
   };
   return {
     db,
+    app,
     owner,
     agent,
     connect,
@@ -201,11 +205,6 @@ describe("automatic failover over WebSocket", () => {
     const sessionId = db.createSession(roomId, "review");
     const original = await task(worker, "worker", sessionId);
     const { messageId } = original;
-    const sql = db.connection();
-    sql
-      .prepare("INSERT INTO managed_worktrees VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run("tree", "repo", "worker", "slug", "task-dir", "feat/work", "{}");
-    sql.prepare("INSERT INTO managed_worktree_bindings VALUES (?, ?)").run(original.id, "tree");
     worker.send({
       type: "invocation.trace",
       messageId,
@@ -238,8 +237,8 @@ describe("automatic failover over WebSocket", () => {
         reason: "网络异常",
         hop: 1,
         steps: "命令完成、写入待核实",
-        workspace: "task-dir",
-        branch: "feat/work",
+        workspace: process.cwd(),
+        ...(gitBranch(process.cwd()) ? { branch: gitBranch(process.cwd()) } : {}),
         access: "read-only",
       },
     });
@@ -253,12 +252,14 @@ describe("automatic failover over WebSocket", () => {
     expect(notice).toMatchObject({
       message: { sessionId, mentions: [], content: expect.stringContaining("1/2") },
     });
-    expect(JSON.stringify(notice)).not.toContain("task-dir");
-    expect(JSON.stringify((await connect("viewer")).snapshot)).not.toContain("task-dir");
+    expect(JSON.stringify(notice)).not.toContain(process.cwd());
+    expect(JSON.stringify((await connect("viewer")).snapshot.invocations)).not.toContain(
+      process.cwd(),
+    );
     await outcome(lead, messageId, { failure: "quota" });
     expect(await nextTask(backup)).toMatchObject({
       message: { id: messageId, sessionId },
-      failover: { hop: 2, from: "lead", branch: "feat/work", access: "read-only" },
+      failover: { hop: 2, from: "lead", workspace: process.cwd(), access: "read-only" },
     });
     await agent("free", "codex", "workspace");
     await outcome(backup, messageId, { failure: "auth" });
@@ -271,6 +272,146 @@ describe("automatic failover over WebSocket", () => {
     ).toEqual(["backup"]);
     expect(db.getRecentMessages(roomId, 20).filter((m) => m.kind === "notice")).toHaveLength(2);
     expect(db.findParticipant(roomId, "lead")?.username).toBe("lead");
+  });
+
+  it.each(["binding", "legacy", "changed room", "missing path"] as const)(
+    "does not replay an unverifiable source (%s)",
+    async (kind) => {
+      const { agent, task, outcome, db } = await setup();
+      if (kind === "missing path")
+        db.updateRoom(roomId, { workspace: join(tmpdir(), randomUUID()) });
+      const source = await agent(
+        "worker",
+        "codex",
+        "workspace",
+        kind === "legacy" ? [] : undefined,
+      );
+      const next = await agent("backup", "claude", "full");
+      const original = await task(source, "worker");
+      if (kind === "binding") {
+        const sql = db.connection();
+        sql
+          .prepare("INSERT INTO managed_worktrees VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run("tree", "repo", "worker", "slug", "task-dir", "feat/work", "{}");
+        sql.prepare("INSERT INTO managed_worktree_bindings VALUES (?, ?)").run(original.id, "tree");
+      }
+      if (kind === "changed room") db.updateRoom(roomId, { workspace: tmpdir() });
+      if (kind === "legacy")
+        source.send({
+          type: "invocation.trace",
+          messageId: original.messageId,
+          steps: [
+            {
+              id: "old",
+              kind: "tool",
+              tool: "command",
+              summary: "git push origin main",
+              status: "ok",
+              startedAt: new Date().toISOString(),
+            },
+          ],
+        });
+      await outcome(source, original.messageId, { failure: "quota" });
+      expect(db.invocationsForMessage(original.messageId)).toHaveLength(1);
+      expect(db.getInvocation(original.id)?.resolution).toBeUndefined();
+      expect(next.events.some((e) => e.type === "agent.mentioned")).toBe(false);
+    },
+  );
+
+  it.each(["workspace", "read-only"] as const)(
+    "pins a %s handoff to the verified room directory, regardless of previous focus",
+    async (access) => {
+      const { agent, task, outcome, db, app } = await setup();
+      db.updateRoom(roomId, { workspace: process.cwd() });
+      const source = await agent("source", "codex", access);
+      const backup = await agent("backup", "claude", "full");
+      const sql = db.connection();
+      sql
+        .prepare("INSERT INTO managed_worktree_focus VALUES (?,?,?)")
+        .run(roomId, "backup", "old-tree");
+      const original = await task(source, "source");
+      await outcome(source, original.messageId);
+      const next = await nextTask(backup);
+      expect(next.failover?.workspace).toBe(process.cwd());
+      const lookup = () =>
+        app.inject({
+          method: "POST",
+          url: "/api/agent/worktree",
+          headers: {
+            authorization: "Bearer " + token,
+            "X-Hive-Room": roomId,
+            "X-Hive-Agent-Name": "backup",
+          },
+          payload: { messageIds: [original.messageId] },
+        });
+      const selection = await lookup();
+      expect(selection.statusCode, selection.body).toBe(200);
+      expect(selection.json().worktrees).toEqual({ [original.messageId]: null });
+      expect(
+        sql
+          .prepare("SELECT worktree_id FROM managed_worktree_focus WHERE agent_name='backup'")
+          .pluck()
+          .get(),
+      ).toBe("old-tree");
+      expect(
+        sql
+          .prepare("SELECT 1 FROM managed_worktree_bindings WHERE invocation_id=?")
+          .get(next.laneKey),
+      ).toBeUndefined();
+      db.updateRoom(roomId, { workspace: tmpdir() });
+      expect((await lookup()).statusCode).toBe(409);
+    },
+  );
+
+  it("asks an online unacknowledged process to stop without starting another agent", async () => {
+    const { agent, owner, db, advance } = await setup(true, 4242);
+    const source = await agent("source", "codex");
+    const standby = await agent("standby", "claude");
+    owner.send({ type: "message.send", content: "@source check", clientMessageId: randomUUID() });
+    const { message } = await nextTask(source);
+    advance();
+    expect((await nextTask(source)).message.id).toBe(message.id);
+    advance();
+    await source.next((e) => e.type === "agent.cancel" && e.messageId === message.id);
+    const entries = db.invocationsForMessage(message.id);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      status: "timed_out",
+      detailText: { key: "invocation.unacknowledged" },
+    });
+    expect(entries[0]?.resolution).toBeUndefined();
+    expect(standby.events.some((e) => e.type === "agent.mentioned")).toBe(false);
+  });
+
+  it("retains uncertain external results through later success and topic changes until explicit dismissal", async () => {
+    const { agent, owner, db, task, outcome } = await setup();
+    const source = await agent("source", "codex");
+    const ids: string[] = [];
+    for (const failure of ["network", "quota", "auth"]) {
+      const original = await task(source, "source");
+      ids.push(original.id);
+      await outcome(source, original.messageId, {
+        status: "uncertain",
+        failure,
+        irreversibleSideEffect: true,
+      });
+    }
+    const newer = await task(source, "source");
+    await outcome(source, newer.messageId, { status: "completed" });
+    await owner.next(
+      (e) =>
+        e.type === "invocation.updated" &&
+        e.invocation.id === newer.id &&
+        e.invocation.status === "completed",
+    );
+    db.createMessage(db.findParticipant(roomId, "owner")!, {
+      clientMessageId: randomUUID(),
+      content: "new",
+      kind: "topic",
+    });
+    db.supersedeStaleInvocations(roomId);
+    for (const id of ids) expect(db.getInvocation(id)?.resolution).toBeUndefined();
+    expect(db.dismissInvocations(roomId, ids, "owner")).toHaveLength(3);
   });
 
   it("when lead fails, skips read-only, unmanaged and old Bridge, then falls back to idle same provider", async () => {
@@ -505,7 +646,7 @@ function fixture(file = ":memory:") {
     connected: () => true,
     guest: (member: { id: string }) => guests.has(member.id),
     clock: () => Date.now(),
-    workspace: () => undefined,
+    workspace: () => ({ workspace: process.cwd() }),
   };
   const failover = new AgentFailover(db, services);
   function add(name: string, provider: LocalAgentProvider = "claude") {

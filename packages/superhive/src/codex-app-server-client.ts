@@ -348,6 +348,7 @@ function traceForItem(item: any, startedAt: string): TraceStep | undefined {
 }
 
 function traceStatus(item: any): NonNullable<TraceStep["status"]> {
+  if (item?.status === "inProgress" || item?.status === "running") return "running";
   if (item?.status === "failed" || item?.status === "declined") return "error";
   if (typeof item?.exitCode === "number" && item.exitCode !== 0) return "error";
   return "ok";
@@ -1302,11 +1303,12 @@ export class CodexAppServerResponder implements AgentResponder {
             : undefined;
         if (started || latest) {
           turn.traceSteps.delete(item.id);
+          const status = traceStatus(item);
           this.emitTrace(turn, {
             ...(latest?.hiveGroupSend ? latest : (started ?? latest!)),
             ...(latest?.summary ? { summary: latest.summary } : {}),
-            status: traceStatus(item),
-            endedAt: at,
+            status,
+            ...(status === "running" ? {} : { endedAt: at }),
           });
         }
         if (item?.type !== "agentMessage") return;
@@ -1385,8 +1387,13 @@ export class CodexAppServerResponder implements AgentResponder {
       const at = new Date().toISOString();
       for (const item of items) {
         const step = traceForItem(item, at);
-        if (step && isIrreversibleStep(step))
-          this.emitTrace(turn, { ...step, status: traceStatus(item), endedAt: at });
+        if (step && isIrreversibleStep(step)) {
+          const state = item.status == null && status === "failed" ? "running" : traceStatus(item);
+          this.emitTrace(
+            turn,
+            state === "running" ? step : { ...step, status: state, endedAt: at },
+          );
+        }
       }
     }
     if (status === "failed" && result?.error) {

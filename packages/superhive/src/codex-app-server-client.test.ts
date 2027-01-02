@@ -993,6 +993,47 @@ describe("CodexAppServerResponder", () => {
     },
   );
 
+  it.each(["inProgress", undefined])(
+    "does not complete an unconfirmed worktree step on failed turn (%s)",
+    async (status) => {
+      const { responder } = setup(
+        defaultHandlers({
+          "turn/start": (message, server) => {
+            const threadId = message.params.threadId;
+            server.emit({ id: message.id, result: { turn: { id: "t" } } });
+            server.emit({
+              method: "turn/completed",
+              params: {
+                threadId,
+                turn: {
+                  id: "t",
+                  status: "failed",
+                  error: { message: "workspace routing discovery timed out" },
+                  items: [
+                    {
+                      id: "work",
+                      type: "mcpToolCall",
+                      server: "hive",
+                      tool: "hive_worktree_create",
+                      status,
+                    },
+                  ],
+                },
+              },
+            });
+          },
+        }),
+      );
+      const steps: TraceStep[] = [];
+      await expect(
+        responder.reply({ instructions: "r", prompt: "p", onTrace: (step) => steps.push(step) }),
+      ).rejects.toMatchObject({ kind: "network" });
+      expect(steps.at(-1)).toMatchObject({ name: "hive.hive_worktree_create", status: "running" });
+      expect(steps.at(-1)?.endedAt).toBeUndefined();
+      await responder.close();
+    },
+  );
+
   it("reports an upstream rate limit as an upstream failure on the same thread", async () => {
     const { responder } = setup(
       defaultHandlers({

@@ -515,12 +515,30 @@ export function isIrreversibleStep(step: TraceStep): boolean {
   if (step.tool !== "command") {
     const name = (step.name ?? "").replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
     if (hiveToolName(step.name ?? "") === "hive_message_send") return !!step.hiveGroupSend;
-    return /send|post|publish|create|invoke|ask_human|deploy/i.test(name);
+    return (
+      hiveToolName(name) === "hive_mail_mark" ||
+      /send|post|publish|create|invoke|ask_human|deploy/i.test(name)
+    );
   }
   const text = step.summary ?? "";
+  // 用 shell 分词后的参数跳过 Git 全局选项。搜索文档里的 "git push" 只是一个参数。
+  const { segments, unsafe } = parseShell(unwrapShell(text));
+  if (unsafe && /\bgit\b[\s\S]*\bpush\b/.test(text)) return true;
+  for (const words of segments) {
+    if (readOnlySegment(words)) continue;
+    const git = words.findIndex((word) => /(?:^|\/)git(?:\.exe)?$/.test(word));
+    if (git < 0) continue;
+    let i = git + 1;
+    while (words[i]?.startsWith("-")) {
+      if (
+        /^(?:-[Cc]|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)$/.test(words[i]!)
+      )
+        i++;
+      i++;
+    }
+    if (words[i] === "push") return true;
+  }
   return [
-    // git push：全局选项（-C、-c、--no-pager、--git-dir…）夹在中间也认
-    /\bgit(?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+)?|-P))*\s+push\b/,
     /\b(?:npm|pnpm|yarn|bun|changeset)\b[^|;&]*\bpublish\b/,
     /\bdocker\s+push\b|\bvercel\b[^|;&]*--prod\b|\bdeploy\b/,
     /\bmigrat(?:e|ion)\b/,

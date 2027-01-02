@@ -1023,6 +1023,14 @@ export const serverTexts = {
     en: "Stop requested, but this turn is still handling other messages that weren't stopped, so it keeps running; this one won't get a reply and will be marked stopped when the turn ends",
   },
   "bridge.noReply": { zh: "无需回复", en: "No reply needed" },
+  "bridge.failoverAccess": {
+    zh: "接班运行时无法限制到原任务权限",
+    en: "The replacement runtime cannot enforce the original task permissions",
+  },
+  "bridge.failoverWorkspace": {
+    zh: "无法确认原任务工作目录",
+    en: "The original task directory could not be verified",
+  },
   "bridge.externalCheck": {
     zh: "这轮涉及对外操作，请先核对是否已经生效。",
     en: "Check whether the external action already took effect before continuing.",

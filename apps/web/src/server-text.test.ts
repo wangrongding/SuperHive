@@ -11,6 +11,18 @@ const recalled = serverText("invocation.stoppedReason", {
 });
 
 describe("server texts in the web UI", () => {
+  it("translates both structured and legacy handoff permission errors", () => {
+    setLocalePreference("en");
+    for (const reason of [
+      "接班运行时无法限制到原任务权限。",
+      serverText("bridge.failoverAccess"),
+    ]) {
+      const detailText = serverText("bridge.unsafe", { reason });
+      expect(localizeServerPayload({ detailText, detail: zhText(detailText) }).detail).toContain(
+        "The replacement runtime cannot enforce the original task permissions.",
+      );
+    }
+  });
   it("shows invocation details, errors and system messages in the current language", () => {
     setLocalePreference("en");
     const invocation = localizeServerPayload({
