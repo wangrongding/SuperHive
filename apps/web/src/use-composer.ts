@@ -31,6 +31,7 @@ import { initialRoomId } from "./rooms";
 import { resizeComposer, highlightOffsetX } from "./composer-size";
 import { buildQuoteBlock, draftQuotes, insertQuote } from "./message-quote";
 import { isFingerTyping } from "./touch-input";
+import { hasForegroundModal } from "./confirm-dialog";
 import { STEERABLE_PROVIDERS, waitingInvocationForQuestion } from "./invocations";
 import type { PendingMessages, PendingPayload } from "./pending-messages";
 import { muteUntilReleased } from "./voice/held-keys";
@@ -201,7 +202,8 @@ export function useComposer({
     composerAutoFocused.current = true;
     if (isFingerTyping()) return;
     window.requestAnimationFrame(() => {
-      // 已经有别的地方拿到焦点（弹窗、搜索框）就不抢
+      // 前景已有模态弹窗或已经有别的地方拿到焦点（弹窗、搜索框）就不抢
+      if (hasForegroundModal()) return;
       const active = document.activeElement;
       if (active && active !== document.body) return;
       // 所见即所得编辑器加载完会顶替先挂上的纯文本输入框，聚焦当下的那个
@@ -225,7 +227,10 @@ export function useComposer({
       return;
     }
     setAttachmentNotice(attachmentQueue.add(files) ?? extraNotice);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
+      textareaRef.current?.focus();
+    });
   }
   /**
    * 附件按钮：桌面端用系统选文件窗口，默认打开房间绑定的工作区；
@@ -356,7 +361,10 @@ export function useComposer({
       });
       setDraftState(insertQuote(restored, block).value);
       setQuoting({ messageId: source.id, seq: source.seq, roomId: source.roomId });
-      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+      window.requestAnimationFrame(() => {
+        if (hasForegroundModal()) return;
+        textareaRef.current?.focus({ preventScroll: true });
+      });
     } else {
       setDraftState(restored);
       setQuoting(saved?.quoting);
@@ -703,6 +711,7 @@ export function useComposer({
     if (item.answering) setAnswerId((current) => current ?? item.answering?.id);
     browsingHistoryRef.current = undefined;
     window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(content.length, content.length);
     });
@@ -720,7 +729,10 @@ export function useComposer({
 
   function answerQuestion(question: ChatMessage) {
     setAnswerId(question.id);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
+      textareaRef.current?.focus();
+    });
   }
 
   /** 紧贴文字的 @（abc@）名字开头对不上任何在线成员就不弹，打邮箱时不打扰 */
@@ -861,6 +873,7 @@ export function useComposer({
     setMentionContext(undefined);
     setActiveMentionIndex(0);
     window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(next.cursor, next.cursor);
     });
@@ -887,6 +900,7 @@ export function useComposer({
     setQuoting({ messageId: message.id, seq: message.seq, roomId: message.roomId });
     setMentionContext(undefined);
     window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(next.cursor, next.cursor);
     });
@@ -896,7 +910,10 @@ export function useComposer({
     // 已经 @ 过就不再重复追加，只把焦点放回输入框
     if (draftMentions(draft, usernameToMention, participantNames)) {
       setMentionContext(undefined);
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      window.requestAnimationFrame(() => {
+        if (hasForegroundModal()) return;
+        textareaRef.current?.focus();
+      });
       return;
     }
     const separator = draft && !draft.endsWith(" ") ? " " : "";
@@ -904,6 +921,7 @@ export function useComposer({
     setDraft(nextValue);
     setMentionContext(undefined);
     window.requestAnimationFrame(() => {
+      if (hasForegroundModal()) return;
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(nextValue.length, nextValue.length);
     });

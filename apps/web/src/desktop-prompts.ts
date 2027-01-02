@@ -58,7 +58,18 @@ export function installDesktopPrompts(
 ): () => void {
   const prompts = bridge?.prompts;
   if (!prompts) return () => undefined;
-  return prompts.onRequest((raw) => {
+  /** 按请求 id 跟踪仍在显示的确认框句柄，便于主进程按 id 定向撤销（如新邀请顶掉旧确认框） */
+  const activeConfirms = new Map<number, AbortController>();
+  const cancelConfirm = (id: number) => {
+    const controller = activeConfirms.get(id);
+    if (!controller) return;
+    activeConfirms.delete(id);
+    controller.abort();
+  };
+  const offCancel = prompts.onCancel?.((id) => {
+    if (typeof id === "number" && Number.isFinite(id)) cancelConfirm(id);
+  });
+  const offRequest = prompts.onRequest((raw) => {
     if (!raw || typeof raw !== "object") return;
     const { id, kind, texts } = raw as { id?: unknown; kind?: unknown; texts?: unknown };
     if (typeof id !== "number" || !Number.isFinite(id)) return;
@@ -68,7 +79,14 @@ export function installDesktopPrompts(
         prompts.answer(id, "unsupported");
         return;
       }
-      void confirmAction(chosen).then((ok) => prompts.answer(id, ok ? "confirmed" : "canceled"));
+      cancelConfirm(id);
+      const controller = new AbortController();
+      activeConfirms.set(id, controller);
+      void confirmAction({ ...chosen, signal: controller.signal }).then((ok) => {
+        if (activeConfirms.get(id) === controller) activeConfirms.delete(id);
+        if (controller.signal.aborted) return;
+        prompts.answer(id, ok ? "confirmed" : "canceled");
+      });
       return;
     }
     if (kind === "update-check") {
@@ -102,4 +120,10 @@ export function installDesktopPrompts(
     }
     prompts.answer(id, "unsupported");
   });
+  return () => {
+    offRequest();
+    offCancel?.();
+    for (const controller of activeConfirms.values()) controller.abort();
+    activeConfirms.clear();
+  };
 }

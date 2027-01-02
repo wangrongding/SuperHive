@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { confirmAction } from "./confirm-dialog";
+import { confirmAction, hasOpenConfirmDialog, subscribeConfirmDialog } from "./confirm-dialog";
 
 async function open(options: Parameters<typeof confirmAction>[0]) {
   let promise!: Promise<boolean>;
@@ -112,5 +112,107 @@ describe("confirmAction", () => {
     expect(lower.contains(dialog)).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await expect(promise).resolves.toBe(false);
+  });
+
+  it("returns false immediately without mounting when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      confirmAction({ title: "已取消？", confirmLabel: "好", signal: controller.signal }),
+    ).resolves.toBe(false);
+    expect(document.querySelector(".confirm-dialog-layer")).toBeNull();
+  });
+
+  it("closes only the aborted dialog and restores focus cleanly", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const controller = new AbortController();
+    const { promise } = await open({
+      title: "要打开旧房间吗？",
+      confirmLabel: "加入",
+      signal: controller.signal,
+    });
+    act(() => controller.abort());
+    await expect(promise).resolves.toBe(false);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
+  });
+
+  it("aborting a lower dialog does not steal focus from an unrelated topmost dialog", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const inviteController = new AbortController();
+    const lower = await open({
+      title: "要打开旧房间吗？",
+      confirmLabel: "加入",
+      signal: inviteController.signal,
+    });
+    let upper!: Promise<boolean>;
+    act(() => {
+      upper = confirmAction({ title: "退出后 Hive 会停止", confirmLabel: "退出", danger: true });
+    });
+    const upperDialog = await screen.findByRole("alertdialog", { name: "退出后 Hive 会停止" });
+    const upperCancel = within(upperDialog).getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(upperCancel);
+
+    // 撤销下层旧邀请确认框：仅关闭下层，上层退出确认框保持打开且焦点不动
+    act(() => inviteController.abort());
+    await expect(lower.promise).resolves.toBe(false);
+    expect(screen.queryByRole("alertdialog", { name: "要打开旧房间吗？" })).toBeNull();
+    expect(screen.getByRole("alertdialog", { name: "退出后 Hive 会停止" })).toBe(upperDialog);
+    expect(document.activeElement).toBe(upperCancel);
+
+    fireEvent.keyDown(upperCancel, { key: "Escape" });
+    await expect(upper).resolves.toBe(false);
+    // 下层撤销时把原触发焦点传递给上层，上层随后按 Esc 关闭时准确回到 trigger，不落 body
+    expect(document.activeElement).toBe(trigger);
+    expect(hasOpenConfirmDialog()).toBe(false);
+  });
+
+  it("propagates previous focus across 3-layer stack and notifies stack subscribers", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+
+    const states: boolean[] = [];
+    const off = subscribeConfirmDialog(() => states.push(hasOpenConfirmDialog()));
+    try {
+      const ctrlA = new AbortController();
+      const ctrlB = new AbortController();
+      const a = await open({ title: "确认 A", confirmLabel: "好", signal: ctrlA.signal });
+      expect(hasOpenConfirmDialog()).toBe(true);
+
+      let b!: Promise<boolean>;
+      act(() => {
+        b = confirmAction({ title: "确认 B", confirmLabel: "好", signal: ctrlB.signal });
+      });
+      await screen.findByRole("alertdialog", { name: "确认 B" });
+
+      let c!: Promise<boolean>;
+      act(() => {
+        c = confirmAction({ title: "确认 C", confirmLabel: "退出", danger: true });
+      });
+      const cDialog = await screen.findByRole("alertdialog", { name: "确认 C" });
+      const cCancel = within(cDialog).getByRole("button", { name: "取消" });
+      expect(document.activeElement).toBe(cCancel);
+
+      // 依次撤销中层 B 与底层 A，顶层 C 始终保持焦点，关闭后焦点准确回到原始 trigger
+      act(() => ctrlB.abort());
+      await expect(b).resolves.toBe(false);
+      act(() => ctrlA.abort());
+      await expect(a.promise).resolves.toBe(false);
+      expect(document.activeElement).toBe(cCancel);
+
+      fireEvent.keyDown(cCancel, { key: "Escape" });
+      await expect(c).resolves.toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      expect(hasOpenConfirmDialog()).toBe(false);
+      expect(states.at(-1)).toBe(false);
+    } finally {
+      off();
+    }
   });
 });

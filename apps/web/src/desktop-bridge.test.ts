@@ -262,6 +262,26 @@ describe("desktopBridge", () => {
     expect(malformed?.join).toBe(fn);
     expect(malformed && "onBringAgent" in malformed).toBe(false);
   });
+
+  it("keeps prompts.onCancel when it is a function and drops only a malformed onCancel", () => {
+    const base = { onRequest: fn, answer: fn };
+    const full = { ...base, onCancel: fn };
+    expect(
+      desktopBridge({ version: 1, platform: "darwin", terminal, prompts: full })?.prompts,
+    ).toBe(full);
+    expect(
+      desktopBridge({ version: 1, platform: "darwin", terminal, prompts: base })?.prompts,
+    ).toBe(base);
+    const malformed = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      prompts: { ...base, onCancel: "nope" },
+    })?.prompts;
+    expect(malformed?.onRequest).toBe(fn);
+    expect(malformed?.answer).toBe(fn);
+    expect(malformed && "onCancel" in malformed).toBe(false);
+  });
 });
 
 describe("sanitizeBringAgentRequest", () => {

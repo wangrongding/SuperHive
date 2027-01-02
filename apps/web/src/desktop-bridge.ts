@@ -565,6 +565,8 @@ export type DesktopPromptResult = "confirmed" | "canceled" | "started" | "unsupp
 export type DesktopPromptsApi = {
   onRequest(listener: (prompt: unknown) => void): () => void;
   answer(id: number, result: DesktopPromptResult): void;
+  /** 主进程按请求 id 撤销已发出的确认弹窗（老版本桌面端没有这一项） */
+  onCancel?(listener: (id: number) => void): () => void;
 };
 
 export type DesktopBridge = {
@@ -1130,6 +1132,12 @@ export function desktopBridge(
     (!prompts || typeof prompts.onRequest !== "function" || typeof prompts.answer !== "function")
   ) {
     return desktopBridge({ ...value, prompts: undefined });
+  }
+  if (prompts && "onCancel" in prompts && typeof prompts.onCancel !== "function") {
+    // 只有撤销监听形状不对：只去掉它，确认弹窗和检查更新照常工作
+    const cleaned: Partial<DesktopPromptsApi> = { ...prompts };
+    delete cleaned.onCancel;
+    return desktopBridge({ ...value, prompts: cleaned as DesktopPromptsApi });
   }
   const titlebar = value.titlebar as Partial<DesktopTitlebarApi> | undefined;
   if (titlebar !== undefined && (!titlebar || typeof titlebar.setAppearance !== "function")) {

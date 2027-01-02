@@ -13,7 +13,18 @@
  * - 附近的 SuperHive（nearby.tsx 的 NearbyKnockSection）：向同一个网络里开着「允许别人申请加入」的 Hive 申请，
  *   对方核对配对码批准后，链接和名字自动填好，接着走上面的一个面板加入。
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from "react";
 import {
   supportsReadOnlyAccess,
   type LocalAgent,
@@ -45,12 +56,81 @@ import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
-import { trapTab } from "./app-dialog";
-import { returnFocus } from "./focus-return";
 import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
 import { openPendingTab, type PendingTab } from "./pending-tab";
+import { hasForegroundModal, hasOpenConfirmDialog, useConfirmDialogOpen } from "./confirm-dialog";
+import { trapTab } from "./app-dialog";
+import { returnFocus } from "./focus-return";
+import { isFingerTyping } from "./touch-input";
 
 export { openJoinDialog } from "./join-dialog-events";
+
+function activeElementAcrossShadow(): HTMLElement | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active instanceof HTMLElement ? active : null;
+}
+
+/** 仅记录弹窗外部、非上层确认框且非页面主体的有效触发元素，供弹窗关闭后 returnFocus 恢复 */
+function capturableReturnTarget(dialog?: HTMLElement | null): HTMLElement | null {
+  const active = activeElementAcrossShadow();
+  if (!active || active === document.body || active === document.documentElement) return null;
+  if (dialog?.contains(active)) return null;
+  if (active.closest(".confirm-dialog-layer, .room-dialog-layer")) return null;
+  return active;
+}
+
+const JoinDialogFocusContext = createContext<((dialog?: HTMLElement | null) => void) | undefined>(
+  undefined,
+);
+
+/**
+ * 受上层确认框保护的聚焦助手：
+ * - 前台无确认弹窗（!hasOpenConfirmDialog()）时立即聚焦目标元素；
+ * - 前台存在确认弹窗（如退出确认）时仅暂存最新待聚焦目标 ref，绝不抢走前台焦点；
+ * - 当全部上层确认弹窗关闭后，先补抓已被上层确认框还原的原页面元素，再平滑聚焦目标元素。
+ */
+type PendingFocus = { target: RefObject<HTMLElement | null>; silentTooltip?: boolean };
+
+function applySafeFocus(element: HTMLElement, silentTooltip?: boolean) {
+  if (silentTooltip && element.tabIndex >= 0) {
+    returnFocus(element);
+    return;
+  }
+  element.focus({ preventScroll: true });
+}
+
+function useConfirmSafeFocus() {
+  const confirmOpen = useConfirmDialogOpen();
+  const captureReturnTarget = useContext(JoinDialogFocusContext);
+  const captureRef = useRef(captureReturnTarget);
+  captureRef.current = captureReturnTarget;
+  const pendingRef = useRef<PendingFocus | null>(null);
+  const requestFocus = useCallback(
+    (target: RefObject<HTMLElement | null>, options?: { silentTooltip?: boolean }) => {
+      if (hasOpenConfirmDialog()) {
+        pendingRef.current = { target, ...(options?.silentTooltip ? { silentTooltip: true } : {}) };
+        return;
+      }
+      pendingRef.current = null;
+      const element = target.current;
+      if (!element) return;
+      captureRef.current?.();
+      applySafeFocus(element, options?.silentTooltip);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (confirmOpen || hasOpenConfirmDialog() || !pendingRef.current) return;
+    const { target, silentTooltip } = pendingRef.current;
+    pendingRef.current = null;
+    const element = target.current;
+    if (!element) return;
+    captureRef.current?.();
+    applySafeFocus(element, silentTooltip);
+  }, [confirmOpen]);
+  return { confirmOpen, requestFocus };
+}
 
 type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
 type DialogState =
@@ -72,6 +152,30 @@ function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
   return target?.kind === "agent" ? { kind: "agent", target } : undefined;
 }
 
+/** 原触发元素已卸载（如富文本编辑器替换了纯文本占位框、或冷启动/重试按钮已消失）时，回退到当前可见房间编辑器 */
+function fallbackComposerTarget(): HTMLElement | null {
+  if (typeof document === "undefined" || isFingerTyping()) return null;
+  for (const node of document.querySelectorAll<HTMLElement>(
+    '.composer-input [contenteditable="true"], .composer-input textarea:not([disabled]):not([hidden])',
+  )) {
+    if (!node.closest("[hidden], [inert]")) return node;
+  }
+  return null;
+}
+
+function restoreFocusAfterClose(target: HTMLElement | null) {
+  if (hasForegroundModal()) return;
+  const isLost = () => {
+    const active = activeElementAcrossShadow();
+    return !active || active === document.body || active === document.documentElement;
+  };
+  if (!isLost()) return;
+  if (target?.isConnected) returnFocus(target);
+  if (!isLost()) return;
+  const composer = fallbackComposerTarget();
+  if (composer) returnFocus(composer);
+}
+
 /** 挂在页面上一次：监听打开请求，渲染对话框 */
 export function JoinRemoteHost({
   local,
@@ -82,54 +186,63 @@ export function JoinRemoteHost({
   nearby?: { base: string; authToken: string };
 }) {
   const [state, setState] = useState<DialogState>();
-  const openerRef = useRef<HTMLElement | null>(null);
+  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
-  const openWith = useCallback((next: DialogState) => {
-    setState((current) => {
-      if (!current && !openerRef.current) {
-        let active = document.activeElement;
-        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-        openerRef.current = active instanceof HTMLElement ? active : null;
-      }
-      return next;
-    });
+
+  const captureReturnTarget = useCallback((dialog?: HTMLElement | null) => {
+    if (returnFocusTargetRef.current?.isConnected) return;
+    const target = capturableReturnTarget(dialog);
+    if (target) returnFocusTargetRef.current = target;
   }, []);
+
+  const openState = useCallback(
+    (next: DialogState) => {
+      captureReturnTarget();
+      setState(next);
+    },
+    [captureReturnTarget],
+  );
+
   useEffect(() => {
-    if (state) {
-      wasOpenRef.current = true;
-      return;
+    const open = state !== undefined;
+    if (wasOpenRef.current && !open) {
+      const target = returnFocusTargetRef.current;
+      returnFocusTargetRef.current = null;
+      restoreFocusAfterClose(target);
     }
-    if (!wasOpenRef.current) return;
-    wasOpenRef.current = false;
-    const opener = openerRef.current;
-    openerRef.current = null;
-    const active = document.activeElement;
-    if ((!active || active === document.body) && opener?.isConnected) {
-      returnFocus(opener);
-    }
+    wasOpenRef.current = open;
   }, [state]);
+
   useEffect(() => {
-    const offDialog = onJoinDialogRequest((request) => openWith({ kind: "paste", ...request }));
+    return () => {
+      const target = returnFocusTargetRef.current;
+      returnFocusTargetRef.current = null;
+      if (wasOpenRef.current) restoreFocusAfterClose(target);
+    };
+  }, []);
+
+  useEffect(() => {
+    const offDialog = onJoinDialogRequest((request) => openState({ kind: "paste", ...request }));
     const remote = desktopBridge()?.remote;
     const off = remote?.onJoinRequest((request) => {
       const next = fromDesktop(request);
-      if (next) openWith(next);
+      if (next) openState(next);
     });
     // 登记了桌面端才让嵌着的对方页面把「带入我的 Agent」交过来（见 preload 的 onBringAgent）
     const offBring = remote?.onBringAgent?.((value) => {
       const request = sanitizeBringAgentRequest(value);
-      if (request) openWith({ kind: "bring", request });
+      if (request) openState({ kind: "bring", request });
     });
     return () => {
       offDialog();
       off?.();
       offBring?.();
     };
-  }, [openWith]);
+  }, [openState]);
   if (!state) return null;
   const close = () => setState(undefined);
-  if (state.kind === "bring")
-    return (
+  const dialog =
+    state.kind === "bring" ? (
       <BringAgentDialog
         // 又点了一次（可能是别的房间）：换成新的，前面选的不留
         key={`${state.request.origin}#${state.request.roomId}`}
@@ -137,30 +250,32 @@ export function JoinRemoteHost({
         local={local}
         onClose={close}
       />
+    ) : state.kind === "agent" ? (
+      <AgentJoinDialog
+        key={`${state.target.server}|${state.target.roomId ?? ""}|${state.target.name}|${state.target.token}`}
+        target={state.target}
+        local={local}
+        onClose={close}
+        {...(state.fromPaste ? { onBack: () => setState({ kind: "paste" }) } : {})}
+      />
+    ) : (
+      <PasteDialog
+        // 又来了一个链接（又点了一次 superhive://）：换成新的，前面填的不留
+        key={`${state.initial ?? ""}|${state.fromLink ? "link" : ""}`}
+        initial={state.initial ?? ""}
+        fromLink={state.fromLink === true}
+        local={local}
+        onClose={close}
+        onAgent={(target) => setState({ kind: "agent", target, fromPaste: true })}
+        {...(nearby ? { nearby } : {})}
+      />
     );
-  return state.kind === "agent" ? (
-    <AgentJoinDialog
-      target={state.target}
-      local={local}
-      onClose={close}
-      {...(state.fromPaste ? { onBack: () => setState({ kind: "paste" }) } : {})}
-    />
-  ) : (
-    <PasteDialog
-      // 又来了一个链接（又点了一次 superhive://）：换成新的，前面填的不留
-      key={`${state.initial ?? ""}|${state.fromLink ? "link" : ""}`}
-      initial={state.initial ?? ""}
-      fromLink={state.fromLink === true}
-      local={local}
-      onClose={close}
-      onAgent={(target) => setState({ kind: "agent", target, fromPaste: true })}
-      {...(nearby ? { nearby } : {})}
-    />
+  return (
+    <JoinDialogFocusContext.Provider value={captureReturnTarget}>
+      {dialog}
+    </JoinDialogFocusContext.Provider>
   );
 }
-
-const DIALOG_FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])';
 
 function DialogFrame({
   title,
@@ -177,40 +292,112 @@ function DialogFrame({
   children: React.ReactNode;
 }) {
   const titleId = useId();
+  const scrimRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const { confirmOpen, requestFocus } = useConfirmSafeFocus();
   const dismiss = useCallback(() => {
-    if (!busy) onClose();
+    if (!busy) {
+      onClose();
+      return;
+    }
+    if (!hasOpenConfirmDialog()) dialogRef.current?.focus({ preventScroll: true });
   }, [busy, onClose]);
+
+  // 弹窗打开时立即经受上层确认框保护的聚焦助手接管焦点：
+  // 无上层确认框且焦点尚不在弹窗内时，优先聚焦安全关闭按钮（走 returnFocus 避免打开瞬间弹出「关闭」气泡；
+  // busy 禁用时回退弹窗容器），立即脱离底层房间输入框与 body，避免按回车误发原房间草稿或被 attachComposer rAF 拉回草稿框。
+  useEffect(() => {
+    const fallbackTarget: RefObject<HTMLElement | null> = {
+      get current() {
+        const dialog = dialogRef.current;
+        if (!dialog) return null;
+        if (dialog.contains(document.activeElement)) return null;
+        const closeBtn = closeBtnRef.current;
+        return !busyRef.current && closeBtn && !closeBtn.disabled ? closeBtn : dialog;
+      },
+    };
+    requestFocus(fallbackTarget, { silentTooltip: true });
+  }, [requestFocus]);
+
+  // busy 切为 true 禁用原持焦按钮导致浏览器把焦点丢回 body 时，在无上层确认框下收口到弹窗容器
+  useEffect(() => {
+    if (!busy || confirmOpen || hasOpenConfirmDialog()) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const active = document.activeElement;
+    const lost =
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      active === scrimRef.current ||
+      (active instanceof HTMLButtonElement && active.disabled);
+    if (lost) {
+      dialog.focus({ preventScroll: true });
+    }
+  }, [busy, confirmOpen]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || hasOpenConfirmDialog()) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         dismiss();
         return;
       }
-      if (event.key === "Tab" && event.target === document.body) {
+      if (
+        event.key === "Tab" &&
+        (event.target === document.body ||
+          event.target === document.documentElement ||
+          event.target === scrimRef.current)
+      ) {
         const dialog = dialogRef.current;
         if (!dialog) return;
-        const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+        const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')]
+          .filter((node) => !node.closest("[hidden]"))
+          .at(-1);
         if (top !== dialog) return;
-        const items = [...dialog.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)].filter(
-          (element) =>
-            element.tabIndex >= 0 &&
-            !element.closest("[inert], [hidden], details:not([open]) > :not(summary)"),
-        );
-        const target = event.shiftKey ? items.at(-1) : items[0];
-        if (target) {
-          event.preventDefault();
-          target.focus();
+        event.preventDefault();
+        const closeBtn = closeBtnRef.current;
+        if (!busyRef.current && closeBtn && !closeBtn.disabled) {
+          returnFocus(closeBtn);
+        } else {
+          dialog.focus({ preventScroll: true });
         }
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [dismiss]);
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || hasOpenConfirmDialog()) return;
+    if (event.key === "Tab") {
+      const dialog = dialogRef.current;
+      trapTab(event, dialog, true);
+      if (
+        !event.defaultPrevented &&
+        dialog &&
+        event.target instanceof Node &&
+        dialog.contains(event.target)
+      ) {
+        event.preventDefault();
+        dialog.focus({ preventScroll: true });
+      }
+    }
+  };
+
   return (
     <div className="room-dialog-layer">
-      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={dismiss} />
+      <Pressable
+        ref={scrimRef}
+        className="room-dialog-scrim"
+        tabIndex={-1}
+        aria-label={t("关闭")}
+        onClick={dismiss}
+      />
       <div
         ref={dialogRef}
         className="room-dialog invite-dialog join-remote-dialog"
@@ -219,18 +406,20 @@ function DialogFrame({
         aria-labelledby={titleId}
         aria-busy={busy || undefined}
         tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === "Tab" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-            trapTab(event, dialogRef.current);
-          }
-        }}
+        onKeyDown={handleKeyDown}
       >
         <header className="room-dialog-header">
           <div>
             <h2 id={titleId}>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <IconButton className="dialog-close" label={t("关闭")} onClick={dismiss} disabled={busy}>
+          <IconButton
+            ref={closeBtnRef}
+            className="dialog-close"
+            label={t("关闭")}
+            onClick={dismiss}
+            disabled={busy}
+          >
             <Icon name="close" />
           </IconButton>
         </header>
@@ -539,12 +728,13 @@ function PasteDialog({
   const nameEndsWithDot = !keepsIdentity && name.trim().endsWith(".");
   const nameReady = (keepsIdentity || AGENT_NAME.test(name.trim())) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
+  const { confirmOpen, requestFocus } = useConfirmSafeFocus();
   const focusName = useRef(false);
   useEffect(() => {
     if (!showNameInput || !focusName.current) return;
     focusName.current = false;
-    nameRef.current?.focus();
-  }, [showNameInput]);
+    requestFocus(nameRef);
+  }, [showNameInput, requestFocus]);
   const editName = () => {
     focusName.current = true;
     setEditingName(true);
@@ -563,16 +753,19 @@ function PasteDialog({
   const suggestedAgentName = selected ? defaultAgentName(selected, local, ownerName) : "";
   const effectiveAgentName = agentNameEdited.current ? agentName : suggestedAgentName;
 
+  const needsInitialInputFocus = useRef(!fromLink);
   useEffect(() => {
-    if (fromLink) return;
-    inputRef.current?.focus();
-  }, [fromLink]);
-  // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进
+    if (fromLink || !needsInitialInputFocus.current) return;
+    needsInitialInputFocus.current = false;
+    requestFocus(inputRef);
+  }, [fromLink, requestFocus]);
+  // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进。
+  // 前台有上层确认框（如退出确认）时统一由 requestFocus 延后，避免抢焦导致回车误提交后台加入请求
   const primaryRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!fromLink || !asksName) return;
-    (showNameInput ? nameRef : primaryRef).current?.focus();
-  }, [fromLink, asksName, showNameInput]);
+    requestFocus(showNameInput ? nameRef : primaryRef);
+  }, [fromLink, asksName, showNameInput, requestFocus]);
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
@@ -663,7 +856,7 @@ function PasteDialog({
               : joinErrorText(result, host, username),
         );
         if (result.code === "GUEST_NAME" || result.code === "INVALID_NAME") {
-          if (showNameInput) nameRef.current?.focus();
+          if (showNameInput) requestFocus(nameRef);
           else editName();
         }
         return;
@@ -679,8 +872,8 @@ function PasteDialog({
       setError(joinErrorText(result, host, username));
       if (result.code === "STORAGE") setStorageFailedUrl(roomTarget.url);
       if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME") {
-        // 收着的名字也要展开，好改
-        if (showNameInput) nameRef.current?.focus();
+        // 收着的名字也要展开，好改；前台有确认框时经 requestFocus 延后，避免迟到错误抢焦
+        if (showNameInput) requestFocus(nameRef);
         else editName();
       }
       return;
@@ -807,11 +1000,11 @@ function PasteDialog({
     !busy &&
     (!panel || inspection?.status !== "loading");
   useEffect(() => {
-    if (!autoJoinReady) return;
+    if (!autoJoinReady || confirmOpen) return;
     setAutoJoinUrl(undefined);
     if (panel && joinable && view && !replacesIdentity) void submitRef.current();
-    else primaryRef.current?.focus();
-  }, [autoJoinReady, panel, joinable, view, replacesIdentity]);
+    else requestFocus(primaryRef);
+  }, [autoJoinReady, confirmOpen, panel, joinable, view, replacesIdentity, requestFocus]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
   // 带着登录票、却没查出能用它（连不上、对方太旧）：不照原来的方式打开，免得票被放进对方页面的地址
@@ -1257,15 +1450,16 @@ export const AGENT_DONE_CLOSE_MS = 2_500;
  */
 function AgentOnItsWay({ text, onClose }: { text: string; onClose: () => void }) {
   const doneRef = useRef<HTMLButtonElement>(null);
+  const { requestFocus } = useConfirmSafeFocus();
   // 上层每次重画都给一个新的 onClose（本机房间有消息、状态在变时很频繁）：放进 ref，计时只在出现时开始一次，
   // 不然每重画一次就从头算、焦点也被拉回「完成」，面板一直关不掉（rd-mini-claude review）
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
-    doneRef.current?.focus();
+    requestFocus(doneRef);
     const timer = window.setTimeout(() => closeRef.current(), AGENT_DONE_CLOSE_MS);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [requestFocus]);
   return (
     <div className="room-dialog-body">
       <div className="invite-created" role="status">
@@ -1329,13 +1523,14 @@ function BringAgentDialog({
   const canManage = local.enabled === true && local.canManage;
   const ready = canManage && Boolean(selected) && Boolean(remote?.join) && !fallback;
 
-  // 名字是现成的：焦点放在「带进去」上，回车就带
+  const { requestFocus } = useConfirmSafeFocus();
+  // 名字是现成的：焦点放在「带进去」上，回车就带（前台有确认框时经 requestFocus 延后，避免抢焦）
   const focused = useRef(false);
   useEffect(() => {
     if (focused.current || !ready) return;
     focused.current = true;
-    primaryRef.current?.focus();
-  }, [ready]);
+    requestFocus(primaryRef);
+  }, [ready, requestFocus]);
 
   const submit = async () => {
     if (!ready || !remote?.join) return;
@@ -1344,7 +1539,7 @@ function BringAgentDialog({
       setError(
         t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
       );
-      nameRef.current?.focus();
+      requestFocus(nameRef);
       return;
     }
     setBusy(true);
@@ -1368,7 +1563,7 @@ function BringAgentDialog({
         setError(
           result.agentError ? agentErrorText(result.agentError) : t("没能带进去，请再试一次。"),
         );
-        if (code === "USERNAME_TAKEN" || code === "INVALID_NAME") nameRef.current?.focus();
+        if (code === "USERNAME_TAKEN" || code === "INVALID_NAME") requestFocus(nameRef);
         return;
       }
       try {

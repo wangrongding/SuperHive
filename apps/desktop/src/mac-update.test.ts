@@ -551,15 +551,87 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
 });
 
 describe.runIf(process.platform !== "win32")("SWAP_SCRIPT（真的跑 /bin/sh）", () => {
-  function runSwap(args: string[]): Promise<{ code: number | null; output: string }> {
+  function runSwap(
+    args: string[],
+    script = SWAP_SCRIPT,
+  ): Promise<{ code: number | null; output: string }> {
     return new Promise((resolve) => {
-      const child = spawn("/bin/sh", ["-c", SWAP_SCRIPT, "superhive-update", ...args]);
+      const child = spawn("/bin/sh", ["-c", script, "superhive-update", ...args]);
       let output = "";
       child.stdout.on("data", (chunk) => (output += chunk));
       child.stderr.on("data", (chunk) => (output += chunk));
       child.on("close", (code) => resolve({ code, output }));
     });
   }
+
+  it.each(["0", "1"])(
+    "替换后按需用新实例启动，保留路径中的空格与特殊字符（relaunch=%s）",
+    async (relaunch) => {
+      const root = tempDir();
+      const app = path.join(root, "Super Hive $HOME 'test' (2).app");
+      const staged = path.join(root, "staged");
+      mkdirSync(app);
+      mkdirSync(staged);
+      // 只替换 open 可执行文件，保留脚本实际的条件、参数和 shell 引号。
+      const script = SWAP_SCRIPT.replace("/usr/bin/open", "printf 'arg=<%s>\\n'");
+      const result = await runSwap(["999999", app, staged, relaunch], script);
+      expect(result.code).toBe(0);
+      expect(result.output.split("\n").filter((line) => line.startsWith("arg="))).toEqual(
+        relaunch === "1" ? ["arg=<-n>", `arg=<${app}>`] : [],
+      );
+    },
+  );
+
+  it.each(["0", "1"])("relaunch=%s 时保留 /usr/bin/open 的退出码", async (relaunch) => {
+    const root = tempDir();
+    const app = path.join(root, "SuperHive.app");
+    const staged = path.join(root, "staged");
+    mkdirSync(app);
+    mkdirSync(staged);
+    const script = SWAP_SCRIPT.replace("/usr/bin/open", "sh -c 'exit 42' _");
+    const result = await runSwap(["999999", app, staged, relaunch], script);
+    expect(result.code).toBe(relaunch === "1" ? 42 : 0);
+  });
+
+  it("旧版后台进程仍占用旧包内文件时照常完成替换，不中断旧进程并用 open -n 启动新版", async () => {
+    const root = tempDir();
+    const app = path.join(root, "Super Hive.app");
+    const staged = path.join(root, "staged");
+    mkdirSync(app);
+    writeFileSync(path.join(app, "v"), "old");
+    mkdirSync(staged);
+    writeFileSync(path.join(staged, "v"), "new");
+    // 模拟更新期间仍驻留的独立 CLI 进程（持有旧包文件句柄，但不是即将退出的主进程 PID）
+    const resident = spawn("/bin/sh", [
+      "-c",
+      'exec 3< "$1"; echo ready; exec /bin/sleep 30',
+      "cli",
+      path.join(app, "v"),
+    ]);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        resident.once("error", reject);
+        resident.stdout.once("data", () => resolve());
+      });
+      const script = SWAP_SCRIPT.replace("/usr/bin/open", "printf 'arg=<%s>\\n'");
+      const result = await runSwap(["999999", app, staged, "1"], script);
+      expect(result.code).toBe(0);
+      expect(readFileSync(path.join(app, "v"), "utf8")).toBe("new");
+      expect(result.output.split("\n").filter((line) => line.startsWith("arg="))).toEqual([
+        "arg=<-n>",
+        `arg=<${app}>`,
+      ]);
+      // 模拟常驻 CLI 的进程仍然存活
+      expect(resident.exitCode).toBeNull();
+      expect(() => process.kill(resident.pid!, 0)).not.toThrow();
+    } finally {
+      resident.kill("SIGKILL");
+      await new Promise<void>((resolve) => {
+        if (resident.exitCode !== null || resident.signalCode !== null) resolve();
+        else resident.once("close", () => resolve());
+      });
+    }
+  });
 
   it("等主进程退出后换上新版本，删掉旧的", async () => {
     const root = tempDir();

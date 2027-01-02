@@ -30,7 +30,16 @@ export type PromptOutcome =
   /** 网页里弹不出来，调用方退回系统对话框 */
   | { handled: false };
 
-type Pending = { prompt: PagePrompt; resolve: (outcome: PromptOutcome) => void };
+export type PagePromptOptions = {
+  /** 可选内部作用域标签（如 "invite"），仅主进程用于按组取消，绝不写入发给网页的 IPC payload */
+  scope?: string;
+};
+
+type Pending = {
+  prompt: PagePrompt;
+  scope?: string;
+  resolve: (outcome: PromptOutcome) => void;
+};
 
 export class PagePrompts {
   private nextId = 1;
@@ -48,17 +57,23 @@ export class PagePrompts {
       /** 发给主窗口里的网页；发不出去（窗口没了、在销毁）返回 false */
       send: (prompt: PagePrompt) => boolean;
       hasWindow: () => boolean;
+      /** 按请求 id 通知网页关闭/撤销已经发出但主进程不再等待的请求（如旧邀请确认框） */
+      cancel?: (id: number) => void;
     },
   ) {}
 
   /** 问一次；网页里弹不出来时 handled 为 false，调用方自己退回系统对话框 */
-  ask(request: PagePromptRequest): Promise<PromptOutcome> {
+  ask(request: PagePromptRequest, options?: PagePromptOptions): Promise<PromptOutcome> {
     if (this.disposed) return Promise.resolve({ handled: true, result: "canceled" });
     if (!this.options.hasWindow() || this.state === "failed") {
       return Promise.resolve({ handled: false });
     }
     return new Promise((resolve) => {
-      const pending = { prompt: { ...request, id: this.nextId++ } as PagePrompt, resolve };
+      const pending: Pending = {
+        prompt: { ...request, id: this.nextId++ } as PagePrompt,
+        ...(options?.scope ? { scope: options.scope } : {}),
+        resolve,
+      };
       if (this.state === "loading") this.queue.push(pending);
       else if (this.listeners > 0) this.deliver(pending);
       else resolve({ handled: false });
@@ -92,23 +107,56 @@ export class PagePrompts {
   /** 加载画面停在出错页上：网页被盖住，排着的都退回系统对话框；重新加载（reset）后恢复 */
   fail(): void {
     this.state = "failed";
-    this.fallbackAll();
+    this.fallbackAll(true);
   }
 
   /** 主窗口没了：排着的、问到一半的都退回系统对话框 */
   windowGone(): void {
     this.listeners = 0;
     this.state = "loading";
-    this.fallbackAll();
+    this.fallbackAll(false);
   }
 
-  /** 退出应用：没回答的当取消，不再弹任何框 */
+  /** 退出应用：没回答的当取消，不再弹任何框，并通知网页关闭仍在途的弹窗 */
   dispose(): void {
     this.disposed = true;
-    for (const pending of [...this.inflight.values(), ...this.queue])
-      pending.resolve({ handled: true, result: "canceled" });
+    const inflightIds = [...this.inflight.keys()];
+    const all = [...this.inflight.values(), ...this.queue];
     this.inflight.clear();
     this.queue = [];
+    for (const id of inflightIds) this.options.cancel?.(id);
+    for (const pending of all) pending.resolve({ handled: true, result: "canceled" });
+  }
+
+  /**
+   * 取消排队中及在途中属于指定作用域（如 "invite"）的全部请求（记为已取消，调用方不会退回系统对话框）。
+   * 对在途中已发给网页的请求按 id 发出定向撤销，关闭已显示的旧确认框，且绝不误伤无关的退出确认或检查更新。
+   */
+  cancelScope(scope: string): number {
+    let count = 0;
+    const remaining: Pending[] = [];
+    for (const pending of this.queue) {
+      if (pending.scope === scope) {
+        pending.resolve({ handled: true, result: "canceled" });
+        count += 1;
+      } else {
+        remaining.push(pending);
+      }
+    }
+    this.queue = remaining;
+    const canceledInflight: Array<[number, Pending]> = [];
+    for (const [id, pending] of this.inflight) {
+      if (pending.scope === scope) {
+        this.inflight.delete(id);
+        canceledInflight.push([id, pending]);
+        count += 1;
+      }
+    }
+    for (const [id, pending] of canceledInflight) {
+      this.options.cancel?.(id);
+      pending.resolve({ handled: true, result: "canceled" });
+    }
+    return count;
   }
 
   /** 网页交回的回答：形状不对、对不上号的不理，同一条只认第一次 */
@@ -142,10 +190,12 @@ export class PagePrompts {
     pending.resolve({ handled: false });
   }
 
-  private fallbackAll(): void {
+  private fallbackAll(notifyCancel: boolean): void {
+    const inflightIds = notifyCancel ? [...this.inflight.keys()] : [];
     const all = [...this.inflight.values(), ...this.queue];
     this.inflight.clear();
     this.queue = [];
+    for (const id of inflightIds) this.options.cancel?.(id);
     for (const pending of all) pending.resolve({ handled: false });
   }
 }

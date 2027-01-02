@@ -160,7 +160,20 @@ import {
   type SplashPhase,
   type SplashTheme,
 } from "./splash.js";
-import { cliUserDataName } from "./cli-mode.js";
+import {
+  cliReopenHandoffDir,
+  cliReopenHandoffFromArgv,
+  cliUserDataName,
+  DeepLinkQueue,
+  desktopUserDataDir,
+  forwardCliReopen,
+  JoinRequestDelivery,
+  LocalPageNavigator,
+  navigateLocalPage,
+  pruneCliReopenHandoffs,
+  resolveArgvDeepLink,
+  resolveSecondInstanceDeepLink,
+} from "./cli-mode.js";
 import { handleSquirrelEvent, updateExePath } from "./squirrel.js";
 import { TerminalManager, type PtySpawn } from "./terminal-manager.js";
 import { langFor, retryTimeText, text, type Lang, type TextKey } from "./texts.js";
@@ -199,7 +212,6 @@ import { loadWindowState, restoreBounds, saveWindowState, MIN_SIZE } from "./win
 import {
   DEEP_LINK_SCHEME,
   REMOTE_PARTITION,
-  deepLinkFromArgv,
   describeRoomLink,
   loadRemoteServers,
   normalizeRemoteUrl,
@@ -317,6 +329,11 @@ function runUpdateExe(command: string, args: string[], done: () => void): void {
 }
 
 async function runCli(args: string[]): Promise<void> {
+  // 在把 userData 改到 cli/<name> 之前先算出桌面主进程原本的 userData，保证深链接交接目录两边一致
+  const desktopUserData = desktopUserDataDir(app.getPath("userData"), process.env);
+  forwardCliReopen(app, process.platform, process.execPath, {
+    handoffDir: cliReopenHandoffDir(desktopUserData),
+  });
   // 打包版的 Info.plist 已经不进 Dock；开发时用的 Electron.app 没有这个设置，这里兜底
   app.dock?.hide();
   // 命令行模式不画界面：关掉硬件加速；Chromium 的缓存放到单独目录，不和桌面端、别的 Agent 抢
@@ -358,14 +375,23 @@ function agentCliCommand(): string[] {
 
 function runApp(): void {
   // 指定了别的数据目录（测试、并排跑第二份）时，Electron 自己的用户目录也跟着分开：
-  // 单实例锁、窗口位置都按用户目录算，不然会被正在用的那份桌面端挡住直接退出
+  // 单实例锁、窗口位置和 CLI 深链接交接目录都按它算，不然会被正在用的那份桌面端挡住直接退出
+  const desktopUserData = desktopUserDataDir(app.getPath("userData"), process.env);
   if (process.env.SUPERHIVE_DESKTOP_DATA_DIR) {
-    app.setPath("userData", path.join(superhiveHome(), "desktop-user-data"));
+    app.setPath("userData", desktopUserData);
   }
-  if (!app.requestSingleInstanceLock()) {
+  const initialHandoffId = cliReopenHandoffFromArgv(process.argv);
+  if (
+    !app.requestSingleInstanceLock(
+      initialHandoffId ? { cliReopenHandoff: initialHandoffId } : undefined,
+    )
+  ) {
     app.quit();
     return;
   }
+  const handoffDir = cliReopenHandoffDir(desktopUserData);
+  // 拿到单实例锁后立刻消费冷启动参数里的交接文件，保证它在 open-url / second-instance 之前排在队首
+  const initialDeepLink = resolveArgvDeepLink(process.argv, handoffDir);
   // Info.plist 里设了 LSUIElement（不进 Dock，见 forge.config.cjs）：正常打开的桌面端自己把图标放回 Dock。
   // 等 ready 之后再放（whenReady 里）：macOS 的 wasOpenedAtLogin 那时才查得准，登录后在后台打开的先不放、
   // 不抢焦点，等人打开窗口时再放（showMainWindow）。重复打开时第二份在单实例锁那里就退了，不会闪一下图标
@@ -483,12 +509,32 @@ function runApp(): void {
       contents.send(IPC.promptRequest, prompt);
       return true;
     },
+    cancel: (id) => {
+      const contents = mainContents();
+      if (contents && !contents.isDestroyed()) contents.send(IPC.promptCancel, id);
+    },
   });
+  /** 本机页面还没就绪或 JoinRemoteHost 还没挂上监听时暂存最新的加入请求 */
+  const joinDelivery = new JoinRequestDelivery<JoinRequest>((request) => {
+    const contents = mainContents();
+    if (!contents || contents.isDestroyed()) return false;
+    contents.send(IPC.joinRequest, request);
+    return true;
+  });
+  /** 邀请顺序代次：普通房间邀请与 Agent 邀请共用同一弹窗，后到的有效邀请取消尚未交付的旧邀请 */
+  let joinInviteSeq = 0;
+  const localNav = new LocalPageNavigator();
   ipcMain.on(IPC.promptListen, (event, on: unknown) => {
-    if (trusted(event)) pagePrompts.listen(on === true);
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    pagePrompts.listen(on === true);
   });
   ipcMain.on(IPC.bringAgentListen, (event, on: unknown) => {
-    if (trusted(event)) setBringAgentListening(on === true);
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    setBringAgentListening(on === true);
+  });
+  ipcMain.on(IPC.joinRequestListen, (event, on: unknown) => {
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    joinDelivery.setListenerReady(on === true);
   });
   ipcMain.on(IPC.promptAnswer, (event, reply: unknown) => {
     if (trusted(event)) pagePrompts.answer(reply);
@@ -1073,8 +1119,12 @@ function runApp(): void {
   });
   ipcMain.on(IPC.appReady, (event) => {
     if (!trusted(event)) return;
+    // 仍处于等待新文档开始加载阶段（如接管/重连等待写 Cookie 期间旧页迟到的 appReady）：直接忽略，
+    // 不得提前清掉重载标记、收起加载层或放行待处理邀请
+    if (!localNav.markPageReady()) return;
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
     splash?.controller.ready();
-    mainPageReady = true;
     pagePrompts.ready();
     // 本机页面画好了（本机 Hive 已经在跑）：把分区里的访客身份同步过去，每次启动一次，不抢首屏
     const guestSync = guestSyncSlot.sync;
@@ -1082,10 +1132,7 @@ function runApp(): void {
       guestSyncSlot.started = true;
       setTimeout(() => void guestSync.start().catch(() => undefined), 3_000);
     }
-    if (pendingJoin) {
-      event.sender.send(IPC.joinRequest, pendingJoin);
-      pendingJoin = undefined;
-    }
+    joinDelivery.setPageReady(true);
   });
 
   // ---------- 标题栏 ----------
@@ -1282,9 +1329,6 @@ function runApp(): void {
   const remoteWindows = new Map<string, BrowserWindow>();
   /** 外部服务器窗口（含它弹出的窗口）的 webContents → 所属 origin */
   const remoteOrigins = new Map<number, string>();
-  /** 本机页面还没准备好时先记下要它弹的「加入」对话框 */
-  let pendingJoin: JoinRequest | undefined;
-  let mainPageReady = false;
 
   /**
    * 窗口开着、但这次页面载入后还没汇报过房间的服务器（刷新中、停在登录页、老版本网页）：
@@ -1940,12 +1984,16 @@ function runApp(): void {
    */
   function openRemote(target: { origin: string; url: string }): void {
     if (allowedOrigin && target.origin === allowedOrigin) {
-      // 其实是本机 Hive 的链接：直接在主窗口里打开
+      // 其实是本机 Hive 的链接：直接在主窗口里打开；经 localNav 协调，避免被尚未落地的首页导航覆盖，
+      // 且处于接管/重载加载层期间同地址 #hash 切房时强制触发整页重载，防止加载层卡死
       showLocal();
       showMainWindow();
-      void mainContents()
-        ?.loadURL(target.url)
-        .catch(() => undefined);
+      void localNav.loadTarget((forceReload, isCurrent) => {
+        showLocal();
+        showMainWindow();
+        if (forceReload || splash) localNav.rememberTargetUrl(target.url);
+        return loadLocalPage(mainWindow, target.url, forceReload, isCurrent);
+      });
       return;
     }
     remoteServers = upsertRemoteServer(remoteServers, target, new Date());
@@ -2057,13 +2105,10 @@ function runApp(): void {
 
   /** 让本机页面弹出「加入别人的房间」或「带 Agent 加入」 */
   function sendJoinRequest(request: JoinRequest): void {
+    joinInviteSeq += 1;
+    pagePrompts.cancelScope("invite");
     showMainWindow();
-    const contents = mainContents();
-    if (!mainPageReady || !contents || contents.isDestroyed()) {
-      pendingJoin = request;
-      return;
-    }
-    contents.send(IPC.joinRequest, request);
+    joinDelivery.request(request);
   }
 
   // ---------- 一个面板加入别人的房间（见 remote-join.ts） ----------
@@ -2190,13 +2235,17 @@ function runApp(): void {
    * 页面弹不出来（老版本 Hive 的网页、停在首次填名字的页面、没有主窗口）就照旧先问要不要加入，再打开对方页面
    */
   async function offerJoin(target: { origin: string; url: string }): Promise<void> {
+    const seq = ++joinInviteSeq;
+    joinDelivery.cancelPending();
+    pagePrompts.cancelScope("invite");
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
     }
     showMainWindow();
-    const outcome = await pagePrompts.ask({ kind: "join", url: target.url });
-    if (!outcome.handled) await confirmRemote(target);
+    const outcome = await pagePrompts.ask({ kind: "join", url: target.url }, { scope: "invite" });
+    if (seq !== joinInviteSeq) return;
+    if (!outcome.handled) await confirmRemote(target, seq);
   }
 
   /**
@@ -2204,7 +2253,10 @@ function runApp(): void {
    * 在主窗口的网页里用确认弹窗问（应用刚启动、网页还没画好时排队，画好了再问）；
    * 网页里问不了（没有主窗口、加载画面停在出错页上、老版本 Hive 的网页）才弹系统对话框
    */
-  async function confirmRemote(target: { origin: string; url: string }): Promise<void> {
+  async function confirmRemote(
+    target: { origin: string; url: string },
+    seq?: number,
+  ): Promise<void> {
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
@@ -2224,13 +2276,18 @@ function runApp(): void {
       confirmLabel: text(language, "joinConfirm"),
       cancelLabel: text(language, "cancel"),
     });
-    const outcome = await pagePrompts.ask({
-      kind: "confirm",
-      texts: { zh: textsFor("zh"), en: textsFor("en") },
-    });
+    const outcome = await pagePrompts.ask(
+      {
+        kind: "confirm",
+        texts: { zh: textsFor("zh"), en: textsFor("en") },
+      },
+      { scope: "invite" },
+    );
+    if (seq !== undefined && seq !== joinInviteSeq) return;
     const confirmed = outcome.handled
       ? outcome.result === "confirmed"
       : await confirmRemoteInDialog(info);
+    if (seq !== undefined && seq !== joinInviteSeq) return;
     if (confirmed) openRemote(target);
   }
 
@@ -2259,13 +2316,7 @@ function runApp(): void {
     return response === 0;
   }
 
-  let appStarted = false;
-  const queuedLinks: string[] = [];
-  function handleDeepLink(raw: string): void {
-    if (!appStarted) {
-      queuedLinks.push(raw);
-      return;
-    }
+  function dispatchDeepLink(raw: string): void {
     const link = parseDeepLink(raw);
     if (!link) return;
     if (link.kind === "open") void offerJoin(link);
@@ -2278,6 +2329,10 @@ function runApp(): void {
         token: link.token,
       });
     }
+  }
+  const deepLinks = new DeepLinkQueue(dispatchDeepLink, initialDeepLink);
+  function handleDeepLink(raw: string): void {
+    deepLinks.receive(raw);
   }
   // macOS 从浏览器点 superhive:// 链接走 open-url；要在 ready 之前就挂上
   app.on("open-url", (event, url) => {
@@ -2421,6 +2476,7 @@ function runApp(): void {
 
   function removeSplash(): void {
     clearTimeout(readyFallback);
+    readyFallback = undefined;
     const current = splash;
     splash = undefined;
     if (!current) return;
@@ -2437,8 +2493,13 @@ function runApp(): void {
 
   /** 在主窗口上盖一层加载动画（已经盖着就从头再来）。窗口要等这一层画出第一帧再显示，不闪白 */
   function showSplash(window: BrowserWindow, phase: SplashPhase): void {
-    // 盖上加载画面后网页会重新载入（重试、连上接替的 Hive）：要问的先排队，等新页面画好
+    // 盖上加载画面后网页会重新载入（重试、切服、接管 Hive）：同步重置两类待投递通道、标记需整页重载
+    // 并取消旧兜底计时，避免等待 Cookie 写入期间到达的邀请误发旧页或同址切房卡死加载层
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
+    localNav.markReloadRequired();
     pagePrompts.reset();
+    joinDelivery.resetPage();
     if (splash) {
       splash.controller.restart(phase);
       renderSplash(splash.controller.model());
@@ -2476,12 +2537,44 @@ function runApp(): void {
     void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   }
 
+  function recoverSplashForRetry(): void {
+    if (!splash?.controller.isFailed) return;
+    splash.controller.restart("loading");
+    renderSplash(splash.controller.model());
+    pagePrompts.reset();
+  }
+
+  function loadLocalPage(
+    window: BrowserWindow | undefined,
+    url: string,
+    forceReload: boolean,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!window || window.isDestroyed()) return Promise.resolve(false);
+    recoverSplashForRetry();
+    return navigateLocalPage(window.webContents, url, forceReload, isCurrent, {
+      onAttemptChange: (active, retryAhead) => localNav.setAttemptState(active, retryAhead),
+      onRetry: () => recoverSplashForRetry(),
+      onFailure: (reason) => {
+        if (quitting || window.isDestroyed() || !isCurrent()) return;
+        const deferred = localNav.takeDeferredFailure();
+        if (!forceReload && !splash) return;
+        if (splash?.controller.isFailed) return;
+        failSplash(window, text(lang, "pageFailed", { reason: deferred ?? reason }));
+      },
+    });
+  }
+
   function failSplash(window: BrowserWindow, detail: string, title?: string): void {
     startHidden = false;
     if (!splash) showSplash(window, "starting");
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
-    // 网页被出错画面盖住了：要问的退回系统对话框，不一直挂着
+    // 网页被出错画面盖住了：要问的退回系统对话框，Agent 邀请继续暂存等恢复后派发
+    localNav.markReloadRequired();
     pagePrompts.fail();
+    joinDelivery.resetPage();
     // 登录后在后台打开的还没放回 Dock：窗口亮出来时一起放，菜单栏才是 SuperHive 的
     showInDock();
     if (!window.isVisible()) window.show();
@@ -2571,8 +2664,11 @@ function runApp(): void {
     // 窗口销毁时全部结束
     window.webContents.on("did-start-navigation", (details) => {
       if (details.isMainFrame && !details.isSameDocument) {
+        clearTimeout(readyFallback);
+        readyFallback = undefined;
+        localNav.markNavigationStarted();
         terminals.detachOwner(contentsId);
-        mainPageReady = false;
+        joinDelivery.resetPage();
         // 新页面接不接「带入我的 Agent」等它自己说；在那之前对方页面照旧弹自己的对话框
         setBringAgentListening(false);
         // 新页面还没说能不能放别人的房间、也还没留出位置：嵌着的都先藏起来（不销毁），右边回到本机房间
@@ -2588,8 +2684,24 @@ function runApp(): void {
         pagePrompts.reset();
       }
     });
+    // 主帧非同文档真正提交（did-navigate）后旧文档已被替换，此时才递增加载代次进入 loading 阶段
+    // 接收新页监听登记、did-finish-load 兜底与 IPC.appReady；若曾处于失败加载层则同步清除失败态
+    window.webContents.on("did-navigate", (_event, url) => {
+      if (!allowedOrigin || originOf(url) !== allowedOrigin) return;
+      clearTimeout(readyFallback);
+      readyFallback = undefined;
+      const loadGen = localNav.markNavigationCommitted();
+      if (loadGen === undefined) return;
+      recoverSplashForRetry();
+      pagePrompts.reset();
+      joinDelivery.resetPage();
+    });
     window.webContents.on("render-process-gone", () => {
+      clearTimeout(readyFallback);
+      readyFallback = undefined;
+      localNav.markReloadRequired();
       terminals.detachOwner(contentsId);
+      joinDelivery.resetPage();
       // 页面没了、要等人重新载入：要问的退回系统对话框
       pagePrompts.fail();
       // 也没人接「带入我的 Agent」了：对方页面先弹它自己的对话框，不然点了没反应（rd-mini-claude review）
@@ -2598,6 +2710,7 @@ function runApp(): void {
     window.webContents.on("destroyed", () => {
       terminals.disposeOwner(contentsId);
       trustedIds.delete(contentsId);
+      joinDelivery.resetPage();
       pagePrompts.windowGone();
     });
 
@@ -2614,19 +2727,29 @@ function runApp(): void {
       for (const origin of [...embeds.keys()]) destroyEmbed(origin);
       destroyCornerDock();
     });
-    // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面
+    // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面。
+    // 仅当前已进入新文档 loading 阶段时挂同代次兜底计时，避免接管期旧页迟到 did-finish-load 误清重载标记
     window.webContents.on("did-finish-load", () => {
       clearTimeout(readyFallback);
+      readyFallback = undefined;
+      const loadGen = localNav.loadingGeneration();
+      if (loadGen === undefined) return;
       readyFallback = setTimeout(() => {
+        readyFallback = undefined;
+        if (!localNav.markPageReady(loadGen)) return;
         splash?.controller.ready();
         // 老网页不说「画好了」也不接请求：到点后要问的退回系统对话框
         pagePrompts.ready();
+        joinDelivery.setPageReady(true);
       }, READY_FALLBACK_MS);
     });
     window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       // -3 是被新的导航顶掉（比如重试时重新加载），不算出错
       if (!isMainFrame || code === -3 || !allowedOrigin || originOf(url) !== allowedOrigin) return;
-      failSplash(window, text(lang, "pageFailed", { reason: `${description} (${code})` }));
+      const reason = `${description} (${code})`;
+      // navigateLocalPage 首轮加载失败将立即自动重试，先暂存原因不提前盖错误层或退回系统对话框
+      if (localNav.deferFailureIfRetrying(reason)) return;
+      failSplash(window, text(lang, "pageFailed", { reason }));
     });
     window.webContents.on("render-process-gone", (_event, details) => {
       if (splash && !splash.controller.isFinished)
@@ -3053,7 +3176,7 @@ function runApp(): void {
       const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
       mainWindow = window;
       showSplash(window, "connecting");
-      openHive(window, server.origin);
+      await openHive(window, server.origin);
       return serverInfo;
     } catch (error) {
       const known = error instanceof TakeoverError;
@@ -3112,7 +3235,7 @@ function runApp(): void {
           }
           if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
           showSplash(mainWindow, "connecting");
-          openHive(mainWindow, successor.origin);
+          void openHive(mainWindow, successor.origin);
           return;
         }
         if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
@@ -3148,7 +3271,7 @@ function runApp(): void {
   }
 
   /** 在主窗口里载入本机 Hive 的网页（加载层还盖着，网页画好了再退场） */
-  function openHive(window: BrowserWindow, origin: string): void {
+  async function openHive(window: BrowserWindow, origin: string): Promise<void> {
     if (!isLoopbackOrigin(origin)) throw new Error(`Refusing non-loopback origin ${origin}`);
     let page = origin;
     if (devLauncher) {
@@ -3184,12 +3307,17 @@ function runApp(): void {
     allowedOrigin = page;
     splash?.controller.setPhase("loading");
     buildMenu();
-    // 网页在加载层下面载入；先种好本机 HttpOnly cookie（写失败则回退到 #local= fragment），换了地址也不用重建窗口
-    void syncLocalCookie(window, origin).then((cookieReady) => {
-      if (window.isDestroyed()) return;
-      const secret = !cookieReady ? readConnectedLocalSecret() : undefined;
-      void window.loadURL(localBrowserUrl(page, secret)).catch(() => undefined);
-    });
+    // 网页在加载层下面载入；先种好本机 HttpOnly cookie（写失败则回退到 #local= fragment），
+    // 并等首页导航安排完成后再让 boot() 返回，避免后续本机房间深链被首页覆盖
+    await localNav.loadHome(
+      () => syncLocalCookie(window, origin),
+      (cookieReady, forceReload, isCurrent) => {
+        if (quitting || window.isDestroyed()) return;
+        const secret = !cookieReady ? readConnectedLocalSecret() : undefined;
+        const targetUrl = localNav.resolveHomeUrl(localBrowserUrl(page, secret));
+        void loadLocalPage(window, targetUrl, forceReload, isCurrent);
+      },
+    );
   }
 
   let booting = false;
@@ -3206,7 +3334,7 @@ function runApp(): void {
     try {
       const origin = await connect((phase) => splash?.controller.setPhase(phase));
       if (quitting || window.isDestroyed()) return;
-      openHive(window, origin);
+      await openHive(window, origin);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (!quitting && !window.isDestroyed()) failSplash(window, reason);
@@ -3809,6 +3937,7 @@ function runApp(): void {
     clean("installer", () => installer?.onQuit());
     clean("gate", () => gate?.dispose());
     clean("prompts", () => pagePrompts.dispose());
+    clean("joinDelivery", () => joinDelivery.cancelPending());
     clean("terminals", () => terminals.disposeAll());
     // 别人的页面（嵌在主窗口里的、单独的窗口）和右下角那一页先收掉：实测留着它们到真正退出那一刻，
     // 主进程在 will-quit 之后卡住不退（不发 quit，进程一直挂着）
@@ -3859,8 +3988,8 @@ function runApp(): void {
   }
 
   // ---------- 生命周期 ----------
-  app.on("second-instance", (_event, argv) => {
-    const link = deepLinkFromArgv(argv);
+  app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
+    const link = resolveSecondInstanceDeepLink(argv, additionalData, handoffDir);
     if (link) handleDeepLink(link);
     else showMainWindow();
   });
@@ -3983,11 +4112,9 @@ function runApp(): void {
     if (shellEnv?.PATH) process.env.PATH = mergePath(shellEnv.PATH, process.env.PATH);
     mergeProxyEnv(process.env, shellEnv);
     await boot();
-    appStarted = true;
-    // 冷启动时带进来的深链接：macOS 在 open-url 里排队，Windows / Linux 在命令行参数里
-    const initial = deepLinkFromArgv(process.argv);
-    if (initial) queuedLinks.push(initial);
-    for (const link of queuedLinks.splice(0)) handleDeepLink(link);
+    pruneCliReopenHandoffs(handoffDir);
+    // 冷启动参数已在拿到单实例锁时排到队首；这里按真实到达顺序依次派发初始及启动中途排队的深链
+    deepLinks.start();
     if (updateCheckEnabled) {
       // 清掉上次下载了但没换上的临时文件（Mac 暂存在 .app 旁边的目录）
       updateInstaller().cleanup();

@@ -110,6 +110,8 @@ export const IPC = {
   autostartOpenSettings: "superhive:autostart:open-settings",
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
+  /** 本机页面开始 / 停止接 joinRequest：首次填名字等页面还没挂上监听时不提前清空待处理的邀请 */
+  joinRequestListen: "superhive:join:listen",
   /**
    * 「加入别人的房间」面板：粘贴的邀请链接（或 superhive:// 唤起带来的）是哪台服务器、哪个房间、什么时候到期、
    * 你在那边有没有身份——主进程替页面去对方服务器上查（见 remote-join.ts）
@@ -136,6 +138,8 @@ export const IPC = {
   promptListen: "superhive:prompt:listen",
   /** 网页的回答 */
   promptAnswer: "superhive:prompt:answer",
+  /** 主进程按请求 id 撤销已发给网页但不再需要的请求（如新邀请顶掉已显示的旧邀请确认框） */
+  promptCancel: "superhive:prompt:cancel",
 } as const;
 
 /**
