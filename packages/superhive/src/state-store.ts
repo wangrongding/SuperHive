@@ -20,6 +20,7 @@ export type ExecutionStep = { summary: string; done: boolean; irreversible?: boo
 /** 同一批消息等待自动接续时保留的工具记录。只有执行过工具的任务才有这条记录。 */
 export type ToolHistory = {
   executionId: string;
+  irreversibleSideEffect?: boolean;
   /** 工具所属的会话。自动接续时不得把原任务重发到其他会话。 */
   threadId?: string;
   mutated?: boolean;

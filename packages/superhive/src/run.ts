@@ -599,8 +599,13 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     attachmentDir = realpathSync(attachmentCacheDir);
   }
 
-  function buildResponder(hive: HiveMcpConnection, cwd: string): AgentResponder {
-    const responder = buildProviderResponder(hive, cwd);
+  function buildResponder(
+    hive: HiveMcpConnection,
+    cwd: string,
+    mode: AgentAccessMode,
+  ): AgentResponder {
+    assertRuntimeAccess(provider, mode);
+    const responder = buildProviderResponder(hive, cwd, mode);
     if (!isGatedCli(provider)) return responder;
     return new CliVersionGate(responder, {
       provider,
@@ -611,7 +616,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     });
   }
 
-  function buildProviderResponder(hive: HiveMcpConnection, cwd: string): AgentResponder {
+  function buildProviderResponder(
+    hive: HiveMcpConnection,
+    cwd: string,
+    access: AgentAccessMode,
+  ): AgentResponder {
     switch (provider) {
       case "echo":
         return new EchoResponder(username!);
@@ -896,10 +905,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       provider === "openclaw"
         ? 1
         : maxConcurrentSessionsFromEnv(process.env.HIVE_MAX_CONCURRENT_SESSIONS);
-    const responderFor = (directory: string, sessionScope = "main") =>
+    const responderFor = (directory: string, sessionScope = "main", mode = access) =>
       buildResponder(
         provider === "openclaw" ? hive : { ...hive, session: sessionScope },
         directory,
+        mode,
       );
     return new AgentBridge(
       {
@@ -938,8 +948,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
         ...(remote ? { remote } : {}),
         ...(provider !== "openclaw"
           ? {
-              createResponder: (directory: string, sessionScope: string) =>
-                responderFor(directory, sessionScope),
+              createResponder: responderFor,
             }
           : {}),
         tuning: { maxConcurrentSessions },

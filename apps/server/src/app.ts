@@ -1,5 +1,6 @@
 import { GithubConnections } from "./github-connections.js";
 import { ActionsWatches } from "./actions-watch.js";
+import { AgentFailover } from "./agent-failover.js";
 import {
   artifactsQuerySchema,
   connectGithubSchema,
@@ -4237,7 +4238,51 @@ async function configureApp(
     });
   }
 
-  function emitInvocation(invocation: Invocation): Invocation {
+  const failover = new AgentFailover(database, {
+    clock,
+    guest: (member) => !!guestSessionOf(member),
+    local: () => localAgents?.list() ?? [],
+    connected: (member, sessionId) => {
+      const target = onlineAgent(member.roomId, member.username);
+      return !!(
+        target?.local &&
+        !target.tunnel &&
+        target.principal?.kind === "admin" &&
+        target.localLaunchId &&
+        member.provider &&
+        target.socket.readyState === target.socket.OPEN &&
+        target.features?.includes(AGENT_FEATURES.failover) &&
+        (!sessionId || target.features.includes(AGENT_FEATURES.roomSessions)) &&
+        database.matchLocalLaunch(member.username, member.provider, target.localLaunchId) ===
+          database.getParticipantManagedAgentId(member.id)
+      );
+    },
+    roomBranch: (id) => roomBranches.get(id),
+    workspace: (invocation) =>
+      database
+        .connection()
+        .prepare(
+          "SELECT w.path AS workspace, w.branch FROM managed_worktree_bindings b JOIN managed_worktrees w ON w.id = b.worktree_id WHERE b.invocation_id = ?",
+        )
+        .get(invocation.id) as { workspace: string; branch: string } | undefined,
+  });
+
+  // 只有明确的失败出口才能交接。补账、重发终态、人工停止和仍有进程在跑的超时不触发。
+  function emitInvocation(invocation: Invocation, settledFailure = false): Invocation {
+    let transfer: ReturnType<AgentFailover["claim"]>;
+    if (
+      settledFailure &&
+      localAgents &&
+      !shuttingDown &&
+      ![...approvals.values()].some((p) => p.invocationId === invocation.id)
+    ) {
+      try {
+        transfer = failover.claim(invocation, traces.get(invocation.id)?.steps.values() ?? []);
+        if (transfer) invocation = transfer.resolved;
+      } catch (error) {
+        app.log.warn({ err: error, invocationId: invocation.id }, "agent failover failed");
+      }
+    }
     broadcastAll({ type: "invocation.updated", invocation });
     endTrace(invocation);
     // 这一轮结束了：它还在等的权限申请作废
@@ -4248,7 +4293,20 @@ async function configureApp(
       }
     }
     // 这个 Agent 在房间里正常完成了一次任务：它更早留下的异常多半已经过时，自动收起
-    if (invocation.status === "completed") afterEmit(() => supersedeStale(invocation.roomId));
+    if (invocation.status === "completed") {
+      if (localAgents) failover.succeeded(invocation);
+      afterEmit(() => supersedeStale(invocation.roomId));
+    }
+    if (transfer) {
+      const { agent, notice, queued, message } = transfer;
+      if (invocation.status === "timed_out") {
+        const previous = onlineAgent(invocation.roomId, invocation.agentName);
+        if (previous) send(previous.socket, { type: "agent.cancel", messageId: message.id });
+      }
+      publishMessage(agent, notice);
+      emitInvocation(queued);
+      deliverMention(message, agent);
+    }
     // 任务结果和需要人处理的状态推到房主的 IM（失败、被拦下这些往往没有对应的聊天消息）
     imHub.onInvocationUpdated(invocation);
     scheduleKeepAwake();
@@ -4499,7 +4557,7 @@ async function configureApp(
   }
 
   function isTerminal(invocation: Invocation): boolean {
-    return TERMINAL_INVOCATION_STATUSES.includes(invocation.status);
+    return TERMINAL_INVOCATION_STATUSES.includes(invocation.status) || !!invocation.failoverTo;
   }
 
   function deliverMention(
@@ -4536,11 +4594,15 @@ async function configureApp(
       );
       return;
     }
+    const handoff = invocation && failover.handoff(invocation);
+    if (handoff && (!target.localLaunchId || !target.features?.includes(AGENT_FEATURES.failover)))
+      return;
     const laneKey = invocation?.laneKey;
     const lead = invocation?.lead ?? legacyLeadDispatch(message, agent);
     send(target.socket, {
       type: "agent.mentioned",
       message,
+      ...(handoff ? { failover: handoff } : {}),
       ...(invocation ? { attempt: invocation.attempts } : {}),
       ...(laneKey ? { laneKey } : {}),
       latestSeq: database.latestSeq(message.roomId),
@@ -4781,7 +4843,7 @@ async function configureApp(
     if (!reply.parentMessageId) return true;
     const invocation = database.getInvocationFor(reply.parentMessageId, agent.id);
     if (!invocation) return true;
-    if (invocation.status === "cancelled") return false;
+    if (invocation.status === "cancelled" || invocation.failoverTo) return false;
     if (options.inferredParent) return invocation.status !== "cancelling";
     if (isTerminal(invocation)) return true;
     // 提过问的调用等人回答才算结束；这一轮的回复只记下来，不把它推进到完成
@@ -6069,7 +6131,7 @@ async function configureApp(
     draft: MailDraft,
     sessionScope?: string,
   ): Promise<{ questionMessageId: string; expiresAt: string }> {
-    const { parent } = mailTask(agent, sessionScope);
+    const { parent, invocation } = mailTask(agent, sessionScope);
     for (const [field, value] of [
       [serverText("mail.field.to"), [...draft.to, ...(draft.cc ?? [])].join(" ")],
       [serverText("mail.field.subject"), draft.subject],
@@ -6082,6 +6144,7 @@ async function configureApp(
         );
       }
     }
+    markExternalAction(invocation);
     // 回复哪封：先读出原邮件的主题写进申请里，id 不对当场报错；主题没有「Re:」就补上，批准时看到的就是发出去的
     const original = draft.replyTo ? await mailHub.read(mailbox, { id: draft.replyTo }) : undefined;
     if (original) draft = { ...draft, subject: replySubject(draft.subject) };
@@ -6998,6 +7061,14 @@ async function configureApp(
       if (error instanceof HiveError && error.code === "OWNER_ONLY")
         throw new HiveError("OWNER_ONLY", serverText("error.imGroupPost.ownerTaskOnly"));
       throw error;
+    }
+  }
+
+  /** MCP 先于群投递、邮件审批记下副作用，覆盖未提供工具参数的运行时；同一执行批次一起保护。 */
+  function markExternalAction(invocation: Invocation): void {
+    for (const item of turnOf(invocation)) {
+      if (!item.irreversibleSideEffect)
+        emitInvocation(database.updateInvocation(item.id, { irreversibleSideEffect: true }));
     }
   }
 
@@ -8217,13 +8288,26 @@ async function configureApp(
       invocation.status === "cancelled" ||
       // 旧版按转交深度拦下的（hop_limit）也能直接重试：深度上限已经取消，重试不会再被拦
       invocation.status === "blocked";
-    if (!retryable) {
+    if (!retryable || invocation.failoverTo) {
       throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.invocation.notRetryable"));
     }
     const agent = database.getParticipant(invocation.agentId);
     if (!message || message.deletedAt || !agent || agent.roomBlocked) {
       throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.invocation.triggerGone"));
     }
+    const target = onlineAgent(agent.roomId, agent.username);
+    if (
+      target &&
+      failover.handoff(invocation) &&
+      !failover.canReconnect(
+        agent.roomId,
+        agent.username,
+        database.getParticipantManagedAgentId(agent.id),
+        target.features,
+        invocation.id,
+      )
+    )
+      throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.failover.required"));
     emitInvocation(
       resetForRedelivery(
         invocation,
@@ -8489,6 +8573,12 @@ async function configureApp(
       }
       invocation = database.createInvocation({ message, agent, status: "queued" }).invocation;
     }
+    if (
+      report.irreversibleSideEffect &&
+      !invocation.irreversibleSideEffect &&
+      !isTerminal(invocation)
+    )
+      invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
     // 检出后断线时，带轮次的终态补报也能还原实际版本。
     if (report.gitHead && !invocation.gitHead && report.gitHead === invocation.gitHandoff?.sha) {
       invocation = database.updateInvocation(invocation.id, { gitHead: report.gitHead });
@@ -8566,8 +8656,18 @@ async function configureApp(
       );
       return;
     }
+    // 终态写入会清理待发提问和停止标记，先检查本轮能否交接。
+    const canTransfer =
+      (report.status === "failed" || report.status === "uncertain") &&
+      !invocation.resolution &&
+      invocation.status !== "waiting_human" &&
+      invocation.status !== "cancelling" &&
+      !invocation.detailText?.key.startsWith("invocation.stopUnconfirmed") &&
+      (report.attempt !== undefined || invocation.attempts === 1) &&
+      !database.questionStopped(invocation) &&
+      !database.deferredQuestion(invocation);
     if (report.status === "uncertain") {
-      if (isTerminal(invocation)) return;
+      if (isTerminal(invocation) || invocation.resolution?.kind === "dismissed") return;
       // 停止中收到结果未知：Agent 这边的回合已经结束（Claude 只能确认主进程停了），不再占着「停止中」
       // 等 10 分钟超时；改为结果未知，照样不允许直接重试，要人核对后再决定
       const stopping = invocation.status === "cancelling";
@@ -8585,8 +8685,10 @@ async function configureApp(
                 },
               )
             : (reportDetail(report) ?? serverText("invocation.unknownNoReplay")),
+          failure: report.failure,
           progress: null,
         }),
+        canTransfer && report.settled === true,
       );
       if (recalled) {
         for (const dismissed of database.dismissInvocations(
@@ -8684,6 +8786,7 @@ async function configureApp(
             serverText("bridge.worktreeCleaned", { path: cleaned.path }),
           )
         : finished,
+      canTransfer && finished.status === "failed",
     );
   }
 
@@ -8776,7 +8879,16 @@ async function configureApp(
     }
     supersedeStale();
     for (const invocation of database.listStaleInvocations(options.now?.() ?? Date.now())) {
-      if (invocation.status === "running") {
+      const online = onlineAgent(invocation.roomId, invocation.agentName);
+      if (invocation.status === "queued" && !online) {
+        if (
+          sweptAt < staleGraceUntil ||
+          clock() - Date.parse(invocation.updatedAt) < LIMITS.invocationStaleMs ||
+          !failover.lostQueue(invocation)
+        )
+          continue;
+      }
+      if (invocation.status === "running" || invocation.receivedAt) {
         if (sweptAt < staleGraceUntil) continue;
         emitInvocation(
           database.updateInvocation(invocation.id, {
@@ -8785,16 +8897,15 @@ async function configureApp(
               minutes: Math.round(LIMITS.invocationStaleMs / 60_000),
             }),
           }),
+          !online,
         );
         continue;
       }
-      // 只有 Agent 在线却迟迟不确认才算异常；离线时排队等待它上线是正常的
-      if (!onlineAgent(invocation.roomId, invocation.agentName)) continue;
       // 从没确认收到 = 一定还没开工，重新派发是安全的：先补发一次（连接抖动、事件丢失都能接上），
       // 补发后仍不确认才判为结果未知
       const message = database.getMessage(invocation.messageId);
       const agent = database.getParticipant(invocation.agentId);
-      if (invocation.detailText?.key !== "invocation.redelivered" && message && agent) {
+      if (online && invocation.detailText?.key !== "invocation.redelivered" && message && agent) {
         emitInvocation(
           database.updateInvocation(invocation.id, {
             detail: serverText("invocation.redelivered"),
@@ -8808,6 +8919,7 @@ async function configureApp(
           status: "timed_out",
           detail: serverText("invocation.unacknowledged"),
         }),
+        true,
       );
     }
   }
@@ -11616,7 +11728,7 @@ async function configureApp(
         // 这时仍按这个 Agent 自己的调用照常回目录，不能因为其中一条已结束就让整轮变成结果未知
         const closed =
           invocation?.status === "timed_out"
-            ? invocation.resolution?.kind === "dismissed"
+            ? invocation.resolution?.kind === "dismissed" || invocation.failoverTo
             : Boolean(invocation?.resolution);
         if (
           !invocation ||
@@ -11891,9 +12003,7 @@ async function configureApp(
         )
           throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
         // 发进群：先核对是房主本人发起的任务、房间有现在能发的群，不行就整条都不发（房间里也不出现）
-        const requester = toImGroup
-          ? imGroupPostTask(participant, requestedScope).requester
-          : undefined;
+        const post = toImGroup ? imGroupPostTask(participant, requestedScope) : undefined;
         if (toImGroup) imHub.checkGroupPost(participant.roomId);
         // 重试同一条（同一个 clientMessageId）直接用已发的那条，不再复制附件
         const sent = database.findMessageByClientId(participant.id, input.clientMessageId);
@@ -11934,10 +12044,11 @@ async function configureApp(
             { inferredParent: Boolean(parent), forward },
           ).message;
         }
-        if (!requester) return { message };
+        if (!post) return { message };
+        markExternalAction(post.invocation);
         const imGroups = await imHub.postToGroups(message, {
           agent: participant.username,
-          requester: requester.username,
+          requester: post.requester.username,
         });
         return { message, imGroups };
       },
@@ -13597,6 +13708,22 @@ async function configureApp(
           if (message && legacyLeadDispatch(message, participant)) invocation.lead = true;
         }
       }
+      if (
+        agent &&
+        connection.localLaunchId &&
+        connection.features?.includes(AGENT_FEATURES.failover)
+      ) {
+        for (const item of invocations) {
+          if (
+            item.messageRecalled ||
+            item.resolution ||
+            !["queued", "running", "timed_out"].includes(item.status)
+          )
+            continue;
+          const handoff = failover.handoff(item);
+          if (handoff) item.failover = handoff;
+        }
+      }
       // 访客看不了工作区时，成员里 Agent 的工作目录不给（mac-book #1782）
       const visible = hidesWorkspace(connection.principal, roomId)
         ? participantWithoutWorkspace
@@ -13949,6 +14076,18 @@ async function configureApp(
             event.localLaunchId
               ? database.matchLocalLaunch(event.username, event.provider, event.localLaunchId)
               : undefined;
+          if (
+            event.participantType === "agent" &&
+            !failover.canReconnect(event.roomId, event.username, managedAgentId, event.features)
+          ) {
+            send(socket, {
+              type: "error",
+              code: "FAILOVER_REQUIRED",
+              ...wsText(serverText("error.failover.required")),
+            });
+            socket.close(1008, "Verified local Bridge required");
+            return;
+          }
           const participant =
             existingParticipant ??
             database.upsertParticipant({
@@ -14589,8 +14728,9 @@ async function configureApp(
         if (participant.type === "agent" && event.requireActiveParent && event.parentMessageId) {
           const invocation = database.getInvocationFor(event.parentMessageId, participant.id);
           if (
-            event.parentAttempt !== undefined &&
-            event.parentAttempt !== (invocation?.attempts ?? 1)
+            invocation?.failoverTo ||
+            (event.parentAttempt !== undefined &&
+              event.parentAttempt !== (invocation?.attempts ?? 1))
           )
             throw new HiveError("REPLY_SUPERSEDED", serverText("error.message.replySuperseded"));
           if (invocation?.status === "cancelling" || invocation?.status === "cancelled")

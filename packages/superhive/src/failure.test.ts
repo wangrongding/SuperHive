@@ -895,6 +895,33 @@ describe("failure taxonomy: real runtime samples", () => {
   );
 });
 
+describe("Codex workspace routing", () => {
+  const timeout = "workspace routing discovery timed out";
+  it.each(["", "error running remote compact task: ", "failed to run remote compaction task: "])(
+    "recognizes the routing timeout with prefix %s",
+    (prefix) => {
+      for (const stream of ["", "stream disconnected before completion: "]) {
+        const message = prefix + stream + timeout;
+        expect(classifyCodex({ message })).toBe("network");
+        expect(classifyCodex({ message, codexErrorInfo: { responseStreamDisconnected: {} } })).toBe(
+          "network",
+        );
+        expect(
+          classifyCodex({
+            message,
+            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+          }),
+        ).toBe("auth");
+        expect(classifyCodex({ message, additionalDetails: "usage limit reached" })).toBe("quota");
+      }
+    },
+  );
+  it("does not promote unrelated error text", () => {
+    expect(classifyCodex({ message: "command output: " + timeout })).toBe("unknown");
+    expect(classifyCodex({ message: timeout + " while running tests" })).toBe("unknown");
+  });
+});
+
 describe("failure taxonomy: production log samples", () => {
   it.each<[string, FailureKind]>([
     // Claude Code 经模型网关：渠道轮完都限流（自动继续两档）

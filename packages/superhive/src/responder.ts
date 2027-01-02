@@ -264,10 +264,16 @@ export function classifiedFailure(
  */
 export class AgentExecutionUncertainError extends Error {
   readonly settled: boolean;
-  constructor(message: string, options?: ErrorOptions & { settled?: boolean }) {
+  /** 进程退出前确认没开始工具。原会话仍锁住，服务端可以另派。 */
+  readonly exitedBeforeTools: boolean;
+  constructor(
+    message: string,
+    options?: ErrorOptions & { settled?: boolean; exitedBeforeTools?: boolean },
+  ) {
     super(message, options);
     this.name = "AgentExecutionUncertainError";
     this.settled = options?.settled ?? false;
+    this.exitedBeforeTools = options?.exitedBeforeTools ?? false;
   }
 }
 

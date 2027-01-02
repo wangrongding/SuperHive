@@ -569,6 +569,7 @@ export const AGENT_FEATURES = {
   roomSessions: "room-sessions",
   concurrentSessions: "concurrent-sessions",
   activeTurn: "active-turn",
+  failover: "agent-failover",
   quotaRefresh: "quota-refresh",
   quotaPools: "quota-pools",
   mcpToolStats: "mcp-tool-stats",
@@ -962,7 +963,23 @@ export type UsageSummary = z.infer<typeof usageSummarySchema>;
 
 export type RuntimeObservation = z.infer<typeof runtimeObservationSchema>;
 
+/** 仅对承接任务的本机 Bridge 下发，包含工具类别与工作区提示，不含命令、参数或原始错误。 */
+export const failoverHandoffSchema = z.object({
+  from: z.string().max(64),
+  reason: z.string().max(64),
+  hop: z.number().int().min(1).max(2),
+  steps: z.string().max(300),
+  workspace: z.string().max(4096).optional(),
+  branch: z.string().max(256).optional(),
+  access: z.enum(["read-only", "workspace", "full"]),
+});
+export type FailoverHandoff = z.infer<typeof failoverHandoffSchema>;
+
 export const invocationSchema = z.object({
+  /** 原调用已交接到的新调用 ID。 */
+  failoverTo: z.string().uuid().optional(),
+  failover: failoverHandoffSchema.optional(),
+  irreversibleSideEffect: z.boolean().optional(),
   sessionId: z.string().uuid().optional(),
   gitHandoff: gitHandoffSchema.optional(),
   gitHead: gitShaSchema.optional(),
@@ -1517,6 +1534,10 @@ export const agentToolsEventSchema = z.object({
 
 export const invocationReportEventSchema = z.object({
   type: z.literal("invocation.report"),
+  /** 出现不可自动重放的操作。中途即可上报，终态和重连补报也带上。 */
+  irreversibleSideEffect: z.boolean().optional(),
+  /** 结果未知，但已确认这轮执行结束。 */
+  settled: z.boolean().optional(),
   gitHead: gitShaSchema.optional(),
   messageId: z.string().uuid(),
   /** 派发时的 Invocation.attempts。人点重试后消息 ID 不变，旧轮只能补账。 */
@@ -1738,6 +1759,7 @@ export const attachmentsPrunedEventSchema = z.object({
 });
 export const agentMentionedEventSchema = z.object({
   type: z.literal("agent.mentioned"),
+  failover: failoverHandoffSchema.optional(),
   message: chatMessageSchema,
   attempt: z.number().int().positive().optional(),
   latestSeq: z.number().int().nonnegative(),

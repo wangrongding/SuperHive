@@ -43,7 +43,7 @@ import {
   type AgentReplyInput,
   type AgentResponder,
 } from "./responder.js";
-import { claudeToolSummary, ThinkingTrace } from "./trace.js";
+import { claudeToolSummary, hiveMessageTrace, ThinkingTrace } from "./trace.js";
 import { headerQuota, quotaReporter } from "./quota.js";
 import { UsageAccumulator } from "./usage.js";
 
@@ -1636,11 +1636,7 @@ export class PiResponder implements AgentResponder {
             kind: "tool",
             tool: category,
             name: event.toolName,
-            ...(kind === "hive" &&
-            event.toolName === `${HIVE_TOOL_PREFIX}hive_message_send` &&
-            args.progress === true
-              ? { hiveProgress: true as const }
-              : {}),
+            ...(kind === "hive" ? hiveMessageTrace(event.toolName, args) : {}),
             summary,
             status: "running",
             startedAt: new Date().toISOString(),

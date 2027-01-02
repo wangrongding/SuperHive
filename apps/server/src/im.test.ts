@@ -4903,6 +4903,12 @@ describe("IM 推送档位", () => {
       expect(result.isError).toBeFalsy();
       expect(result.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
       expect(result.structuredContent!.imGroupNote).toContain("已发进群「飞书群」");
+      await helper.next(
+        (e) =>
+          e.type === "invocation.updated" &&
+          e.invocation.messageId === trigger.id &&
+          e.invocation.irreversibleSideEffect === true,
+      );
       // 房间里这条带着截图（另记的附件，名字一样）
       const message = result.structuredContent!.message as ChatMessage;
       expect(message.attachments!.map((item) => item.name)).toEqual(pngs(6).map(([name]) => name));

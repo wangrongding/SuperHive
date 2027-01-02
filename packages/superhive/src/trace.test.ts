@@ -6,6 +6,7 @@ import {
   isMutatingStep,
   isHandoffSafeStep,
   isHiveProgress,
+  hiveMessageTrace,
   redactTrace,
   sanitizeTraceStep,
   THINKING_TEXT_STEPS_MAX,
@@ -126,6 +127,22 @@ describe("isMutatingStep", () => {
     summary,
     ...(name ? { name } : {}),
     startedAt: new Date().toISOString(),
+  });
+  it("keeps group delivery out of public traces and replay, even if progress was set", () => {
+    const name = "mcp__hive__hive_message_send";
+    const group = {
+      ...step("collaboration", "group", name),
+      ...hiveMessageTrace(name, '{"toImGroup":true,"progress":true}'),
+    };
+    expect(group.hiveGroupSend).toBe(true);
+    expect(group.hiveProgress).toBeUndefined();
+    expect(isIrreversibleStep(group)).toBe(true);
+    expect(isHandoffSafeStep(group)).toBe(false);
+    expect(sanitizeTraceStep(group)).not.toHaveProperty("hiveGroupSend");
+    expect(hiveMessageTrace(name, { toImGroup: false, progress: true })).toEqual({
+      hiveProgress: true,
+    });
+    expect(hiveMessageTrace("other.hive_message_send", { toImGroup: true })).toEqual({});
   });
   it("allows preparation handoff without making its side effects replayable", () => {
     for (const name of ["hive.hive_worktree_create", "mcp__hive__hive_board_update"]) {

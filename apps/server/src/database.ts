@@ -263,6 +263,8 @@ type RoomRow = {
 };
 
 type InvocationRow = {
+  irreversible_side_effect?: number | null;
+  failover_to?: string | null;
   session_id?: string | null;
   id: string;
   room_id: string;
@@ -383,6 +385,7 @@ export const CONTINUATION_READY_STATUSES: readonly InvocationStatus[] = [
 ];
 
 export type InvocationPatch = {
+  irreversibleSideEffect?: true;
   gitHead?: string | null;
   continuation?: "pending";
   status?: InvocationStatus;
@@ -730,6 +733,8 @@ function mapInvocation(row: InvocationRow): Invocation {
   const usage = parseUsage(row.usage);
   return {
     ...(runtime ? { runtime } : {}),
+    ...(row.irreversible_side_effect ? { irreversibleSideEffect: true } : {}),
+    ...(row.failover_to ? { failoverTo: row.failover_to } : {}),
     ...(usage ? { usage } : {}),
     id: row.id,
     roomId: row.room_id,
@@ -755,7 +760,7 @@ function mapInvocation(row: InvocationRow): Invocation {
     ...(row.detail && parseText(row.detail_text)
       ? { detailText: parseText(row.detail_text)! }
       : {}),
-    ...(row.detail && failureKindSchema.safeParse(row.failure).success
+    ...(row.failure && failureKindSchema.safeParse(row.failure).success
       ? { failure: failureKindSchema.parse(row.failure) }
       : {}),
     ...(row.progress ? { progress: row.progress } : {}),
@@ -1342,6 +1347,14 @@ export class HiveDatabase {
       this.db.exec("ALTER TABLE invocations ADD COLUMN parent_invocation_id TEXT");
       this.db.exec("ALTER TABLE invocations ADD COLUMN continuation TEXT");
     }
+    if (!invocationColumns.some((column) => column.name === "irreversible_side_effect"))
+      this.db.exec("ALTER TABLE invocations ADD COLUMN irreversible_side_effect INTEGER");
+    // 转交后原调用不可重开。即使另一连接已经读过旧状态，迟到的结果也不能把它改回失败或执行中。
+    if (!invocationColumns.some((column) => column.name === "failover_to"))
+      this.db.exec("ALTER TABLE invocations ADD COLUMN failover_to TEXT");
+    // 交接摘要只下发给接手的本机 Bridge，不进公开的 mapInvocation。
+    if (!invocationColumns.some((column) => column.name === "failover_handoff"))
+      this.db.exec("ALTER TABLE invocations ADD COLUMN failover_handoff TEXT");
     if (!invocationColumns.some((column) => column.name === "git_handoff")) {
       this.db.exec("ALTER TABLE invocations ADD COLUMN git_handoff TEXT");
     }
@@ -3760,6 +3773,7 @@ export class HiveDatabase {
   updateInvocation(id: string, patch: InvocationPatch): Invocation {
     const columns: Record<Exclude<keyof InvocationPatch, "failure">, string> = {
       status: "status",
+      irreversibleSideEffect: "irreversible_side_effect",
       blockReason: "block_reason",
       detail: "detail",
       progress: "progress",
@@ -3812,10 +3826,18 @@ export class HiveDatabase {
         continue;
       }
       assignments.push(`${column} = ?`);
-      values.push(key === "runtime" && patch.runtime ? JSON.stringify(patch.runtime) : patch[key]);
+      values.push(
+        key === "irreversibleSideEffect"
+          ? 1
+          : key === "runtime" && patch.runtime
+            ? JSON.stringify(patch.runtime)
+            : patch[key],
+      );
     }
     this.db
-      .prepare(`UPDATE invocations SET ${assignments.join(", ")} WHERE id = ?`)
+      .prepare(
+        `UPDATE invocations SET ${assignments.join(", ")} WHERE id = ? AND failover_to IS NULL`,
+      )
       .run(...values, id);
     const invocation = this.getInvocation(id);
     if (!invocation)
@@ -4187,9 +4209,11 @@ export class HiveDatabase {
       .prepare(
         `SELECT * FROM invocations
          WHERE (status = 'running' AND updated_at < ?)
-            OR (status = 'queued' AND received_at IS NULL AND updated_at < ?)`,
+            OR (status = 'queued' AND received_at IS NULL AND updated_at < ?)
+            OR (status = 'queued' AND received_at IS NOT NULL AND updated_at < ?
+                AND agent_id IN (SELECT id FROM participants WHERE status = 'offline' AND managed_agent_id IS NOT NULL))`,
       )
-      .all(staleRunning, unacknowledged) as InvocationRow[];
+      .all(staleRunning, unacknowledged, staleRunning) as InvocationRow[];
     return rows.map(mapInvocation);
   }
 

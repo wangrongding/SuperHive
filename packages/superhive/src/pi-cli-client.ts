@@ -38,7 +38,7 @@ import {
 } from "./responder.js";
 import { appendTail, stderrHeadline } from "./runtime-stderr.js";
 import { trackRuntimeProcess } from "./runtime-processes.js";
-import { claudeToolSummary, ThinkingTrace } from "./trace.js";
+import { claudeToolSummary, hiveMessageTrace, ThinkingTrace } from "./trace.js";
 import { UsageAccumulator } from "./usage.js";
 import { commandFor } from "./windows-command.js";
 import type { ModelEntry } from "./models-command.js";
@@ -1379,9 +1379,7 @@ export class PiCliResponder implements AgentResponder {
             kind: "tool",
             tool: category,
             name,
-            ...(kind === "hive" && name === "mcp__hive__hive_message_send" && args.progress === true
-              ? { hiveProgress: true as const }
-              : {}),
+            ...(kind === "hive" ? hiveMessageTrace(name, args) : {}),
             summary,
             status: "running",
             startedAt: new Date().toISOString(),

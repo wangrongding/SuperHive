@@ -59,6 +59,7 @@ export function traceText(value: string): string {
 export function sanitizeTraceStep(step: TraceStep): TraceStep {
   const reported = { ...step };
   delete reported.hiveProgress;
+  delete reported.hiveGroupSend;
   return {
     ...reported,
     id: step.id.slice(0, 120),
@@ -469,24 +470,31 @@ function hiveToolName(name: string): string {
   return name.replace(/^mcp__hive__/, "").replace(/^hive\./, "");
 }
 
-export function isHiveProgress(name: string, input: unknown): boolean {
-  if (hiveToolName(name) !== "hive_message_send") return false;
+/** 只记群投递意图，不把工具参数带进执行过程。即使同时传了 progress 也要优先拦截。 */
+export function hiveMessageTrace(
+  name: string,
+  input: unknown,
+): Pick<TraceStep, "hiveProgress" | "hiveGroupSend"> {
+  if (hiveToolName(name) !== "hive_message_send") return {};
   if (typeof input === "string") {
     try {
       input = JSON.parse(input);
     } catch {
-      return false;
+      return {};
     }
   }
-  return (
-    input !== null &&
-    typeof input === "object" &&
-    !Array.isArray(input) &&
-    (input as Record<string, unknown>).progress === true
-  );
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const { progress, toImGroup } = input as Record<string, unknown>;
+  if (toImGroup !== undefined && toImGroup !== false) return { hiveGroupSend: true };
+  return progress === true ? { hiveProgress: true } : {};
+}
+
+export function isHiveProgress(name: string, input: unknown): boolean {
+  return hiveMessageTrace(name, input).hiveProgress === true;
 }
 
 export function isHandoffSafeStep(step: TraceStep): boolean {
+  if (step.hiveGroupSend) return false;
   if (!isMutatingStep(step)) return true;
   if (step.tool !== "collaboration") return false;
   const name = hiveToolName(step.name ?? "");
@@ -499,15 +507,14 @@ export function isHandoffSafeStep(step: TraceStep): boolean {
 
 /**
  * 做过就撤不回、重做一遍会重复生效的对外操作：推代码、发包、部署、数据库迁移、往外发消息或写请求。
- * 只用来决定「中断时这一步正在跑、不知道做没做完」要不要先问人，不决定成败
+ * 对外投递即使工具报告成功也不能自动重放（多个群可能只有一部分成功）。
  */
 export function isIrreversibleStep(step: TraceStep): boolean {
   if (step.kind !== "tool") return false;
   // 非命令类工具（MCP 等）：名字里带 send / post / publish / create 的一律按撤不回处理
   if (step.tool !== "command") {
     const name = (step.name ?? "").replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
-    // hive_message_send 带幂等键，重复调用不会多发
-    if (/hive_message_send$/.test(step.name ?? "")) return false;
+    if (hiveToolName(step.name ?? "") === "hive_message_send") return !!step.hiveGroupSend;
     return /send|post|publish|create|invoke|ask_human|deploy/i.test(name);
   }
   const text = step.summary ?? "";

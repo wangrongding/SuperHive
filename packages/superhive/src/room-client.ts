@@ -124,7 +124,9 @@ export type RoomClientHandlers = {
     /** 服务端标的这条提及落在哪一道会话（Invocation.laneKey）；老服务端没有 */
     laneKey?: string,
     attempt?: number,
+    failover?: Invocation["failover"],
   ) => void;
+  onSideEffect?: (invocation: Invocation) => void;
   onCancel?: (messageId: string, turn?: string[]) => void;
   /** 人批了 / 拒了执行中申请的权限；提问（带 choices / text）的答案在 answer 里 */
   onApprovalDecision?: (
@@ -281,6 +283,8 @@ export class RoomClient {
       (this.serverConfirmsReports ? 1 : undefined);
     if (attempt !== undefined) event.attempt = attempt;
     const previous = this.outbox.get(event.messageId);
+    if (previous?.irreversibleSideEffect && (previous.attempt ?? 1) === (event.attempt ?? 1))
+      event.irreversibleSideEffect = true;
     if (previous && terminal(previous)) {
       // 同轮的迟到心跳、停止询问都不能冲掉已知终态。新派发的重试不受旧回报阻塞。
       if ((event.attempt ?? 1) <= (previous.attempt ?? 1)) return;
@@ -743,6 +747,7 @@ export class RoomClient {
       return;
     }
     if (event.type === "invocation.updated") {
+      if (event.invocation.irreversibleSideEffect) this.handlers.onSideEffect?.(event.invocation);
       this.trackLegacyDispatch(event.invocation);
       return;
     }
@@ -766,6 +771,7 @@ export class RoomClient {
         event.effort,
         event.laneKey,
         attempt,
+        ...(event.failover ? [event.failover] : []),
       );
       return;
     }
