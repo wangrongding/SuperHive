@@ -670,7 +670,7 @@ describe("彻底删除房间", () => {
       randomUUID(),
       now,
     );
-    for (const status of ["pending", "approved"])
+    for (const status of ["pending", "ignored", "approved"])
       insert(
         `INSERT INTO rule_proposals(id, room_id, agent_name, text, reason, status, created_at)
          VALUES(?, 'scratch', 'worker', ?, 'r', ?, ?)`,

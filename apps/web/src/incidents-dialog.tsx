@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   IncidentDispatchSettings,
   IncidentsEmpty,
@@ -49,8 +49,16 @@ export function IncidentsDialog({
   onFeedback?: (incident: Incident, contribute?: boolean) => void;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const located = useRef<string>(undefined);
   const { data, error, refresh } = incidents;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [decisionError, setDecisionError] = useState<string>();
+
+  // 操作按钮被本窗口或另一窗口移除时，Esc、Tab 仍应留在弹窗内。
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) dialogRef.current?.focus({ preventScroll: true });
+  }, [data]);
 
   useEffect(() => {
     // 打开时拉一次最新的，不只靠推送
@@ -58,11 +66,18 @@ export function IncidentsDialog({
   }, [refresh]);
 
   useEffect(() => {
-    if (!focusId || tab !== "incidents") return;
+    if (!focusId || tab !== "incidents") {
+      located.current = undefined;
+      return;
+    }
+    if (located.current === focusId) return;
     const row = bodyRef.current?.querySelector<HTMLElement>(
-      `[data-incident-id="${CSS.escape(focusId)}"]`,
+      `[data-incident-id="${CSS.escape(focusId)}"]:not(.incident-proposal.ignored)`,
     );
-    row?.scrollIntoView?.({ block: "center" });
+    if (row) {
+      located.current = focusId;
+      row.scrollIntoView?.({ block: "center" });
+    }
   }, [focusId, tab, data]);
 
   const slowCount = slowOps.operations.length;
@@ -75,7 +90,17 @@ export function IncidentsDialog({
     <AppDialog
       size="xl"
       className="incidents-dialog"
+      dialogRef={dialogRef}
+      tabThroughButtons
       title={t("故障")}
+      toolbar={
+        tab === "incidents" &&
+        decisionError && (
+          <span role="alert" className="settings-note error">
+            {decisionError}
+          </span>
+        )
+      }
       tools={
         <div className="activity-filter" role="tablist" aria-label={t("故障分类")}>
           {tabs.map((item) => (
@@ -156,7 +181,14 @@ export function IncidentsDialog({
               data={data}
               focusId={focusId}
               onAction={incidents.act}
-              onDecide={incidents.decide}
+              onDecide={async (id, decision) => {
+                setDecisionError(undefined);
+                try {
+                  await incidents.decide(id, decision);
+                } catch (reason) {
+                  setDecisionError(reason instanceof Error ? reason.message : String(reason));
+                }
+              }}
               onFeedback={onFeedback}
             />
           ) : (

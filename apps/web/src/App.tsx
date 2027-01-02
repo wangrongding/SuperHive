@@ -4870,7 +4870,23 @@ export function App({
           onTab={(tab) => setIncidentsView({ tab })}
           onClose={() => {
             setIncidentsView(undefined);
-            panelTrigger(incidentsTriggerRef.current)?.focus();
+            returnFocus(panelTrigger(incidentsTriggerRef.current));
+            // 忽略后原提醒可能已消失，窄屏的侧栏也会收起。先让弹窗归还焦点，再找可见入口。
+            window.requestAnimationFrame(() => {
+              if (document.activeElement !== document.body) return;
+              for (const selector of [
+                '.sidebar-tools [data-entry="incidents"]',
+                '.sidebar-tools [data-entry="more"]',
+                ".chat-header .mobile-only",
+                ".chat-header .rooms-toggle",
+              ]) {
+                const entry = document.querySelector<HTMLElement>(selector);
+                if (entry?.getClientRects().length) {
+                  returnFocus(entry);
+                  break;
+                }
+              }
+            });
           }}
         />
       )}

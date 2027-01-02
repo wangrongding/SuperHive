@@ -389,7 +389,8 @@ function desk(
   const dispatched: Sent[] = [];
   const notices: ServerText[] = [];
   const invocations = options.invocations ?? new Map<string, Invocation>();
-  const store = new IncidentStore(new Database(":memory:"), () => now);
+  const db = new Database(":memory:");
+  const store = new IncidentStore(db, () => now);
   let contains = options.contains ?? false;
   const deps: IncidentDeskDeps = {
     store,
@@ -415,6 +416,7 @@ function desk(
   const instance = new IncidentDesk(deps);
   return {
     desk: instance,
+    db,
     store,
     dispatched,
     notices,
@@ -633,6 +635,62 @@ describe("incident desk", () => {
     target.desk.decide(proposal.id, "retire", "local-owner");
     expect(target.desk.rulesAddendum()).toBe("");
   });
+
+  it("persists ignored proposals without applying them and clears the decision on restore", () => {
+    const target = desk();
+    const proposal = target.desk.propose(
+      { roomId: "build", agentName: "worker" },
+      "先测试",
+      "漏跑",
+    );
+    target.advance(1000);
+    const ignored = target.desk.decide(proposal.id, "ignore", "owner");
+    expect(ignored).toEqual({
+      ...proposal,
+      status: "ignored",
+      decidedAt: new Date(BASE + 1000).toISOString(),
+      decidedBy: "owner",
+    });
+    expect(target.desk.rulesAddendum()).toBe("");
+    const copy = new Database(target.db.serialize());
+    try {
+      const reopened = new IncidentStore(copy);
+      expect(reopened.proposals()).toEqual([ignored]);
+      expect(reopened.attentionCount()).toBe(0);
+    } finally {
+      copy.close();
+    }
+    for (const decision of ["approve", "reject", "retire", "ignore"] as const) {
+      expect(() => target.desk.decide(proposal.id, decision, "other")).toThrow(
+        expect.objectContaining({ code: "RULE_PROPOSAL_DECIDED" }),
+      );
+    }
+    expect(target.store.getProposal(proposal.id)).toEqual(ignored);
+    expect(target.desk.decide(proposal.id, "restore", "owner")).toStrictEqual(proposal);
+    expect(target.desk.rulesAddendum()).toBe("");
+    target.desk.decide(proposal.id, "approve", "owner");
+    expect(target.desk.rulesAddendum()).toContain("1. 先测试");
+  });
+
+  it.each(["approved", "retired", "rejected"] as const)(
+    "keeps %s rules out of ignore and restore",
+    (status) => {
+      const target = desk();
+      const { id } = target.desk.propose(
+        { roomId: "build", agentName: "worker" },
+        "先测试",
+        "漏跑",
+      );
+      target.desk.decide(id, status === "rejected" ? "reject" : "approve", "owner");
+      if (status === "retired") target.desk.decide(id, "retire", "owner");
+      for (const decision of ["ignore", "restore"] as const) {
+        expect(() => target.desk.decide(id, decision, "other")).toThrow(
+          expect.objectContaining({ code: "RULE_PROPOSAL_DECIDED" }),
+        );
+      }
+      expect(target.store.getProposal(id)?.status).toBe(status);
+    },
+  );
 
   it("lets the owner dispatch by hand below the threshold, but not external failures", () => {
     const target = desk({ settings: { autoDispatch: false } });
