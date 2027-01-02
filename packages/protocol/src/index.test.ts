@@ -564,6 +564,59 @@ describe("parseMentions 跳过代码", () => {
       "10. item\n    > @codex.\n\n@jade.".length,
     );
   });
+
+  it("引用容器懒续行缩进后显式 > 照常遮罩（非引用段与无 > 下一行不误遮），切换列表标记按新项重算缩进", () => {
+    // #30843 阻塞 1：引用续行经 Tab/空格缩进后仍带显式 > 时遮罩引用内提及（覆盖 LF/CRLF）
+    for (const eol of ["\n", "\r\n"]) {
+      const maskedCases = [
+        ["Check", "", "> quote", "\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", " \t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "10. > quote", "\t\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- item", "  > quote", "\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> - item", "\t> @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of maskedCases) {
+        expect(maskNonMentionText(text)).toHaveLength(text.length);
+        expect(parseMentions(text)).toEqual(["jade"]);
+      }
+      // 不在引用容器内的普通段落缩进 Tab + > 不被误遮
+      expect(parseMentions(["Check", "", "para", "\t> @codex.", "", "@jade."].join(eol))).toEqual([
+        "codex",
+        "jade",
+      ]);
+    }
+    // 既有产品契约：无 > 的下一行继续照常识别提及
+    expect(parseMentions(">@rd\n  > > @kimi\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("> 「原话\n@rd 看下」")).toEqual(["rd"]);
+
+    // #30843 阻塞 2：切换列表标记时结束旧容器并重算新项缩进，不再漏派正文提及
+    for (const eol of ["\n", "\r\n"]) {
+      const literalQuoteCases = [
+        ["Check", "", "- first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "* first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "+ first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "1. first", "100) second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "1) first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "2.   second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "para", "100. second", "    > @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of literalQuoteCases) {
+        expect(maskNonMentionText(text)).toHaveLength(text.length);
+        expect(parseMentions(text)).toEqual(["codex", "jade"]);
+      }
+      // 达到新项缩进列宽或仍在当前列表段落内时，> 为真引用块被遮罩
+      const realQuoteCases = [
+        ["Check", "", "- first", "100. second", "     > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "2.   second", "     > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "  para", "  2. second", "    > @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of realQuoteCases) {
+        expect(parseMentions(text)).toEqual(["jade"]);
+      }
+    }
+  });
 });
 
 describe("parseMentions 跳过引号和引用行", () => {

@@ -47,6 +47,18 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       "Check\n\n- first\n  1. one\n  2. ```text\n     @codex.\n     ```\n\n@jade.",
       "Title\n===\n    @codex.\n\n@jade.",
       "10. item\n    > @codex.\n    > @alice.\n\n@jade.",
+      "Check\n\n> quote\n\t> @codex.\n\n@jade.",
+      "Check\n\n> quote\n \t> @codex.\n\n@jade.",
+      "Check\n\n10. > quote\n\t\t> @codex.\n\n@jade.",
+      "Check\n\n> - item\n\t> @codex.\n\n@jade.",
+      "Check\n\npara\n\t> @codex.\n\n@jade.",
+      "Check\n\n- first\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\n1. first\n100) second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n2.   second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n2.   second\n     > @codex.\n\n@jade.",
+      "Check\n\n> quote\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\npara\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n  para\n  2. second\n    > @codex.\n\n@jade.",
       "",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
@@ -323,6 +335,204 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       ["10. 5 spaces indented first line", "10.     @codex.\n\n@jade."],
       ["unclosed backtick before >", "@bob `code\n> not code` @alice"],
     );
+
+    // #30843：引用容器懒续行缩进后显式 >（含 Tab/空格/列表内引用/引用内列表 + 非引用对照）与切换列表标记矩阵（76 组）
+    for (const eol of ["\n", "\r\n"]) {
+      const tag = eol === "\n" ? "LF" : "CRLF";
+      cases.push(
+        [`quote-tab>/${tag}`, ["Check", "", "> quote", "\t> @codex.", "", "@jade."].join(eol)],
+        [`quote-sp-tab>/${tag}`, ["Check", "", "> quote", " \t> @codex.", "", "@jade."].join(eol)],
+        [`quote-4sp>/${tag}`, ["Check", "", "> quote", "    > @codex.", "", "@jade."].join(eol)],
+        [
+          `10.-quote-tabtab>/${tag}`,
+          ["Check", "", "10. > quote", "\t\t> @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash-quote-tab>/${tag}`,
+          ["Check", "", "- item", "  > quote", "\t> @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.-quote-tabtab>/${tag}`,
+          ["Check", "", "1. item", "   > quote", "\t\t> @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `quote-dash-tab>/${tag}`,
+          ["Check", "", "> - item", "\t> @codex.", "", "@jade."].join(eol),
+        ],
+        [`quote-1.-tab>/${tag}`, ["Check", "", "> 1. item", "\t> @codex.", "", "@jade."].join(eol)],
+        [`para-tab>-no-quote/${tag}`, ["Check", "", "para", "\t> @codex.", "", "@jade."].join(eol)],
+        [
+          `dash-para-tab>-no-quote/${tag}`,
+          ["Check", "", "- para", "\t\t> @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->100.-4sp>/${tag}`,
+          ["Check", "", "- first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->100.-5sp>/${tag}`,
+          ["Check", "", "- first", "100. second", "     > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->100.-4sp-tilde/${tag}`,
+          [
+            "Check",
+            "",
+            "- first",
+            "100. second",
+            "    ~~~text",
+            "    @codex.",
+            "    ~~~",
+            "",
+            "@jade.",
+          ].join(eol),
+        ],
+        [
+          `star->100.-4sp>/${tag}`,
+          ["Check", "", "* first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `plus->100.-4sp>/${tag}`,
+          ["Check", "", "+ first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->100)-4sp>/${tag}`,
+          ["Check", "", "1. first", "100) second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1)->100.-4sp>/${tag}`,
+          ["Check", "", "1) first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->2.3sp-4sp>/${tag}`,
+          ["Check", "", "- first", "2.   second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->2.3sp-5sp>/${tag}`,
+          ["Check", "", "- first", "2.   second", "     > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->2.2sp-3sp>/${tag}`,
+          ["Check", "", "- first", "2.  second", "   > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->2.2sp-4sp>/${tag}`,
+          ["Check", "", "- first", "2.  second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->dash-2sp>/${tag}`,
+          ["Check", "", "1. first", "- second", "  > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->star-3sp-3sp>/${tag}`,
+          ["Check", "", "1. first", "*   second", "   > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->star-3sp-4sp>/${tag}`,
+          ["Check", "", "1. first", "*   second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `quote->100.-4sp>/${tag}`,
+          ["Check", "", "> quote", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `quote->100.-5sp>/${tag}`,
+          ["Check", "", "> quote", "100. second", "     > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `quote->empty-dash-2sp>/${tag}`,
+          ["Check", "", "> quote", "- ", "  > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->empty-star-2sp>/${tag}`,
+          ["Check", "", "- first", "* ", "  > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->empty-dash-2sp>/${tag}`,
+          ["Check", "", "1. first", "- ", "  > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `para->100.-4sp>/${tag}`,
+          ["Check", "", "para", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->2sp-para->2sp-2.-4sp>/${tag}`,
+          ["Check", "", "- first", "  para", "  2. second", "    > @codex.", "", "@jade."].join(
+            eol,
+          ),
+        ],
+        [
+          `nested-outer-switch/${tag}`,
+          ["Check", "", "- outer", "  - inner", "100. outer2", "    > @codex.", "", "@jade."].join(
+            eol,
+          ),
+        ],
+        [
+          `nested-inner-switch-6sp/${tag}`,
+          [
+            "Check",
+            "",
+            "- outer",
+            "  - inner",
+            "  100. inner2",
+            "      > @codex.",
+            "",
+            "@jade.",
+          ].join(eol),
+        ],
+        [
+          `nested-inner-switch-7sp/${tag}`,
+          [
+            "Check",
+            "",
+            "- outer",
+            "  - inner",
+            "  100. inner2",
+            "       > @codex.",
+            "",
+            "@jade.",
+          ].join(eol),
+        ],
+        [
+          `dash->100.-blank-4sp>/${tag}`,
+          ["Check", "", "- first", "100. second", "", "    > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `dash->100.-blank-5sp>/${tag}`,
+          ["Check", "", "- first", "100. second", "", "     > @codex.", "", "@jade."].join(eol),
+        ],
+        [
+          `1.->2)-blank-3sp-fence/${tag}`,
+          [
+            "Check",
+            "",
+            "1. first",
+            "2) @bob",
+            "",
+            "   ```text",
+            "   @codex.",
+            "   ```",
+            "",
+            "@jade.",
+          ].join(eol),
+        ],
+        [
+          `dash->2.-blank-2sp-fence/${tag}`,
+          [
+            "Check",
+            "",
+            "- first",
+            "2. @bob",
+            "",
+            "  ```text",
+            "  @codex.",
+            "  ```",
+            "",
+            "@jade.",
+          ].join(eol),
+        ],
+      );
+    }
 
     for (const [label, md] of cases) {
       expect(maskMarkdownCode(md), label).toBe(protocol.maskMarkdownCode(md));

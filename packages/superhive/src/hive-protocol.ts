@@ -491,10 +491,8 @@ export const ACTIVE_TURN_FEATURE = "active-turn";
 
 /* 与 @superhive/protocol 的 maskMarkdownCode / maskQuotePairs / maskQuotedText / parseMentions 保持一致 */
 type MarkdownLineCursor = { index: number; col: number; virtualSpaces: number };
-type ListMarkerKind = "-" | "+" | "*" | "." | ")";
 type MarkdownContainer =
-  | { kind: "list"; markerKind: ListMarkerKind; indent: number; emptyFirstLine: boolean }
-  | { kind: "blockquote" };
+  { kind: "list"; indent: number; emptyFirstLine: boolean } | { kind: "blockquote" };
 
 function skipMarkdownSpaces(
   line: string,
@@ -544,7 +542,6 @@ function isThematicBreak(rest: string): boolean {
 }
 
 type ParsedListMarker = {
-  kind: ListMarkerKind;
   isOrdered: boolean;
   startNumber: number;
   blank: boolean;
@@ -565,7 +562,6 @@ function parseListMarker(line: string, cursor: MarkdownLineCursor): ParsedListMa
   if (!listMatch) return null;
   const marker = listMatch[1]!;
   const isOrdered = marker.length > 1;
-  const kind = (isOrdered ? marker[marker.length - 1] : marker) as ListMarkerKind;
   const startNumber = isOrdered ? Number(marker.slice(0, -1)) : 0;
   const markerEndCol = probe.col + marker.length;
   const afterMarker: MarkdownLineCursor = {
@@ -583,14 +579,10 @@ function parseListMarker(line: string, cursor: MarkdownLineCursor): ParsedListMa
     skipMarkdownSpaces(line, afterMarker, padding);
     relIndent = afterMarker.col - containerStartCol;
   }
-  return { kind, isOrdered, startNumber, blank: after.blank, relIndent, afterMarker };
+  return { isOrdered, startNumber, blank: after.blank, relIndent, afterMarker };
 }
 
-function startsInterruptingBlock(
-  line: string,
-  cursor: MarkdownLineCursor,
-  siblingListKind?: ListMarkerKind,
-): boolean {
+function startsInterruptingBlock(line: string, cursor: MarkdownLineCursor): boolean {
   const info = peekMarkdownSpaces(line, cursor);
   if (info.blank || info.spaces > 3) return false;
   const probe: MarkdownLineCursor = { ...cursor };
@@ -601,12 +593,9 @@ function startsInterruptingBlock(
   if (isThematicBreak(rest)) return true;
   const open = /^(`{3,}|~{3,})(.*)$/.exec(rest);
   if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) return true;
-  const listItem = parseListMarker(line, cursor);
-  if (listItem) {
-    // 同级列表的后续项（含连续编号如 9.→10.、双空格、空项）必须优先识别为同级新项，而非懒续行
-    if (siblingListKind !== undefined && listItem.kind === siblingListKind) return true;
-    if (!listItem.blank && (!listItem.isOrdered || listItem.startNumber === 1)) return true;
-  }
+  // 仅在 matched < containers.length 时调用：与 ReactMarkdown/micromark 一致，
+  // 任意合法列表标记都会结束未匹配的旧容器并重算新项缩进；普通段落的编号/空项限制保留在容器循环中
+  if (parseListMarker(line, cursor)) return true;
   return false;
 }
 
@@ -658,17 +647,16 @@ function maskMarkdownBlocks(content: string, maskExplicitBlockquotes: boolean): 
         break;
       }
       if (peekMarkdownSpaces(line, cursor).blank) isBlank = true;
-      const unmatched = containers[matched];
-      const siblingListKind = unmatched?.kind === "list" ? unmatched.markerKind : undefined;
       if (matched < containers.length) {
-        // CommonMark 懒惰段落续行：未遇空行、未在围栏内且不开启新块/同级列表项时保留外层容器栈
-        if (
-          !isBlank &&
-          !fence &&
-          inParagraph &&
-          !startsInterruptingBlock(line, cursor, siblingListKind)
-        ) {
-          return maskExplicitBlockquotes && hasExplicitBlockquote
+        // CommonMark 懒惰段落续行：未遇空行、未在围栏内且不开启新块时保留外层容器栈；
+        // 若外层存在引用容器且缩进（含 Tab）后仍显式以 > 开头，按显式引用行遮罩（无 > 的下一行继续按既有契约放行）
+        if (!isBlank && !fence && inParagraph && !startsInterruptingBlock(line, cursor)) {
+          const probe: MarkdownLineCursor = { ...cursor };
+          skipMarkdownSpaces(line, probe);
+          const lazyExplicitBlockquote =
+            containers.some((container) => container.kind === "blockquote") &&
+            line[probe.index] === ">";
+          return maskExplicitBlockquotes && (hasExplicitBlockquote || lazyExplicitBlockquote)
             ? " ".repeat(rawLine.length)
             : rawLine;
         }
@@ -730,7 +718,6 @@ function maskMarkdownBlocks(content: string, maskExplicitBlockquotes: boolean): 
           cursor.virtualSpaces = listItem.afterMarker.virtualSpaces;
           containers.push({
             kind: "list",
-            markerKind: listItem.kind,
             indent: listItem.relIndent,
             emptyFirstLine: listItem.blank,
           });

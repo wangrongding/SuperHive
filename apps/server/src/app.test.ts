@@ -6574,6 +6574,149 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     void codex;
   });
 
+  it("引用容器懒续行 Tab/> 不多派 codex，切换列表标记后不足缩进的 > 照常派发 codex（委派与直发一致）", async () => {
+    const { app, port, join } = await startRoom();
+    const { peer: alice } = await join("alice", "human");
+    const { peer: planner } = await join("planner", "agent");
+    const { peer: target } = await join("target", "agent");
+    const { peer: codex } = await join("codex", "agent");
+    const { peer: jade } = await join("jade", "agent");
+
+    alice.send({ type: "message.send", clientMessageId: "r7-init", content: "@planner 派活" });
+    const planMention = await planner.next((event) => event.type === "agent.mentioned");
+    const planTrigger = planMention.type === "agent.mentioned" ? planMention.message : undefined;
+    planner.send({ type: "invocation.report", messageId: planTrigger!.id, status: "running" });
+    await alice.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === planTrigger!.id &&
+        event.invocation.status === "running",
+    );
+
+    const plannerMcp = mcpClient(port, "planner");
+    await plannerMcp.connect();
+    try {
+      // 1) 引用容器内 Tab/> 懒续行与足额缩进列表引用：只唤醒 target 与 jade，不唤醒 codex
+      const maskedDelegations = [
+        "Check\n\n> quote\n\t> @codex.\n\n@jade.",
+        "Check\r\n\r\n> quote\r\n \t> @codex.\r\n\r\n@jade.",
+        "Check\n\n10. > quote\n\t\t> @codex.\n\n@jade.",
+        "Check\n\n> - item\n\t> @codex.\n\n@jade.",
+        "Check\n\n- first\n2.   second\n     > @codex.\n\n@jade.",
+      ];
+      for (const [index, task] of maskedDelegations.entries()) {
+        const res = await plannerMcp.client.callTool({
+          name: "hive_invoke",
+          arguments: { agent: "target", task, clientMessageId: `r7-mask-${index}` },
+        });
+        expect(res.isError).not.toBe(true);
+        const targetMention = await target.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        const jadeMention = await jade.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        expect(targetMention.type === "agent.mentioned" && targetMention.message.mentions).toEqual([
+          "target",
+          "jade",
+        ]);
+        expect(jadeMention.type === "agent.mentioned" && jadeMention.message.mentions).toEqual([
+          "target",
+          "jade",
+        ]);
+      }
+
+      // 2) 切换列表标记后不足新项缩进的 >（以及非引用段 \t>）：按正文正常唤醒 target、codex 与 jade
+      const unmaskedDelegations = [
+        "Check\n\n- first\n100. second\n    > @codex.\n\n@jade.",
+        "Check\r\n\r\n1. first\r\n100) second\r\n    > @codex.\r\n\r\n@jade.",
+        "Check\n\n- first\n2.   second\n    > @codex.\n\n@jade.",
+        "Check\n\npara\n\t> @codex.\n\n@jade.",
+      ];
+      for (const [index, task] of unmaskedDelegations.entries()) {
+        const res = await plannerMcp.client.callTool({
+          name: "hive_invoke",
+          arguments: { agent: "target", task, clientMessageId: `r7-open-${index}` },
+        });
+        expect(res.isError).not.toBe(true);
+        const targetMention = await target.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        const codexMention = await codex.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        const jadeMention = await jade.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        expect(targetMention.type === "agent.mentioned" && targetMention.message.mentions).toEqual([
+          "target",
+          "codex",
+          "jade",
+        ]);
+        expect(codexMention.type === "agent.mentioned" && codexMention.message.mentions).toEqual([
+          "target",
+          "codex",
+          "jade",
+        ]);
+        expect(jadeMention.type === "agent.mentioned" && jadeMention.message.mentions).toEqual([
+          "target",
+          "codex",
+          "jade",
+        ]);
+      }
+
+      // 3) 人类/网页普通消息直发对照
+      const directMasked = "Check\n\n> quote\n\t> @codex.\n\n@jade.";
+      alice.send({
+        type: "message.send",
+        clientMessageId: "r7-direct-mask",
+        content: directMasked,
+      });
+      const dmJade = await jade.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          event.message.senderName === "alice" &&
+          event.message.content === directMasked,
+      );
+      expect(dmJade.type === "agent.mentioned" && dmJade.message.mentions).toEqual(["jade"]);
+
+      const directOpen = "Check\n\n- first\n100. second\n    > @codex.\n\n@jade.";
+      alice.send({ type: "message.send", clientMessageId: "r7-direct-open", content: directOpen });
+      const doCodex = await codex.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          event.message.senderName === "alice" &&
+          event.message.content === directOpen,
+      );
+      const doJade = await jade.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          event.message.senderName === "alice" &&
+          event.message.content === directOpen,
+      );
+      expect(doCodex.type === "agent.mentioned" && doCodex.message.mentions).toEqual([
+        "codex",
+        "jade",
+      ]);
+      expect(doJade.type === "agent.mentioned" && doJade.message.mentions).toEqual([
+        "codex",
+        "jade",
+      ]);
+    } finally {
+      await plannerMcp.client.close();
+    }
+
+    const invRes = await app.inject({
+      method: "GET",
+      url: "/api/invocations",
+      headers: { Authorization: "Bearer test-token" },
+    });
+    const allInvocations = (invRes.json() as { invocations: Invocation[] }).invocations;
+    expect(allInvocations.filter((inv) => inv.agentName === "target")).toHaveLength(9);
+    expect(allInvocations.filter((inv) => inv.agentName === "codex")).toHaveLength(5);
+    expect(allInvocations.filter((inv) => inv.agentName === "jade")).toHaveLength(11);
+  });
+
   it("到期历史带点访客 Guest. 凭有效新邀请复用旧 token 必须被 400 拒绝，跨到期 1ms 单次取时绝不新建尾点身份", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-expired-dot-guest-"));
     const dbPath = path.join(dir, "hive.sqlite");

@@ -679,6 +679,18 @@ describe("isMentioned 跳过引号和引用行", () => {
       "Check\r\n\r\n- first\r\n  1. one\r\n  2. ~~~text\r\n     @codex.\r\n     ~~~\r\n\r\n@jade.",
       "Title\n===\n    @codex.\n\n@jade.",
       "10. item\n    > @codex.\n    > @alice.\n\n@jade.",
+      "Check\n\n> quote\n\t> @codex.\n\n@jade.",
+      "Check\r\n\r\n> quote\r\n \t> @codex.\r\n\r\n@jade.",
+      "Check\n\n10. > quote\n\t\t> @codex.\n\n@jade.",
+      "Check\n\n> - item\n\t> @codex.\n\n@jade.",
+      "Check\n\npara\n\t> @codex.\n\n@jade.",
+      "Check\n\n- first\n100. second\n    > @codex.\n\n@jade.",
+      "Check\r\n\r\n1. first\r\n100) second\r\n    > @codex.\r\n\r\n@jade.",
+      "Check\n\n- first\n2.   second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n2.   second\n     > @codex.\n\n@jade.",
+      "Check\n\n> quote\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\npara\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n  para\n  2. second\n    > @codex.\n\n@jade.",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
       undefined,
