@@ -222,7 +222,7 @@ describe("automatic failover over WebSocket", () => {
           kind: "tool",
           tool: "write",
           summary: "PRIVATE",
-          status: "running",
+          status: "ok",
           startedAt: new Date().toISOString(),
         },
       ],
@@ -236,7 +236,7 @@ describe("automatic failover over WebSocket", () => {
         from: "worker",
         reason: "网络异常",
         hop: 1,
-        steps: "命令完成、写入待核实",
+        steps: "命令完成、写入完成",
         workspace: process.cwd(),
         ...(gitBranch(process.cwd()) ? { branch: gitBranch(process.cwd()) } : {}),
         access: "read-only",
@@ -360,6 +360,34 @@ describe("automatic failover over WebSocket", () => {
       ).toBeUndefined();
       db.updateRoom(roomId, { workspace: tmpdir() });
       expect((await lookup()).statusCode).toBe(409);
+    },
+  );
+
+  it.each(["running", undefined])(
+    "holds an unfinished tool even if its Bridge omits the terminal flag (%s)",
+    async (status) => {
+      const { agent, db, task, outcome } = await setup();
+      const worker = await agent("source", "codex");
+      await agent("backup", "claude");
+      const { messageId } = await task(worker, "source");
+      worker.send({
+        type: "invocation.trace",
+        messageId,
+        steps: [
+          {
+            id: "incomplete",
+            kind: "tool",
+            tool: "read",
+            summary: "filename",
+            startedAt: new Date().toISOString(),
+            ...(status ? { status } : {}),
+          },
+        ],
+      });
+      await outcome(worker, messageId);
+      expect(db.invocationsForMessage(messageId)).toMatchObject([
+        { status: "failed", irreversibleSideEffect: true },
+      ]);
     },
   );
 

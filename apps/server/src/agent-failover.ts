@@ -68,7 +68,9 @@ function stepSummary(steps: Iterable<TraceStep>) {
   const recent: string[] = [];
   for (const step of steps) {
     if (step.kind !== "tool") continue;
-    const state = step.status === "ok" ? "完成" : step.status === "error" ? "失败" : "待核实";
+    // 即使 Bridge 失联，最后一个未结束的工具仍然是不能转交的证据。
+    if (step.status !== "ok" && step.status !== "error") return;
+    const state = step.status === "ok" ? "完成" : "失败";
     recent.push(labels[step.tool ?? "other"] + state);
   }
   return recent.slice(-10).join("、") || "未收到工具记录";
@@ -296,6 +298,8 @@ export class AgentFailover {
         )
           return;
         this.health.record(source.provider, current.id + "/" + current.attempts, services.clock());
+        const summary = stepSummary(steps);
+        if (!summary) return;
         const task = this.rootTask(current);
         if (!task) return;
         const { room, message } = task;
@@ -342,7 +346,7 @@ export class AgentFailover {
           reason: zhText(reason),
           hop,
           access,
-          steps: stepSummary(steps),
+          steps: summary,
           ...location,
         });
         const { invocation, created } = database.createInvocation({

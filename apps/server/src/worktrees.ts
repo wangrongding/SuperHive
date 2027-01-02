@@ -3011,7 +3011,9 @@ export class WorktreeManager {
       .run(JSON.stringify(record), record.id);
   }
 
-  private focus(record: ManagedWorktree, sessionScope?: string): void {
+  private focus(record: ManagedWorktree, sessionScope?: string | null): void {
+    // 临时接力仍通过 bind 绑定到本次调用，不改主会话或子会话的默认目录。
+    if (sessionScope === null) return;
     const scope = sessionScope && sessionScope !== "main" ? sessionScope : undefined;
     if (scope) {
       this.options.database
@@ -3549,7 +3551,7 @@ export class WorktreeManager {
     ownerName: string,
     invocationIds: string[],
     input: CreateWorktreeRequest,
-    sessionScope?: string,
+    sessionScope?: string | null,
   ): Promise<{
     worktree: ManagedWorktree;
     reused: boolean;
@@ -3576,7 +3578,7 @@ export class WorktreeManager {
     ownerName: string,
     invocationIds: string[],
     input: CreateWorktreeRequest,
-    sessionScope?: string,
+    sessionScope?: string | null,
   ): Promise<{ worktree: ManagedWorktree; reused: boolean }> {
     return this.serial(repository.repo, "create", async () => {
       const existing = this.records(repository.repo).find(

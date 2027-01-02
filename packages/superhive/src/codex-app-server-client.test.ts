@@ -993,9 +993,15 @@ describe("CodexAppServerResponder", () => {
     },
   );
 
-  it.each(["inProgress", undefined])(
-    "does not complete an unconfirmed worktree step on failed turn (%s)",
-    async (status) => {
+  it.each([
+    ["failed", "inProgress"],
+    ["failed", undefined],
+    ["failed", "unknown"],
+    ["interrupted", undefined],
+    ["completed", undefined],
+  ] as const)(
+    "does not complete an unconfirmed worktree step on %s turn without text (%s)",
+    async (outcome, status) => {
       const { responder } = setup(
         defaultHandlers({
           "turn/start": (message, server) => {
@@ -1007,7 +1013,7 @@ describe("CodexAppServerResponder", () => {
                 threadId,
                 turn: {
                   id: "t",
-                  status: "failed",
+                  status: outcome,
                   error: { message: "workspace routing discovery timed out" },
                   items: [
                     {
@@ -1027,7 +1033,9 @@ describe("CodexAppServerResponder", () => {
       const steps: TraceStep[] = [];
       await expect(
         responder.reply({ instructions: "r", prompt: "p", onTrace: (step) => steps.push(step) }),
-      ).rejects.toMatchObject({ kind: "network" });
+      ).rejects.toMatchObject(
+        outcome === "failed" ? { kind: "network" } : { name: "AgentExecutionUncertainError" },
+      );
       expect(steps.at(-1)).toMatchObject({ name: "hive.hive_worktree_create", status: "running" });
       expect(steps.at(-1)?.endedAt).toBeUndefined();
       await responder.close();

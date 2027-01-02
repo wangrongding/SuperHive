@@ -150,9 +150,14 @@ async function start({ plugins = false, sweep = false } = {}) {
     token,
   });
   await owner.next((e) => e.type === "room.snapshot");
-  const send = async (name: string, content: string) => {
+  const send = async (name: string, content: string, sessionId?: string) => {
     const clientMessageId = randomUUID();
-    owner.send({ type: "message.send", clientMessageId, content: "@" + name + " " + content });
+    owner.send({
+      type: "message.send",
+      clientMessageId,
+      content: name ? "@" + name + " " + content : content,
+      ...(sessionId ? { sessionId } : {}),
+    });
     const sent = await owner.next(
       (e) => e.type === "message.created" && e.message.clientMessageId === clientMessageId,
     );
@@ -181,9 +186,9 @@ async function start({ plugins = false, sweep = false } = {}) {
     username: string,
     access: AgentAccessMode,
     reply: AgentResponder["reply"],
-    mode?: "delay" | "legacy" | "unacknowledged",
+    mode?: "delay" | "legacy" | "unacknowledged" | "openclaw" | "noFactory",
   ) => {
-    const provider = username === "source" ? "codex" : "claude";
+    const provider = username === "source" ? "codex" : mode === "openclaw" ? "openclaw" : "claude";
     const result = await app.inject({
       url: "/api/local/agents",
       method: "POST",
@@ -216,7 +221,7 @@ async function start({ plugins = false, sweep = false } = {}) {
         cwd,
         roomWorkspace: cwd,
         localLaunchId: ids.get(username)!,
-        createResponder,
+        ...(mode !== "noFactory" ? { createResponder } : {}),
         tuning: { batchWindowMs: 2, networkRetryDelaysMs: [15, 30] },
         ...(access === "read-only"
           ? {}
@@ -279,6 +284,7 @@ async function start({ plugins = false, sweep = false } = {}) {
     agent,
     mcp,
     send,
+    owner,
     cwd,
     advance: () => {
       now += LIMITS.invocationStaleMs + 60_000;
@@ -287,6 +293,270 @@ async function start({ plugins = false, sweep = false } = {}) {
 }
 
 describe("AgentBridge and Server failover", () => {
+  it.each([
+    "hive_room_post",
+    "hive_message_send",
+    "hive_schedule_create",
+    "hive_session_create",
+    "hive_room_create",
+    "hive_plugin_write",
+    "hive_todo_add",
+    "hive_board_update",
+  ])("protects a committed %s even when the provider reports no trace", async (tool) => {
+    const { db, agent, mcp, send } = await start({ plugins: tool === "hive_plugin_write" });
+    const session = db.createSession(roomId, "target");
+    const recipient = vi.fn(async () => ({ text: "NO_REPLY" }));
+    await agent("backup", "full", recipient);
+    const results: unknown[] = [];
+    const source = vi.fn(async () => {
+      const invoke = await mcp("source");
+      const input = {
+        hive_room_post: { session, content: "@backup process once" },
+        hive_message_send: { content: "a public reply", clientMessageId: randomUUID() },
+        hive_schedule_create: {
+          task: "check once",
+          runAt: new Date(Date.now() + 3600000).toISOString(),
+        },
+        hive_session_create: { title: "one new topic" },
+        hive_room_create: { id: "one-room" },
+        hive_plugin_write: {
+          pluginId: "testing",
+          resource: "issues",
+          action: "report",
+          clientMessageId: randomUUID(),
+          input: { title: "issue" },
+        },
+        hive_todo_add: { title: "check once" },
+        hive_board_update: { key: "one", slot: "ready", summary: "one change" },
+      }[tool]!;
+      results.push(await invoke(tool, input));
+      throw new AgentUpstreamError("workspace routing discovery timed out", "thread", "network");
+    });
+    await agent("source", "workspace", async (input) =>
+      input.prompt.includes("perform once") ? source() : { text: "NO_REPLY" },
+    );
+    const id = await send("source", "perform once");
+    await vi.waitFor(
+      () => expect(db.invocationsForMessage(id)[0]?.status).toMatch(/^(timed_out|failed)$/),
+      { timeout: 5000 },
+    );
+    expect(results[0]).not.toMatchObject({ isError: true });
+    expect(source).toHaveBeenCalledTimes(1);
+    expect(db.invocationsForMessage(id)).toMatchObject([
+      { status: "timed_out", irreversibleSideEffect: true },
+    ]);
+    if (tool === "hive_room_post")
+      expect(
+        db.getMessages(roomId, 0, 20, session).filter((m) => m.senderName === "source"),
+      ).toHaveLength(1);
+    else expect(recipient).not.toHaveBeenCalled();
+    if (tool === "hive_schedule_create") expect(db.listSchedules(roomId)).toHaveLength(1);
+  });
+
+  it("keeps automatic continuation available for progress and read-only MCP calls", async () => {
+    const { db, agent, mcp, send } = await start();
+    let attempts = 0;
+    const results: unknown[] = [];
+    await agent("source", "workspace", async () => {
+      if (++attempts > 1) return { text: "finished" };
+      const invoke = await mcp("source");
+      results.push(
+        await invoke("hive_todo_list"),
+        await invoke("hive_members_list"),
+        await invoke("hive_message_send", { content: "checking", progress: true }),
+      );
+      throw new AgentUpstreamError("workspace routing discovery timed out", "thread", "network");
+    });
+    const id = await send("source", "check status");
+    await vi.waitFor(() => expect(db.invocationsForMessage(id)[0]?.status).toBe("completed"), {
+      timeout: 4000,
+    });
+    expect(attempts).toBe(2);
+    expect(results).toHaveLength(3);
+    for (const result of results) expect(result).not.toMatchObject({ isError: true });
+    expect(db.invocationsForMessage(id)[0]?.irreversibleSideEffect).toBeUndefined();
+  });
+
+  it.each(["missing HEAD", "bad pointer", "invalid HEAD", "detached"] as const)(
+    "keeps an unverified checkout with the owner (%s)",
+    async (fault) => {
+      const { db, agent, send, cwd } = await start();
+      const git = path.join(cwd, ".git");
+      if (fault === "bad pointer") {
+        await rm(git, { recursive: true });
+        await writeFile(git, "gitdir: absent\n");
+      } else if (fault === "missing HEAD") await rm(path.join(git, "HEAD"));
+      else
+        await writeFile(
+          path.join(git, "HEAD"),
+          fault === "detached" ? "a".repeat(40) : "ref: refs/heads/invalid..name",
+        );
+      const backup = vi.fn(async () => ({ text: "unexpected" }));
+      await agent("backup", "full", backup);
+      await agent("source", "workspace", async () => {
+        throw new AgentUpstreamError("quota", "s", "quota");
+      });
+      const id = await send("source", "test");
+      await vi.waitFor(() => expect(db.invocationsForMessage(id)[0]?.status).toBe("failed"));
+      expect(db.invocationsForMessage(id)).toHaveLength(1);
+      expect(backup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["main", "subsession", "interleaved"] as const)(
+    "does not consume the normal cursor during a %s handoff",
+    async (scenario) => {
+      const { db, owner, agent, send, mcp } = await start();
+      const sessionId = scenario === "subsession" ? db.createSession(roomId, "thread") : undefined;
+      const calls: { thread?: string | undefined; prompt: string }[] = [];
+      const backup = await agent("backup", "full", async (input) => {
+        calls.push({ thread: input.threadId, prompt: input.prompt });
+        if (calls.length === 2) {
+          await send("", "late-context-453", sessionId);
+          const invoke = await mcp("backup", sessionId ?? "main");
+          const members = await invoke("hive_members_list");
+          expect(JSON.stringify(members.content)).toContain("late-context-453");
+          expect((await invoke("hive_room_read")).isError).not.toBe(true);
+        }
+        return { text: "noted", threadId: calls.length === 1 ? "before-topic" : "new-session" };
+      });
+      const done = async (name: string, content: string) => {
+        const id = await send(name, content, sessionId);
+        await vi.waitFor(
+          () =>
+            expect(db.invocationsForMessage(id).find((i) => i.agentName === "backup")?.status).toBe(
+              "completed",
+            ),
+          { timeout: 4500 },
+        );
+        // 发出答复即可使服务端标记完成，本地游标稍后才随处理记录一起落盘。
+        await vi.waitFor(async () =>
+          expect((await backup.store.load())?.processedMessageIds).toContain(id),
+        );
+      };
+      await done("backup", "start regular thread");
+      const state = await backup.store.load();
+      const actor = db.findParticipant(roomId, "backup")!;
+      const before = db.getInboxCursor(actor.id, sessionId);
+      expect(before).toBeGreaterThan(0);
+      if (scenario !== "interleaved") {
+        owner.send({ type: "topic.start", ...(sessionId ? { sessionId } : {}) });
+        await owner.next(
+          (e) =>
+            e.type === "message.created" &&
+            e.message.kind === "topic" &&
+            e.message.sessionId === sessionId,
+        );
+      }
+      await send("", "earlier-context-123", sessionId);
+      await agent("source", "workspace", async () => {
+        throw new AgentUpstreamError("quota", "s", "quota");
+      });
+      await done("source", "take over");
+      const after = await backup.store.load();
+      expect(db.getInboxCursor(actor.id, sessionId)).toBe(before);
+      await done("backup", "continue the regular thread");
+      expect(calls).toHaveLength(3);
+      expect(calls[1]?.thread).toBeUndefined();
+      expect(calls[2]?.thread).toBe(scenario === "interleaved" ? "before-topic" : undefined);
+      expect(calls[2]?.prompt).toContain("earlier-context-123");
+      expect(calls[2]?.prompt).toContain("late-context-453");
+      expect(after?.roomSessionSeqs).toEqual(state?.roomSessionSeqs);
+      expect(after?.lastProcessedSeq).toEqual(state?.lastProcessedSeq);
+    },
+  );
+
+  it.each(["openclaw", "noFactory"] as const)(
+    "uses a fresh runtime or declines (%s)",
+    async (mode) => {
+      const { db, agent, send, cwd } = await start();
+      const reply = vi.fn(async () => ({ text: "done" }));
+      const backup = await agent("backup", "full", reply, mode);
+      await agent("source", "full", async () => {
+        throw new AgentUpstreamError("quota", "s", "quota");
+      });
+      const id = await send("source", "take over");
+      await vi.waitFor(() => expect(db.invocationsForMessage(id)[0]?.status).toBe("failed"));
+      if (mode === "noFactory") {
+        expect(db.invocationsForMessage(id)).toHaveLength(1);
+        expect(reply).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(backup.close).toHaveBeenCalledTimes(1));
+        expect(backup.sessions).toEqual([{ cwd, mode: "full" }]);
+        expect(reply).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each(["main", "topic", "openclaw", "reuse"] as const)(
+    "binds a handoff worktree to only its %s invocation",
+    async (mode) => {
+      const { db, cwd, agent, mcp, send } = await start({ plugins: true });
+      const sessionId = mode === "topic" ? db.createSession(roomId, "work") : undefined;
+      const scope = sessionId ?? "main";
+      const manager = new WorktreeManager({ database: db, activeInvocations: () => [] });
+      const runs: string[] = [];
+      let rescue = "";
+      const backup = await agent(
+        "backup",
+        "full",
+        async (input) => {
+          runs.push(input.instructions);
+          if (runs.length === 2) {
+            const invoke = await mcp("backup", scope);
+            const result = await invoke("hive_worktree_create", { slug: "rescue" });
+            rescue = (result.structuredContent as { worktree: { path: string } }).worktree.path;
+          }
+          return { text: "ok", threadId: "session-" + runs.length };
+        },
+        mode === "openclaw" ? mode : undefined,
+      );
+      const actor = db.findParticipant(roomId, "backup")!;
+      if (mode === "reuse")
+        await manager.create(cwd, actor, "owner", [randomUUID()], { slug: "rescue" }, scope);
+      const { worktree: previous } = await manager.create(
+        cwd,
+        actor,
+        "owner",
+        [randomUUID()],
+        { slug: "previous" },
+        scope,
+      );
+      const complete = async (target: string, body: string) => {
+        const id = await send(target, body, sessionId);
+        await vi.waitFor(
+          () =>
+            expect(db.invocationsForMessage(id).find((i) => i.agentName === "backup")?.status).toBe(
+              "completed",
+            ),
+          { timeout: 8000 },
+        );
+        return db.invocationsForMessage(id).find((i) => i.agentName === "backup")!.id;
+      };
+      await complete("backup", "first");
+      await agent("source", "full", async () => {
+        throw new AgentUpstreamError("quota", "s", "quota");
+      });
+      const transferred = await complete("source", "work in a new directory");
+      const regular = await complete("backup", "regular task");
+      expect(rescue).toContain("backup-rescue");
+      expect(runs).toHaveLength(4);
+      expect(runs[0]).toContain(previous.path);
+      expect(runs[1]).toContain(cwd);
+      expect(runs[2]).toContain(rescue);
+      expect(runs[3]).toContain(previous.path);
+      const lookup = db
+        .connection()
+        .prepare(
+          "SELECT w.path FROM managed_worktree_bindings b JOIN managed_worktrees w ON w.id=b.worktree_id WHERE b.invocation_id=?",
+        )
+        .pluck();
+      expect(lookup.get(transferred)).toBe(rescue);
+      expect(lookup.get(regular)).toBe(previous.path);
+      expect(backup.close).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each(["unacknowledged", "legacy"] as const)(
     "does not take over when the Bridge is %s",
     async (mode) => {
@@ -392,7 +662,7 @@ describe("AgentBridge and Server failover", () => {
     },
   );
 
-  it.each(["push", "pending", "search"])(
+  it.each(["push", "pending", "search", "issue", "pr", "unknown", "read-pending"])(
     "handles a %s tool trace through retry and transfer",
     async (kind) => {
       const { db, agent, send } = await start();
@@ -407,20 +677,27 @@ describe("AgentBridge and Server failover", () => {
           id: "step",
           kind: "tool",
           startedAt: new Date().toISOString(),
-          ...(kind === "pending"
+          ...(kind === "unknown" || kind === "read-pending"
             ? {
-                tool: "collaboration" as const,
-                name: "hive.hive_worktree_create",
-                status: "running" as const,
+                tool: kind === "unknown" ? ("other" as const) : ("read" as const),
+                name: "test_tool",
               }
-            : {
-                tool: "command" as const,
-                summary:
-                  kind === "push"
-                    ? 'git -C "/path with space" push origin main'
-                    : 'rg "git push" docs',
-                status: "ok" as const,
-              }),
+            : kind === "pending"
+              ? {
+                  tool: "collaboration" as const,
+                  name: "hive.hive_worktree_create",
+                  status: "running" as const,
+                }
+              : {
+                  tool: "command" as const,
+                  summary:
+                    kind === "push"
+                      ? 'git -C "/path with space" push origin main'
+                      : kind === "issue" || kind === "pr"
+                        ? "gh " + kind + " comment 7 --body note"
+                        : 'rg "git push" docs',
+                  status: "ok" as const,
+                }),
         });
         throw new AgentUpstreamError("workspace routing discovery timed out", "retry", "network");
       });

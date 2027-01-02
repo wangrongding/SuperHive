@@ -946,11 +946,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
         ...(process.env.HIVE_SUPERVISOR_PID ? { onShutdown: () => shutdownOnRequest() } : {}),
         ...(settingsFile ? { settingsFile } : {}),
         ...(remote ? { remote } : {}),
-        ...(provider !== "openclaw"
-          ? {
-              createResponder: responderFor,
-            }
-          : {}),
+        // OpenClaw 仍然串行。全权限接力也必须在核实的目录新建独立运行时。
+        createResponder: responderFor,
         tuning: { maxConcurrentSessions },
         ...(gitProject
           ? {

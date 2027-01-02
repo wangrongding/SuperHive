@@ -123,6 +123,8 @@ export type HiveMcpContext = {
   compact?: boolean;
   /** 只在执行工具时核对，初始化和列出工具不依赖 Agent 是否正在执行任务。 */
   isCurrentTurn?: () => boolean;
+  /** 写入前同步记录当前执行批次，不能依赖运行时稍后回传的工具步骤。 */
+  beforeWrite?: () => void;
   /** isCurrentTurn 返回 false 时的具体原因（如并发执行缺少 X-Hive-Session 头） */
   turnRejectionReason?: () => string | undefined;
   roomId: string;
@@ -463,6 +465,18 @@ const compactTools = new Set([
   "hive_board_update",
 ]);
 
+// 未声明 readOnlyHint 的查询，以及在实际写入前单独核验参数和归属的工具。
+const handledSeparately = new Set([
+  "hive_wait",
+  "hive_todo_list",
+  "hive_mail_search",
+  "hive_mail_read",
+  "hive_message_send",
+  "hive_mail_send",
+  "hive_mail_mark",
+  "hive_worktree_create",
+]);
+
 export function createHiveMcpServer(context: HiveMcpContext): McpServer {
   const server = new McpServer({ name: "superhive", version: "0.2.0" });
   let currentTool = "";
@@ -474,7 +488,7 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   (server as unknown as { registerTool: unknown }).registerTool = (
     name: string,
-    config: unknown,
+    config: { annotations?: { readOnlyHint?: boolean } },
     handler: (...args: unknown[]) => unknown,
   ) => {
     if (context.compact && !compactTools.has(name)) return;
@@ -484,6 +498,8 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
         return baseToolError(
           context.turnRejectionReason?.() ?? "无法确认当前执行的任务，请在本轮任务开始后再调用。",
         );
+      if (!config.annotations?.readOnlyHint && !handledSeparately.has(name))
+        context.beforeWrite?.();
       if (untimed(name, args[0])) return handler(...args);
       return slowOps.track(`MCP ${name}`, { roomId: context.roomId, kind: "request" }, async () =>
         handler(...args),

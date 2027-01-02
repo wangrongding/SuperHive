@@ -40,6 +40,8 @@ export type InflightState = ToolHistory & {
   minSeq?: number;
   /** 启动请求即将发出，尚未确认回合并处理完提前到达的工具通知。 */
   pendingTurnStart?: true;
+  /** 工具有启动记录但未收到明确结果，崩溃时不能重放。 */
+  pendingTool?: true;
   /** 含只读工具。续接时如果会话失效，不能把同一任务当成尚未执行。 */
   toolUsed?: true;
   /** 模型已经返回，正在交付。即使没有工具调用，进程重启也不能重新请求模型。 */

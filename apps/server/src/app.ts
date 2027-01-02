@@ -178,7 +178,7 @@ import {
 } from "./hive-mcp.js";
 import { pickInbox } from "./inbox.js";
 import { mailNoticeNote, readMessageContent } from "./message-content.js";
-import { gitBranch } from "./git-branch.js";
+import { gitBranch, handoffBranch } from "./git-branch.js";
 import {
   WorktreeManager,
   worktreeGit,
@@ -4250,6 +4250,7 @@ async function configureApp(
       roomWorkspace: string | undefined;
       branch: string | undefined;
       access: LocalAgentAccess;
+      inboxSeq?: number;
     }
   >();
   function verifiedDirectory(expected: string, cwd: string): boolean {
@@ -4295,6 +4296,8 @@ async function configureApp(
     const roomWorkspace = database.getRoom(item.roomId)?.workspace;
     const expected = roomWorkspace ?? agent.cwd ?? workspace;
     if (connection.workspace.note || !verifiedDirectory(expected, workspace)) return;
+    const branch = handoffBranch(workspace);
+    if (branch === null) return;
     dispatches.set(item.id, {
       attempt: item.attempts,
       launchId,
@@ -4302,7 +4305,7 @@ async function configureApp(
       workspace,
       roomWorkspace,
       access: agent.access,
-      branch: gitBranch(workspace),
+      branch,
     });
   }
 
@@ -4351,7 +4354,7 @@ async function configureApp(
           .prepare("SELECT 1 FROM managed_worktree_bindings WHERE invocation_id = ?")
           .get(item.id) ||
         !verifiedDirectory(origin.roomWorkspace ?? workspace, workspace) ||
-        gitBranch(workspace) !== branch
+        handoffBranch(workspace) !== branch
       )
         return;
       return { workspace, branch };
@@ -4361,6 +4364,13 @@ async function configureApp(
   // 只有明确的失败出口才能交接。补账、重发终态、人工停止和仍有进程在跑的超时不触发。
   function emitInvocation(invocation: Invocation, settledFailure = false): Invocation {
     let transfer: ReturnType<AgentFailover["claim"]>;
+    // Bridge 在工具结束前退出时可能没有终态标记。保留待核对状态，避免后续成功任务将其收起。
+    const steps = settledFailure ? [...(traces.get(invocation.id)?.steps.values() ?? [])] : [];
+    if (
+      !invocation.irreversibleSideEffect &&
+      steps.some((step) => step.kind === "tool" && step.status !== "ok" && step.status !== "error")
+    )
+      invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
     if (
       settledFailure &&
       localAgents &&
@@ -4368,7 +4378,7 @@ async function configureApp(
       ![...approvals.values()].some((p) => p.invocationId === invocation.id)
     ) {
       try {
-        transfer = failover.claim(invocation, traces.get(invocation.id)?.steps.values() ?? []);
+        transfer = failover.claim(invocation, steps);
         if (transfer) invocation = transfer.resolved;
       } catch (error) {
         app.log.warn({ err: error, invocationId: invocation.id }, "agent failover failed");
@@ -7161,7 +7171,7 @@ async function configureApp(
     }
   }
 
-  /** MCP 先于群投递、邮件审批记下副作用，覆盖未提供工具参数的运行时；同一执行批次一起保护。 */
+  /** 在写入、投递或审批前保护整个执行批次，即使运行时未提供工具记录。 */
   function markExternalAction(invocation: Invocation): void {
     for (const item of turnOf(invocation)) {
       if (!item.irreversibleSideEffect)
@@ -8699,11 +8709,8 @@ async function configureApp(
       emitInvocation(invocation);
     }
     if (report.contextSeq !== undefined) {
-      inboxCursors.set(
-        agent.id,
-        Math.max(inboxCursors.get(agent.id, invocation.sessionId) ?? 0, report.contextSeq),
-        invocation.sessionId,
-      );
+      const inbox = inboxFor(agent.id, invocation.sessionId, invocation);
+      inbox.set(Math.max(inbox.get() ?? 0, report.contextSeq));
     }
     // 用量先记账，与调用后续状态如何落定无关：迟到或已停止的回合同样花了钱
     if (report.usage) {
@@ -9042,17 +9049,32 @@ async function configureApp(
    * Hive MCP 是无状态的，未读游标按 Agent 身份落库：放内存的话服务一重启就丢，
    * 下次调用会把游标重置到最新，重启前后那段消息 Agent 就再也收不到了
    */
-  const inboxCursors = {
-    get: (agentId: string, sessionId?: string) => database.getInboxCursor(agentId, sessionId),
-    set: (agentId: string, seq: number, sessionId?: string) =>
-      database.setInboxCursor(agentId, seq, sessionId),
-  };
+  function inboxFor(agentId: string, sessionId?: string, task?: Invocation) {
+    // 临时接力的未读进度只随本次派发存在。重连丢失派发记录时也不要写常规会话。
+    if (task && failover.handoff(task)) {
+      const dispatch: { inboxSeq?: number } = dispatches.get(task.id) ?? {};
+      return {
+        get: () => dispatch.inboxSeq,
+        set: (seq: number) => {
+          dispatch.inboxSeq = seq;
+        },
+      };
+    }
+    return {
+      get: () => database.getInboxCursor(agentId, sessionId),
+      set: (seq: number) => database.setInboxCursor(agentId, seq, sessionId),
+    };
+  }
 
-  function takeInbox(agent: Participant, sessionId?: string): InboxDigest | undefined {
+  function takeInbox(
+    agent: Participant,
+    sessionId: string | undefined,
+    inbox: ReturnType<typeof inboxFor>,
+  ): InboxDigest | undefined {
     const scope = sessionId ?? "main";
-    const cursor = inboxCursors.get(agent.id, sessionId);
+    const cursor = inbox.get();
     if (cursor === undefined) {
-      inboxCursors.set(agent.id, database.latestSeq(agent.roomId, scope), sessionId);
+      inbox.set(database.latestSeq(agent.roomId, scope));
       return undefined;
     }
     const fresh = database
@@ -9065,12 +9087,12 @@ async function configureApp(
       .filter((message) => !message.deletedAt && message.senderId !== agent.id);
     const latest = database.latestSeq(agent.roomId, scope);
     if (fresh.length === 0) {
-      inboxCursors.set(agent.id, Math.max(cursor, latest), sessionId);
+      inbox.set(Math.max(cursor, latest));
       return undefined;
     }
     // 飞书群刷屏时不让闲聊挤掉 @ 了它的消息：不是闲聊的先列，闲聊只附最近几条
     const picked = pickInbox(fresh)!;
-    inboxCursors.set(agent.id, picked.cursorSeq, sessionId);
+    inbox.set(picked.cursorSeq);
     const name = agent.username.toLocaleLowerCase();
     return {
       messages: picked.messages.map((message) => {
@@ -11871,7 +11893,7 @@ async function configureApp(
               database.getRoom(invocation.roomId)?.workspace ?? transfer.workspace,
               transfer.workspace,
             ) ||
-            gitBranch(transfer.workspace) !== transfer.branch)
+            handoffBranch(transfer.workspace) !== transfer.branch)
         ) {
           reply.code(409).send({ error: "Handoff workspace changed" });
           return undefined;
@@ -12039,11 +12061,15 @@ async function configureApp(
       request.headers["x-hive-tools"] !== "compact"
         ? github.inRoom(participant.roomId).map((grant) => grant.repository)
         : [];
+    const inbox = inboxFor(participant.id, sessionId, batch?.[0]);
     const mcpServer = createHiveMcpServer({
       compact: request.headers["x-hive-tools"] === "compact",
       roomId: participant.roomId,
       username: participant.username,
       isCurrentTurn,
+      beforeWrite: () => {
+        if (batch?.[0]) markExternalAction(batch[0]);
+      },
       turnRejectionReason: () =>
         !requestedScope && connection?.turnsBySession && connection.turnsBySession.size > 1
           ? zhText(serverText("error.mcp.sessionHeaderRequired"))
@@ -12164,6 +12190,9 @@ async function configureApp(
           : undefined;
         if (!isCurrentTurn())
           throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
+        // 普通公开消息也可能唤醒其他成员。仅进度更新不触发新任务。
+        if (post) markExternalAction(post.invocation);
+        else if (!progress && batch?.[0]) markExternalAction(batch[0]);
         let message: ChatMessage;
         if (sent) message = sent;
         else if (progress) message = sendProgress(participant, input, requestedScope, forward);
@@ -12184,7 +12213,6 @@ async function configureApp(
           ).message;
         }
         if (!post) return { message };
-        markExternalAction(post.invocation);
         const imGroups = await imHub.postToGroups(message, {
           agent: participant.username,
           requester: post.requester.username,
@@ -12280,6 +12308,8 @@ async function configureApp(
             serverText("error.worktree.runtimeRequired"),
           );
         const ids = (batch ?? []).map((item) => item.id);
+        // 已建目录有幂等绑定。旧端无自动接力能力，保留它对已绑定目录的继续和收起语义。
+        if (connection?.features?.includes(AGENT_FEATURES.failover)) markExternalAction(invocation);
         const created = await worktrees.create(
           workspace,
           participant,
@@ -12287,7 +12317,7 @@ async function configureApp(
           worktreeOwner(invocation, participant, requester).username,
           ids,
           input,
-          scope,
+          failover.handoff(invocation) ? null : scope,
         );
         return {
           ...created,
@@ -12326,13 +12356,8 @@ async function configureApp(
         }
         return worktrees.remove(workspace, input);
       },
-      takeInbox: () => takeInbox(participant, sessionId),
-      markRead: (seq) =>
-        inboxCursors.set(
-          participant.id,
-          Math.max(inboxCursors.get(participant.id, sessionId) ?? 0, seq),
-          sessionId,
-        ),
+      takeInbox: () => takeInbox(participant, sessionId, inbox),
+      markRead: (seq) => inbox.set(Math.max(inbox.get() ?? 0, seq)),
       invoke: (input) => invokeOnce(participant, input, requestedScope),
       askHuman: (input) => askHuman(participant, input, requestedScope),
       withdrawQuestion: (input) => withdrawQuestion(participant, input, sessionId),

@@ -1,16 +1,11 @@
 import { UsageAccumulator, codexBuckets, codexUsageKey } from "./usage.js";
-import {
-  ThinkingTrace,
-  hiveMessageTrace,
-  isIrreversibleStep,
-  redactTrace,
-  TRACE_TEXT_MAX,
-} from "./trace.js";
+import { ThinkingTrace, hiveMessageTrace, redactTrace, TRACE_TEXT_MAX } from "./trace.js";
 import type { AgentUsage, TraceStep } from "./hive-protocol.js";
 import { codexStartupFailure, isMissingCodexThread } from "./codex-errors.js";
 import { codexQuota, codexQuotaReporter } from "./quota.js";
 import { CodexRequests, declinedRequest } from "./codex-requests.js";
 import { classifyCodex } from "./failure.js";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   CODEX_HIVE_TOOLS_APPROVAL_OVERRIDE,
@@ -272,13 +267,8 @@ function progressForItem(item: any, turn: ActiveTurn): string | undefined {
 
 /** Codex 条目对应的执行过程一步；不展示的条目（用户消息、最终回复等）返回 undefined */
 function traceForItem(item: any, startedAt: string): TraceStep | undefined {
-  if (
-    typeof item?.id !== "string" &&
-    item?.type !== "mcpToolCall" &&
-    item?.type !== "commandExecution"
-  )
-    return undefined;
-  const base = { id: typeof item.id === "string" ? item.id : "unidentified-tool", startedAt };
+  if (!item || typeof item !== "object") return undefined;
+  const base = { id: typeof item.id === "string" && item.id ? item.id : randomUUID(), startedAt };
   switch (item.type) {
     case "commandExecution":
       return {
@@ -333,6 +323,7 @@ function traceForItem(item: any, startedAt: string): TraceStep | undefined {
     case "userMessage":
     case "agentMessage":
     case "contextCompaction":
+    case "plan":
       return undefined;
     default:
       // 认不出的条目（动态工具、协作、图片……）照样列出来，并按「可能有副作用」处理
@@ -348,8 +339,9 @@ function traceForItem(item: any, startedAt: string): TraceStep | undefined {
 }
 
 function traceStatus(item: any): NonNullable<TraceStep["status"]> {
-  if (item?.status === "inProgress" || item?.status === "running") return "running";
   if (item?.status === "failed" || item?.status === "declined") return "error";
+  // 收到条目或回合结束不等于工具已完成。未知状态也不能当成功。
+  if (item?.status !== "completed" && item?.status !== "success") return "running";
   if (typeof item?.exitCode === "number" && item.exitCode !== 0) return "error";
   return "ok";
 }
@@ -1238,7 +1230,7 @@ export class CodexAppServerResponder implements AgentResponder {
         }
         const step =
           turn.onTrace && !reasoning ? traceForItem(item, new Date().toISOString()) : undefined;
-        if (step && (turn.traceSteps.size < 1024 || isIrreversibleStep(step))) {
+        if (step) {
           if (turn.traceSteps.size < 1024) turn.traceSteps.set(step.id, step);
           this.emitTrace(turn, step);
         }
@@ -1387,8 +1379,8 @@ export class CodexAppServerResponder implements AgentResponder {
       const at = new Date().toISOString();
       for (const item of items) {
         const step = traceForItem(item, at);
-        if (step && isIrreversibleStep(step)) {
-          const state = item.status == null && status === "failed" ? "running" : traceStatus(item);
+        if (step?.kind === "tool") {
+          const state = traceStatus(item);
           this.emitTrace(
             turn,
             state === "running" ? step : { ...step, status: state, endedAt: at },

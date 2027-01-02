@@ -1,7 +1,7 @@
 import { userFs } from "./user-fs.js";
 import path from "node:path";
 
-const { existsSync, readFileSync, statSync } = userFs;
+const { lstatSync, readFileSync, statSync } = userFs;
 
 /** Git 先跟随软链再走 ..。path.resolve 和 path.join 都会提前消掉 link/..。 */
 export function gitPath(directory: string, value: string) {
@@ -17,17 +17,34 @@ export function realGitPath(directory: string, value: string) {
  * 支持 worktree / submodule 的 `.git` 文件；分离 HEAD 时返回短提交号；不在仓库里返回 undefined。
  */
 export function gitBranch(dir: string): string | undefined {
+  return inspectBranch(dir, false) ?? undefined;
+}
+
+/** undefined 表示普通目录，null 表示发现了 Git 元数据但不能核实分支。后者不能交接。 */
+export function handoffBranch(dir: string) {
+  return inspectBranch(dir, true);
+}
+
+function inspectBranch(dir: string, handoff: boolean): string | null | undefined {
   let current = path.resolve(dir);
   for (;;) {
     const dotGit = path.join(current, ".git");
-    if (existsSync(dotGit)) return headOf(dotGit, current);
+    try {
+      const entry = lstatSync(dotGit, { throwIfNoEntry: false });
+      if (entry) {
+        if (handoff && !entry.isFile() && !entry.isDirectory()) return null;
+        return headOf(dotGit, current, handoff) ?? null;
+      }
+    } catch {
+      return null;
+    }
     const parent = path.dirname(current);
     if (parent === current) return undefined;
     current = parent;
   }
 }
 
-function headOf(dotGit: string, root: string): string | undefined {
+function headOf(dotGit: string, root: string, handoff: boolean): string | undefined {
   try {
     let gitDir = dotGit;
     if (statSync(dotGit).isFile()) {
@@ -39,7 +56,24 @@ function headOf(dotGit: string, root: string): string | undefined {
       if (!pointer) return undefined;
       gitDir = realGitPath(root, pointer);
     }
-    const head = readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+    const file = path.join(gitDir, "HEAD");
+    if (handoff && !lstatSync(file).isFile()) return;
+    const raw = readFileSync(file, "utf8");
+    const head = handoff ? raw.replace(/\r?\n$/, "") : raw.trim();
+    if (handoff) {
+      // 分离 HEAD 的短哈希只用于展示，不能当作交接时的分支凭据。
+      const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+      if (
+        !branch ||
+        /\p{Cc}/u.test(branch) ||
+        branch.startsWith("-") ||
+        branch.endsWith(".") ||
+        /[\s~^:?*[\\]|\.\.|@\{/.test(branch) ||
+        branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))
+      )
+        return;
+      return branch;
+    }
     const ref = head.match(/^ref:\s*refs\/heads\/(.+)$/)?.[1];
     if (ref) return ref;
     return /^[0-9a-f]{7,}$/i.test(head) ? head.slice(0, 7) : undefined;
