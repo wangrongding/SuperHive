@@ -5,14 +5,22 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+import { build as esbuild } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JoinRequest, PagePrompt } from "./ipc-contract.js";
+import { PagePrompts } from "./page-prompts.js";
+import { parseDeepLink } from "./remote-servers.js";
 import {
   CLI_REOPEN_HANDOFF_PREFIX,
   CLI_REOPEN_HANDOFF_TTL_MS,
@@ -311,6 +319,211 @@ describe("cli reopen handoff files", () => {
       joinUrl,
     );
   });
+
+  it("并发清理不误删新鲜的 .tmp-*/.claim-* 临时文件，仅清理超时残留", () => {
+    const dir = cliReopenHandoffDir(tempDir());
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmpName = `.tmp-${"1".repeat(32)}-${"a".repeat(12)}.json`;
+    const claimName = `.claim-${"2".repeat(32)}-${"b".repeat(12)}.json`;
+    const tmpPath = path.join(dir, tmpName);
+    const claimPath = path.join(dir, claimName);
+    // 即使写入尚未落完（0 字节 / 半截 JSON），只要未超 TTL，prune 绝不能误删
+    writeFileSync(tmpPath, "", { mode: 0o600 });
+    writeFileSync(claimPath, '{"url":"', { mode: 0o600 });
+    const afterWrite = Math.max(
+      Date.now(),
+      Math.ceil(statSync(tmpPath).mtimeMs),
+      Math.ceil(statSync(claimPath).mtimeMs),
+    );
+
+    expect(pruneCliReopenHandoffs(dir, afterWrite)).toBe(0);
+    expect(existsSync(tmpPath)).toBe(true);
+    expect(existsSync(claimPath)).toBe(true);
+
+    // 超过 TTL 后作为孤儿残留被清理
+    expect(pruneCliReopenHandoffs(dir, afterWrite + CLI_REOPEN_HANDOFF_TTL_MS + 1)).toBe(2);
+    expect(existsSync(tmpPath)).toBe(false);
+    expect(existsSync(claimPath)).toBe(false);
+  });
+
+  it("定向在 openSync 与 writeFileSync 之间插入清理 6/6 不丢文件，写入或改名报错立即清理 .tmp 残留", async () => {
+    const buildDir = tempDir();
+    const cjsFile = path.join(buildDir, "cli-mode.cjs");
+    await esbuild({
+      entryPoints: [path.join(import.meta.dirname, "cli-mode.ts")],
+      outfile: cjsFile,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+      external: ["electron"],
+    });
+
+    const req = createRequire(import.meta.url);
+    const fsMod = req("node:fs") as typeof import("node:fs");
+    const mod = req(cjsFile) as typeof import("./cli-mode.js");
+
+    // 场景 1：在 openSync 创建临时文件后、writeFileSync 写入前强制跑 prune（6/6）
+    const dir = cliReopenHandoffDir(tempDir());
+    const origWriteFileSync = fsMod.writeFileSync;
+    const origRenameSync = fsMod.renameSync;
+    let injectedPrunes = 0;
+    try {
+      fsMod.writeFileSync = ((...args: Parameters<typeof fsMod.writeFileSync>) => {
+        injectedPrunes += 1;
+        mod.pruneCliReopenHandoffs(dir, Date.now());
+        return origWriteFileSync(...args);
+      }) as typeof fsMod.writeFileSync;
+
+      for (let i = 0; i < 6; i += 1) {
+        const url = `superhive://join?url=${encodeURIComponent(`http://10.0.0.${i + 1}:8787/#r${i}`)}`;
+        const id = mod.writeCliReopenHandoff(dir, url, Date.now());
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
+        expect(mod.consumeCliReopenHandoff(dir, id!, Date.now())).toBe(url);
+      }
+      expect(injectedPrunes).toBe(6);
+      expect(readdirSync(dir)).toEqual([]);
+
+      // 场景 2：writeFileSync 抛出异常，不能遗留 .tmp-* 或 .json
+      fsMod.writeFileSync = (() => {
+        throw new Error("ENOSPC simulated");
+      }) as typeof fsMod.writeFileSync;
+      expect(mod.writeCliReopenHandoff(dir, joinUrl, Date.now())).toBeUndefined();
+      expect(readdirSync(dir)).toEqual([]);
+
+      // 场景 3：renameSync 抛出异常，同样立即清理 .tmp-* 残留
+      fsMod.writeFileSync = origWriteFileSync;
+      fsMod.renameSync = (() => {
+        throw new Error("EIO simulated");
+      }) as typeof fsMod.renameSync;
+      expect(mod.writeCliReopenHandoff(dir, agentJoinUrl, Date.now())).toBeUndefined();
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      fsMod.writeFileSync = origWriteFileSync;
+      fsMod.renameSync = origRenameSync;
+    }
+  });
+
+  it("双 Worker 线程并发写入+清理（256 次）零丢失，并发消费同一编号（128 轮）零双读零残留", async () => {
+    const buildDir = tempDir();
+    const mjsFile = path.join(buildDir, "cli-mode.mjs");
+    await esbuild({
+      entryPoints: [path.join(import.meta.dirname, "cli-mode.ts")],
+      outfile: mjsFile,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node20",
+      external: ["electron"],
+    });
+    const modUrl = pathToFileURL(mjsFile).href;
+
+    // 1. 双线程并发写入与穿插清理（每线程 128 次，共 256 份）
+    const writeDir = cliReopenHandoffDir(tempDir());
+    const writerCode = `
+      import { parentPort, workerData } from "node:worker_threads";
+      const mod = await import(workerData.modUrl);
+      const out = [];
+      for (let i = 0; i < workerData.count; i += 1) {
+        const url = "superhive://agent-join?server=" + encodeURIComponent("http://10.0.0.2:8787")
+          + "&room=r" + workerData.wid + "_" + i
+          + "&name=agent-" + workerData.wid
+          + "&token=hvs_tok_" + workerData.wid + "_" + i;
+        const id = mod.writeCliReopenHandoff(workerData.dir, url, Date.now());
+        if (i % 2 === 0) mod.pruneCliReopenHandoffs(workerData.dir, Date.now());
+        out.push({ id, url });
+      }
+      parentPort.postMessage(out);
+    `;
+    const runWorker = <T>(code: string, workerData: Record<string, unknown>): Promise<T> =>
+      new Promise((resolve, reject) => {
+        const w = new Worker(code, { eval: true, workerData });
+        w.once("message", resolve);
+        w.once("error", reject);
+        w.once("exit", (exitCode) => {
+          if (exitCode !== 0) reject(new Error(`worker exited with ${exitCode}`));
+        });
+      });
+
+    const [w1, w2] = await Promise.all([
+      runWorker<Array<{ id?: string; url: string }>>(writerCode, {
+        modUrl,
+        dir: writeDir,
+        wid: 1,
+        count: 128,
+      }),
+      runWorker<Array<{ id?: string; url: string }>>(writerCode, {
+        modUrl,
+        dir: writeDir,
+        wid: 2,
+        count: 128,
+      }),
+    ]);
+    const written = [...w1, ...w2];
+    expect(written).toHaveLength(256);
+    for (const item of written) {
+      expect(item.id).toMatch(/^[0-9a-f]{32}$/);
+      expect(consumeCliReopenHandoff(writeDir, item.id!, Date.now())).toBe(item.url);
+    }
+    expect(readdirSync(writeDir)).toEqual([]);
+
+    // 2. 双线程经 SharedArrayBuffer 屏障同步并发消费同一编号（128 轮，必须 128/128 精确单次命中）
+    const consumeDir = cliReopenHandoffDir(tempDir());
+    const rounds = 128;
+    const ids: string[] = [];
+    const urls: string[] = [];
+    for (let i = 0; i < rounds; i += 1) {
+      const url = `superhive://join?url=${encodeURIComponent(`http://10.0.0.9:8787/#race-${i}`)}`;
+      const id = writeCliReopenHandoff(consumeDir, url, Date.now());
+      expect(id).toMatch(/^[0-9a-f]{32}$/);
+      ids.push(id!);
+      urls.push(url);
+    }
+
+    const barrier = new SharedArrayBuffer(rounds * 4);
+    const consumerCode = `
+      import { parentPort, workerData } from "node:worker_threads";
+      const mod = await import(workerData.modUrl);
+      const sync = new Int32Array(workerData.barrier);
+      const got = [];
+      for (let i = 0; i < workerData.ids.length; i += 1) {
+        if (Atomics.add(sync, i, 1) === 0) {
+          while (Atomics.load(sync, i) < 2) {
+            /* spin until peer arrives */
+          }
+        }
+        got.push(mod.consumeCliReopenHandoff(workerData.dir, workerData.ids[i], Date.now()) ?? null);
+      }
+      parentPort.postMessage(got);
+    `;
+    const [r1, r2] = await Promise.all([
+      runWorker<Array<string | null>>(consumerCode, {
+        modUrl,
+        dir: consumeDir,
+        ids,
+        barrier,
+      }),
+      runWorker<Array<string | null>>(consumerCode, {
+        modUrl,
+        dir: consumeDir,
+        ids,
+        barrier,
+      }),
+    ]);
+
+    let doubleReads = 0;
+    let misses = 0;
+    for (let i = 0; i < rounds; i += 1) {
+      const a = r1[i];
+      const b = r2[i];
+      if (a && b) doubleReads += 1;
+      if (!a && !b) misses += 1;
+      expect(a ?? b).toBe(urls[i]);
+    }
+    expect(doubleReads).toBe(0);
+    expect(misses).toBe(0);
+    expect(readdirSync(consumeDir)).toEqual([]);
+  });
 });
 
 describe("forwardCliReopen", () => {
@@ -512,6 +725,31 @@ describe("forwardCliReopen", () => {
     expect(noDir.run).not.toHaveBeenCalled();
   });
 
+  it("open 超时或未消费时配 .unref() TTL 到期定时主动清理交接文件，减少残留窗口", () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, run, handoffDir } = fixture("darwin", true, executable, { timeoutMs: 5_000 });
+
+    // 场景 1：open 超时后暂留交接文件给慢启动桌面消费，满 TTL（60s）自动删除
+    emitOpenUrl(app, agentJoinUrl);
+    expect(readdirSync(handoffDir!)).toHaveLength(1);
+    vi.advanceTimersByTime(5_000);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(readdirSync(handoffDir!)).toHaveLength(1);
+
+    vi.advanceTimersByTime(CLI_REOPEN_HANDOFF_TTL_MS - 5_001);
+    expect(readdirSync(handoffDir!)).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(readdirSync(handoffDir!)).toEqual([]);
+
+    // 场景 2：open 返回成功但桌面端崩溃未消费，满 TTL 后同样自动清理
+    emitOpenUrl(app, joinUrl);
+    run.mock.calls[1]![3](null);
+    expect(readdirSync(handoffDir!)).toHaveLength(1);
+    vi.advanceTimersByTime(CLI_REOPEN_HANDOFF_TTL_MS);
+    expect(readdirSync(handoffDir!)).toEqual([]);
+  });
+
   it("activate 进行中到达的 open-url 排队转交，open-url 进行中的冗余 activate 合并，并支持队列去重与上限", () => {
     const { app, run, handoffDir } = fixture("darwin", true);
     app.emit("activate");
@@ -704,5 +942,212 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
     delivery.request(invite2);
     expect(delivered).toEqual([invite, invite2]);
     expect(delivery.hasPending()).toBe(false);
+
+    // 显式取消暂存请求
+    delivery.resetPage();
+    delivery.request({ kind: "agent", name: "rd-canceled" });
+    expect(delivery.hasPending()).toBe(true);
+    expect(delivery.cancelPending()).toBe(true);
+    expect(delivery.hasPending()).toBe(false);
+    expect(delivery.cancelPending()).toBe(false);
+  });
+
+  it("混合类型邀请（Agent / 普通远程 / 本机房间）全排列互斥，最终弹窗永远只显示最新邀请（24/24）", async () => {
+    const localOrigin = "http://127.0.0.1:8787";
+    const items = [
+      {
+        label: "agent-a",
+        url: "superhive://agent-join?server=http%3A%2F%2F10.0.0.1%3A8787&room=r-a&name=bot-a&token=hvs_tok_a_1234",
+      },
+      {
+        label: "remote-b",
+        url: "superhive://join?url=http%3A%2F%2F10.0.0.2%3A8787%2F%23room-b%3Finvite%3Dhvi_b",
+      },
+      {
+        label: "agent-c",
+        url: "superhive://agent-join?server=http%3A%2F%2F10.0.0.3%3A8787&room=r-c&name=bot-c&token=hvs_tok_c_1234",
+      },
+      {
+        label: "remote-d",
+        url: "superhive://join?url=http%3A%2F%2F10.0.0.4%3A8787%2F%23room-d%3Finvite%3Dhvi_d",
+      },
+    ];
+
+    const perms: Array<typeof items> = [];
+    const build = (rest: typeof items, prefix: typeof items) => {
+      if (rest.length === 0) {
+        perms.push(prefix);
+        return;
+      }
+      for (let i = 0; i < rest.length; i += 1) {
+        build([...rest.slice(0, i), ...rest.slice(i + 1)], [...prefix, rest[i]!]);
+      }
+    };
+    build(items, []);
+    expect(perms).toHaveLength(24);
+
+    for (const seq of perms) {
+      let dialogState: { kind: "paste"; url: string } | { kind: "agent"; roomId?: string } | null =
+        null;
+      let confirmFallbacks = 0;
+      let inviteSeq = 0;
+      const prompts = new PagePrompts({
+        hasWindow: () => true,
+        send: (prompt: PagePrompt) => {
+          if (prompt.kind === "join") {
+            dialogState = { kind: "paste", url: prompt.url };
+            prompts.answer({ id: prompt.id, result: "started" });
+          }
+          return true;
+        },
+      });
+      const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+        if (req.kind === "agent") {
+          dialogState = { kind: "agent", ...(req.roomId ? { roomId: req.roomId } : {}) };
+        }
+        return true;
+      });
+      const pendingOffers: Promise<void>[] = [];
+      const queue = new DeepLinkQueue((raw) => {
+        const parsed = parseDeepLink(raw);
+        if (!parsed) return;
+        if (parsed.kind === "open") {
+          const mySeq = ++inviteSeq;
+          delivery.cancelPending();
+          prompts.cancelKind("join");
+          pendingOffers.push(
+            prompts.ask({ kind: "join", url: parsed.url }).then((outcome) => {
+              if (mySeq !== inviteSeq) return;
+              if (!outcome.handled) confirmFallbacks += 1;
+            }),
+          );
+        } else {
+          inviteSeq += 1;
+          prompts.cancelKind("join");
+          delivery.request({
+            kind: "agent",
+            server: parsed.server,
+            roomId: parsed.roomId,
+            name: parsed.name,
+            token: parsed.token,
+          });
+        }
+      }, seq[0]!.url);
+      for (const next of seq.slice(1)) queue.receive(next.url);
+
+      queue.start();
+      // 模拟 main.ts:1113-1120 页面就绪固定顺序：先 pagePrompts.ready()，再 joinDelivery.setPageReady(true)
+      prompts.listen(true);
+      delivery.setListenerReady(true);
+      prompts.ready();
+      delivery.setPageReady(true);
+      await Promise.all(pendingOffers);
+
+      expect(confirmFallbacks).toBe(0);
+      const last = parseDeepLink(seq.at(-1)!.url)!;
+      if (last.kind === "open") {
+        expect(dialogState).toEqual({ kind: "paste", url: last.url });
+      } else {
+        expect(dialogState).toEqual({ kind: "agent", roomId: last.roomId });
+      }
+    }
+
+    // 补充验证：旧远程/Agent 邀请后收到本机房间深链，取消旧邀请只打开本机房间
+    const localLoaded: string[] = [];
+    const nav = new LocalPageNavigator();
+    const prompts = new PagePrompts({ hasWindow: () => true, send: () => true });
+    const delivery = new JoinRequestDelivery<JoinRequest>(() => true);
+    delivery.request({
+      kind: "agent",
+      server: "http://10.0.0.1:8787",
+      roomId: "old",
+      name: "bot",
+      token: "hvs_old_1234",
+    });
+    const oldJoin = prompts.ask({ kind: "join", url: "http://10.0.0.2:8787/#old" });
+    // 本机房间邀请到达
+    delivery.cancelPending();
+    prompts.cancelKind("join");
+    await nav.loadTarget(() => localLoaded.push(`${localOrigin}/#local-target`));
+    expect(delivery.hasPending()).toBe(false);
+    expect(await oldJoin).toEqual({ handled: true, result: "canceled" });
+    expect(localLoaded).toEqual([`${localOrigin}/#local-target`]);
+  });
+
+  it("showSplash() 服务切换等待 Cookie 写入期间到达的 Agent 邀请绝不发给旧页面，新页面 8/8 完整收到", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const oldPageReceived: JoinRequest[] = [];
+      const newPageReceived: JoinRequest[] = [];
+      let activePage: "old" | "new" = "old";
+
+      const prompts = new PagePrompts({ hasWindow: () => true, send: () => true });
+      const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+        if (activePage === "old") oldPageReceived.push(req);
+        else newPageReceived.push(req);
+        return true;
+      });
+      const nav = new LocalPageNavigator();
+
+      // 旧页面已经就绪并挂好监听
+      prompts.listen(true);
+      prompts.ready();
+      delivery.setListenerReady(true);
+      delivery.setPageReady(true);
+
+      // 切服 / 接管触发 showSplash()：必须同步重置 pagePrompts 和 joinDelivery（此时尚未导航！）
+      prompts.reset();
+      delivery.resetPage();
+
+      let finishCookie!: () => void;
+      const openTask = nav.loadHome(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishCookie = () => resolve(true);
+          }),
+        () => {
+          // did-start-navigation 发生在 Cookie 写完、loadURL 开始时
+          activePage = "new";
+          prompts.reset();
+          delivery.resetPage();
+        },
+      );
+
+      // 在等待 Cookie 写入期间（old 页面尚未被 loadURL 替换）收到 Agent 邀请
+      const invite: JoinRequest = {
+        kind: "agent",
+        server: "http://10.0.0.5:8787",
+        roomId: `switch-${round}`,
+        name: "rd-claude",
+        token: `hvs_switch_${round}_1234`,
+      };
+      delivery.request(invite);
+
+      // 旧页面绝不能收到这条邀请
+      expect(oldPageReceived).toEqual([]);
+      expect(delivery.hasPending()).toBe(true);
+
+      // Cookie 写完并切到新页面、新页面就绪并挂上监听后收到邀请
+      finishCookie();
+      await openTask;
+      delivery.setListenerReady(true);
+      delivery.setPageReady(true);
+
+      expect(oldPageReceived).toEqual([]);
+      expect(newPageReceived).toEqual([invite]);
+      expect(delivery.hasPending()).toBe(false);
+    }
+
+    // 核对 main.ts 生产接线与单测保持一致
+    const mainSource = readFileSync(path.join(import.meta.dirname, "main.ts"), "utf8");
+    const showSplashMatch = mainSource.match(
+      /function showSplash\([\s\S]*?^\s*pagePrompts\.reset\(\);[\s\S]*?^\s*joinDelivery\.resetPage\(\);/m,
+    );
+    expect(showSplashMatch).not.toBeNull();
+    expect(mainSource).toMatch(
+      /function sendJoinRequest\([\s\S]*?pagePrompts\.cancelKind\("join"\);[\s\S]*?joinDelivery\.request\(request\);/,
+    );
+    expect(mainSource).toMatch(
+      /async function offerJoin\([\s\S]*?joinDelivery\.cancelPending\(\);[\s\S]*?pagePrompts\.cancelKind\("join"\);/,
+    );
   });
 });

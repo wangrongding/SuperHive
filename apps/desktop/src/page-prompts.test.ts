@@ -219,6 +219,42 @@ describe("PagePrompts", () => {
     // 之后再问也不弹
     expect(await prompts.ask(confirm)).toEqual({ handled: true, result: "canceled" });
   });
+
+  it("cancelKind 只取消排队和在途中指定类型的请求，不影响其它确认且 reset 后不复活", async () => {
+    const { prompts, sent } = setup();
+    pageUp(prompts);
+
+    // 在途中的 join + confirm
+    const inflightJoin = prompts.ask({ kind: "join", url: "http://10.0.0.1:8787/#r1" });
+    const inflightConfirm = prompts.ask(confirm);
+    expect(sent).toHaveLength(2);
+    const oldJoinId = sent[0]!.id;
+    const confirmId = sent[1]!.id;
+
+    // 切回加载态后再排一条 join 和一条 update-check
+    prompts.reset();
+    const queuedJoin = prompts.ask({ kind: "join", url: "http://10.0.0.2:8787/#r2" });
+    const queuedUpdate = prompts.ask({ kind: "update-check" });
+
+    // 只取消 join：两条 join（原在途与新排队）立即记为 canceled，confirm 与 update-check 不受影响
+    expect(prompts.cancelKind("join")).toBe(2);
+    expect(await inflightJoin).toEqual({ handled: true, result: "canceled" });
+    expect(await queuedJoin).toEqual({ handled: true, result: "canceled" });
+    expect(await settled(inflightConfirm)).toBe("pending");
+    expect(await settled(queuedUpdate)).toBe("pending");
+
+    // 再次 reset 并就绪后，已取消的 join 不会复活，只有 confirm 与 update-check 重新发出
+    prompts.reset();
+    pageUp(prompts);
+    expect(sent.slice(2).map((item) => item.kind)).toEqual(["confirm", "update-check"]);
+
+    // 旧 join 迟到的 unsupported 回答被忽略
+    prompts.answer({ id: oldJoinId, result: "unsupported" });
+    prompts.answer({ id: confirmId, result: "confirmed" });
+    prompts.answer({ id: sent[3]!.id, result: "started" });
+    expect(await inflightConfirm).toEqual({ handled: true, result: "confirmed" });
+    expect(await queuedUpdate).toEqual({ handled: true, result: "started" });
+  });
 });
 
 describe("main.ts 里的系统对话框", () => {

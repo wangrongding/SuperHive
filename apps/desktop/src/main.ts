@@ -516,6 +516,8 @@ function runApp(): void {
     contents.send(IPC.joinRequest, request);
     return true;
   });
+  /** 邀请顺序代次：普通房间邀请与 Agent 邀请共用同一弹窗，后到的有效邀请取消尚未交付的旧邀请 */
+  let joinInviteSeq = 0;
   const localNav = new LocalPageNavigator();
   ipcMain.on(IPC.promptListen, (event, on: unknown) => {
     if (trusted(event)) pagePrompts.listen(on === true);
@@ -2090,6 +2092,8 @@ function runApp(): void {
 
   /** 让本机页面弹出「加入别人的房间」或「带 Agent 加入」 */
   function sendJoinRequest(request: JoinRequest): void {
+    joinInviteSeq += 1;
+    pagePrompts.cancelKind("join");
     showMainWindow();
     joinDelivery.request(request);
   }
@@ -2218,13 +2222,17 @@ function runApp(): void {
    * 页面弹不出来（老版本 Hive 的网页、停在首次填名字的页面、没有主窗口）就照旧先问要不要加入，再打开对方页面
    */
   async function offerJoin(target: { origin: string; url: string }): Promise<void> {
+    const seq = ++joinInviteSeq;
+    joinDelivery.cancelPending();
+    pagePrompts.cancelKind("join");
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
     }
     showMainWindow();
     const outcome = await pagePrompts.ask({ kind: "join", url: target.url });
-    if (!outcome.handled) await confirmRemote(target);
+    if (seq !== joinInviteSeq) return;
+    if (!outcome.handled) await confirmRemote(target, seq);
   }
 
   /**
@@ -2232,7 +2240,10 @@ function runApp(): void {
    * 在主窗口的网页里用确认弹窗问（应用刚启动、网页还没画好时排队，画好了再问）；
    * 网页里问不了（没有主窗口、加载画面停在出错页上、老版本 Hive 的网页）才弹系统对话框
    */
-  async function confirmRemote(target: { origin: string; url: string }): Promise<void> {
+  async function confirmRemote(
+    target: { origin: string; url: string },
+    seq?: number,
+  ): Promise<void> {
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
@@ -2256,9 +2267,11 @@ function runApp(): void {
       kind: "confirm",
       texts: { zh: textsFor("zh"), en: textsFor("en") },
     });
+    if (seq !== undefined && seq !== joinInviteSeq) return;
     const confirmed = outcome.handled
       ? outcome.result === "confirmed"
       : await confirmRemoteInDialog(info);
+    if (seq !== undefined && seq !== joinInviteSeq) return;
     if (confirmed) openRemote(target);
   }
 
@@ -2463,8 +2476,12 @@ function runApp(): void {
 
   /** 在主窗口上盖一层加载动画（已经盖着就从头再来）。窗口要等这一层画出第一帧再显示，不闪白 */
   function showSplash(window: BrowserWindow, phase: SplashPhase): void {
-    // 盖上加载画面后网页会重新载入（重试、连上接替的 Hive）：要问的先排队，等新页面画好
+    // 盖上加载画面后网页会重新载入（重试、切服、接管 Hive）：同步重置两类待投递通道并取消旧兜底计时，
+    // 避免等待 Cookie 写入期间到达的邀请误发给即将被替换的旧页面
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
     pagePrompts.reset();
+    joinDelivery.resetPage();
     if (splash) {
       splash.controller.restart(phase);
       renderSplash(splash.controller.model());
@@ -2505,9 +2522,12 @@ function runApp(): void {
   function failSplash(window: BrowserWindow, detail: string, title?: string): void {
     startHidden = false;
     if (!splash) showSplash(window, "starting");
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
-    // 网页被出错画面盖住了：要问的退回系统对话框，不一直挂着
+    // 网页被出错画面盖住了：要问的退回系统对话框，Agent 邀请继续暂存等恢复后派发
     pagePrompts.fail();
+    joinDelivery.resetPage();
     // 登录后在后台打开的还没放回 Dock：窗口亮出来时一起放，菜单栏才是 SuperHive 的
     showInDock();
     if (!window.isVisible()) window.show();
@@ -2597,6 +2617,8 @@ function runApp(): void {
     // 窗口销毁时全部结束
     window.webContents.on("did-start-navigation", (details) => {
       if (details.isMainFrame && !details.isSameDocument) {
+        clearTimeout(readyFallback);
+        readyFallback = undefined;
         terminals.detachOwner(contentsId);
         joinDelivery.resetPage();
         // 新页面接不接「带入我的 Agent」等它自己说；在那之前对方页面照旧弹自己的对话框
@@ -3842,6 +3864,7 @@ function runApp(): void {
     clean("installer", () => installer?.onQuit());
     clean("gate", () => gate?.dispose());
     clean("prompts", () => pagePrompts.dispose());
+    clean("joinDelivery", () => joinDelivery.cancelPending());
     clean("terminals", () => terminals.disposeAll());
     // 别人的页面（嵌在主窗口里的、单独的窗口）和右下角那一页先收掉：实测留着它们到真正退出那一刻，
     // 主进程在 will-quit 之后卡住不退（不发 quit，进程一直挂着）

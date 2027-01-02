@@ -111,6 +111,32 @@ export class PagePrompts {
     this.queue = [];
   }
 
+  /**
+   * 取消排队中及在途中指定类型的请求（记为已取消，调用方不会退回系统对话框）。
+   * 用于后到的新邀请取代尚未交付的旧邀请，避免旧邀请覆盖新邀请或触发旧的退回弹窗。
+   */
+  cancelKind(kind: PagePrompt["kind"]): number {
+    let count = 0;
+    const remaining: Pending[] = [];
+    for (const pending of this.queue) {
+      if (pending.prompt.kind === kind) {
+        pending.resolve({ handled: true, result: "canceled" });
+        count += 1;
+      } else {
+        remaining.push(pending);
+      }
+    }
+    this.queue = remaining;
+    for (const [id, pending] of this.inflight) {
+      if (pending.prompt.kind === kind) {
+        this.inflight.delete(id);
+        pending.resolve({ handled: true, result: "canceled" });
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   /** 网页交回的回答：形状不对、对不上号的不理，同一条只认第一次 */
   answer(input: unknown): void {
     if (!input || typeof input !== "object") return;

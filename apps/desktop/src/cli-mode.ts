@@ -10,7 +10,9 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -35,6 +37,7 @@ const MAX_PENDING_DEEP_LINKS = 8;
 const MAX_HANDOFF_FILE_BYTES = 8_192;
 const HANDOFF_ID_PATTERN = /^[0-9a-f]{32}$/;
 const HANDOFF_FILE_PATTERN = /^([0-9a-f]{32})\.json$/;
+const HANDOFF_SCRATCH_PATTERN = /^\.(?:tmp|claim)-[0-9a-f]{32}-[0-9a-f]{12}\.json$/;
 
 /**
  * `/usr/bin/open -n` 重开桌面端时仅按白名单保留必要系统会话变量；
@@ -180,7 +183,10 @@ function ensureSecureHandoffDir(dir: string): boolean {
   return isSecureHandoffDir(dir);
 }
 
-/** 清理交接目录里已过期或损坏的残留文件（跳过符号链接与非本人文件） */
+/**
+ * 清理交接目录里已过期或损坏的残留文件（跳过符号链接与非本人文件）。
+ * 写入中（.tmp-*）与消费中（.claim-*）的临时文件仅在超过 TTL 后清理，绝不误删正在写入的新文件。
+ */
 export function pruneCliReopenHandoffs(dir: string, now = Date.now()): number {
   if (!isSecureHandoffDir(dir)) return 0;
   const uid = currentUid();
@@ -192,19 +198,32 @@ export function pruneCliReopenHandoffs(dir: string, now = Date.now()): number {
     return 0;
   }
   for (const name of entries) {
-    if (!HANDOFF_FILE_PATTERN.test(name)) continue;
+    const isScratch = HANDOFF_SCRATCH_PATTERN.test(name);
+    if (!isScratch && !HANDOFF_FILE_PATTERN.test(name)) continue;
     const file = path.join(dir, name);
     try {
       const stat = lstatSync(file);
       if (stat.isSymbolicLink() || !stat.isFile()) continue;
       if (uid !== undefined && stat.uid !== uid) continue;
-      let expired =
-        stat.size > MAX_HANDOFF_FILE_BYTES || now - stat.mtimeMs > CLI_REOPEN_HANDOFF_TTL_MS;
+      if (isScratch) {
+        if (now - stat.mtimeMs > CLI_REOPEN_HANDOFF_TTL_MS) {
+          unlinkSync(file);
+          removed += 1;
+        }
+        continue;
+      }
+      let expired = stat.size > MAX_HANDOFF_FILE_BYTES;
       if (!expired) {
         const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
         try {
-          const parsed = JSON.parse(readFileSync(fd, "utf8")) as { expiresAt?: unknown };
-          expired = typeof parsed.expiresAt !== "number" || now > parsed.expiresAt;
+          const fdStat = fstatSync(fd);
+          if (!fdStat.isFile() || (uid !== undefined && fdStat.uid !== uid)) continue;
+          if (fdStat.size > MAX_HANDOFF_FILE_BYTES) {
+            expired = true;
+          } else {
+            const parsed = JSON.parse(readFileSync(fd, "utf8")) as { expiresAt?: unknown };
+            expired = typeof parsed.expiresAt !== "number" || now > parsed.expiresAt;
+          }
         } catch {
           expired = true;
         } finally {
@@ -212,17 +231,20 @@ export function pruneCliReopenHandoffs(dir: string, now = Date.now()): number {
         }
       }
       if (expired) {
-        rmSync(file, { force: true });
+        unlinkSync(file);
         removed += 1;
       }
     } catch {
-      /* 单条清理失败不影响其余条目 */
+      /* 单条清理失败或已被并发消费不影响其余条目 */
     }
   }
   return removed;
 }
 
-/** 把合法深链接写入 0600 一次性交接文件，返回无敏感信息的随机 32 位十六进制编号 */
+/**
+ * 把合法深链接以「写 0600 临时文件 → 关闭 → 原子改名」发布为一次性交接文件，
+ * 返回无敏感信息的随机 32 位十六进制编号；写入或改名失败时立即清理临时文件。
+ */
 export function writeCliReopenHandoff(
   dir: string,
   rawUrl: string,
@@ -232,7 +254,9 @@ export function writeCliReopenHandoff(
   if (!safeUrl || !ensureSecureHandoffDir(dir)) return undefined;
   pruneCliReopenHandoffs(dir, now);
   const id = randomBytes(16).toString("hex");
-  const file = path.join(dir, `${id}.json`);
+  const nonce = randomBytes(6).toString("hex");
+  const tmpFile = path.join(dir, `.tmp-${id}-${nonce}.json`);
+  const finalFile = path.join(dir, `${id}.json`);
   const payload = JSON.stringify({
     url: safeUrl,
     createdAt: now,
@@ -241,18 +265,39 @@ export function writeCliReopenHandoff(
   const flags =
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   let fd: number | undefined;
+  let published = false;
   try {
-    fd = openSync(file, flags, 0o600);
+    fd = openSync(tmpFile, flags, 0o600);
     writeFileSync(fd, payload, "utf8");
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmpFile, finalFile);
+    published = true;
     return id;
   } catch {
     return undefined;
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* 已关闭 */
+      }
+    }
+    if (!published) {
+      try {
+        rmSync(tmpFile, { force: true });
+      } catch {
+        /* 已清理或未创建 */
+      }
+    }
   }
 }
 
-/** 原子读取并立即删除一次性交接文件；编号非法、超时、权限异常或符号链接一律拒绝 */
+/**
+ * 原子独占读取并删除一次性交接文件：读取前先原子改名为唯一 .claim-* 抢占独占权，
+ * 防止并发读取者双双消费同一编号；编号非法、超时、权限异常或符号链接一律拒绝。
+ */
 export function consumeCliReopenHandoff(
   dir: string,
   id: string,
@@ -260,11 +305,24 @@ export function consumeCliReopenHandoff(
 ): string | undefined {
   if (!HANDOFF_ID_PATTERN.test(id) || !isSecureHandoffDir(dir)) return undefined;
   const file = path.join(dir, `${id}.json`);
+  const claimFile = path.join(dir, `.claim-${id}-${randomBytes(6).toString("hex")}.json`);
   const uid = currentUid();
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
+    if (uid !== undefined && stat.uid !== uid) return undefined;
+  } catch {
+    return undefined;
+  }
+  try {
+    renameSync(file, claimFile);
+  } catch {
+    return undefined;
+  }
   let fd: number | undefined;
   let ownedRegularFile = false;
   try {
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(claimFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const stat = fstatSync(fd);
     if (!stat.isFile()) return undefined;
     if (uid !== undefined && stat.uid !== uid) return undefined;
@@ -294,7 +352,7 @@ export function consumeCliReopenHandoff(
     }
     if (ownedRegularFile) {
       try {
-        rmSync(file, { force: true });
+        rmSync(claimFile, { force: true });
       } catch {
         /* 已被消费或清理 */
       }
@@ -457,6 +515,12 @@ export class JoinRequestDelivery<T> {
     this.listenerReady = false;
   }
 
+  cancelPending(): boolean {
+    if (this.pending === undefined) return false;
+    this.pending = undefined;
+    return true;
+  }
+
   hasPending(): boolean {
     return this.pending !== undefined;
   }
@@ -521,6 +585,7 @@ export function forwardCliReopen(
 
   function launch(url?: string): void {
     let handoffId: string | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     if (url) {
       if (!handoffDir) {
         console.error("[superhive-desktop] failed to reopen desktop: handoff directory missing");
@@ -533,6 +598,11 @@ export function forwardCliReopen(
         drainNext();
         return;
       }
+      const createdId = handoffId;
+      expiryTimer = setTimeout(() => {
+        removeCliReopenHandoff(handoffDir, createdId);
+      }, CLI_REOPEN_HANDOFF_TTL_MS);
+      expiryTimer.unref?.();
     }
 
     inFlight = true;
@@ -549,7 +619,10 @@ export function forwardCliReopen(
       inFlight = false;
       inFlightUrl = undefined;
       if (error) {
-        if (handoffId && handoffDir && !timedOut) removeCliReopenHandoff(handoffDir, handoffId);
+        if (handoffId && handoffDir && !timedOut) {
+          clearTimeout(expiryTimer);
+          removeCliReopenHandoff(handoffDir, handoffId);
+        }
         console.error("[superhive-desktop] failed to reopen desktop:", formatOpenError(error, url));
       }
       drainNext();
