@@ -49,6 +49,7 @@ const actions = () => ({
   return: t("退回"),
   pass: t("通过并关闭"),
   reopen: t("重新打开"),
+  delete: t("删除问题"),
 });
 const named = (table: Record<string, string>, key: string) => table[key] ?? key;
 const options = (table: Record<string, string>) =>
@@ -234,6 +235,7 @@ export function TestingPanel() {
   const [pending, setPending] = useState<string>();
   const busy = !!pending;
   const openingClick = useRef<MouseEvent | undefined>(undefined);
+  const confirmingDelete = useRef(false);
   const [error, setError] = useState("");
   const [invalidNote, setInvalidNote] = useState(false);
   const [stale, setStale] = useState(false);
@@ -467,9 +469,13 @@ export function TestingPanel() {
       setPending(undefined);
     }
   }
-  function transition(action: string, event: MouseEvent) {
-    if (!selected || stale || busy) return;
-    // Opening an issue, saving an edit or submitting a fix can place "Pass" under the pointer.
+  async function transition(
+    action: "fix" | "return" | "pass" | "reopen" | "delete",
+    event: MouseEvent,
+  ) {
+    if (!selected || stale || busy || confirmingDelete.current) return;
+    // A newly displayed action may be under the pointer. Check before opening
+    // a dialog, never replay the opening click after the user confirms.
     const previous = openingClick.current;
     if (
       previous &&
@@ -478,19 +484,33 @@ export function TestingPanel() {
       Math.hypot(event.clientX - previous.clientX, event.clientY - previous.clientY) < 12
     )
       return;
+    const target = { resource, action, id: selected.id, expectedVersion: selected.version };
+    if (action === "delete") {
+      if (document.querySelector('[role="alertdialog"]')) return;
+      confirmingDelete.current = true;
+      try {
+        const confirmed = await confirmAction({
+          title: t("删除问题？"),
+          message: note
+            ? t("问题和未提交的说明将被移除，已保存的记录仍会保留。")
+            : t("从房间列表移除，保留处理记录。"),
+          confirmLabel: t("删除"),
+          danger: true,
+          openingClick: event,
+          fallbackFocus: backRef.current,
+        });
+        if (confirmed) await run(target);
+      } finally {
+        confirmingDelete.current = false;
+      }
+      return;
+    }
     if (["return", "fix", "reopen"].includes(action) && !note.trim()) {
       setInvalidNote(true);
       noteRef.current?.focus();
       return;
     }
-    openingClick.current = event;
-    void run({
-      resource,
-      action,
-      id: selected.id,
-      expectedVersion: selected.version,
-      ...(action !== "delete" && note.trim() ? { note: note.trim() } : {}),
-    });
+    await run({ ...target, ...(note.trim() ? { note: note.trim() } : {}) }, event);
   }
   const state = selected?.data.status;
   const noteConflict = !!submitted && submitted.version !== selected?.version;
@@ -741,20 +761,7 @@ export function TestingPanel() {
                   variant="ghost"
                   disabled={busy}
                   loading={pending === "delete"}
-                  onClick={async (event) => {
-                    if (
-                      await confirmAction({
-                        title: t("删除问题？"),
-                        message: note
-                          ? t("问题和未提交的说明将被移除，已保存的记录仍会保留。")
-                          : t("从房间列表移除，保留处理记录。"),
-                        confirmLabel: t("删除"),
-                        danger: true,
-                        openingClick: event.nativeEvent,
-                      })
-                    )
-                      transition("delete", event.nativeEvent);
-                  }}
+                  onClick={(e) => transition("delete", e.nativeEvent)}
                 >
                   <Icon name="trash" size={15} />
                   {t("删除问题")}

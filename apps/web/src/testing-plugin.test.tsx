@@ -288,6 +288,95 @@ it("a quick second click at the row location cannot pass the issue", async () =>
   expect(api.actions.run).not.toHaveBeenCalled();
 });
 
+it("blocks row click-through before opening delete and accepts a deliberate click elsewhere", async () => {
+  await renderPanel(["read", "update", "delete"]);
+  const clickAt = (element: HTMLElement, x: number, time: number, detail = 1) => {
+    const event = new MouseEvent("click", { bubbles: true, detail, clientX: x, clientY: 420 });
+    Object.defineProperty(event, "timeStamp", { value: time });
+    fireEvent(element, event);
+  };
+  clickAt(screen.getByText("Example"), 120, 1000);
+  const remove = button("删除问题");
+  // Replacing the row with the detail view can reset the browser's click count.
+  clickAt(remove, 122, 1180);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  clickAt(remove, 120, 1220, 2);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(api.actions.run).not.toHaveBeenCalled();
+
+  clickAt(remove, 80, 1260);
+  clickAt(remove, 80, 1270, 2);
+  expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+  expect(document.activeElement).toBe(button("取消"));
+  clickAt(button("删除"), 80, 1320, 2);
+  expect(api.actions.run).not.toHaveBeenCalled();
+  api.actions.run.mockResolvedValueOnce({ record: { ...issue, operation: "delete" } });
+  clickAt(button("删除"), 80, 1960);
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(api.actions.run).toHaveBeenCalledTimes(1);
+  expect(api.actions.run.mock.calls[0]![0]).toMatchObject({
+    resource: "issues",
+    action: "delete",
+    id: issue.id,
+    expectedVersion: issue.version,
+  });
+  expect(screen.queryByRole("button", { name: "返回列表" })).toBeNull();
+});
+
+it("can cancel and retry delete by keyboard without deleting a newer version or sending a draft", async () => {
+  await renderPanel(["read", "update", "delete"]);
+  const user = userEvent.setup();
+  fireEvent.click(screen.getByText("Example"));
+  fireEvent.change(textbox("处理说明"), { target: { value: "Not submitted" } });
+  const remove = button("删除问题");
+  remove.focus();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("alertdialog");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(document.activeElement).toBe(remove);
+  expect(api.actions.run).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("alertdialog");
+  api.records.get.mockResolvedValue({ record: { ...issue, version: 3 } });
+  act(() => api.events.subscribe.mock.calls[0]![0]({ type: "resync" }));
+  await screen.findByText(/· v3/);
+  api.actions.run.mockRejectedValueOnce(new PluginClientError("CONFLICT", "Conflict"));
+  await user.keyboard("{Tab}{Enter}");
+  await screen.findByText("别人已改过这条问题。请核对最新记录，再重新编辑。");
+  expect(api.actions.run).toHaveBeenCalledTimes(1);
+  expect(api.actions.run.mock.calls[0]![0]).toEqual({
+    resource: "issues",
+    action: "delete",
+    id: issue.id,
+    expectedVersion: issue.version,
+    clientMessageId: expect.any(String),
+  });
+  expect(textbox("处理说明").value).toBe("Not submitted");
+});
+
+it("returns to the back button if the issue disappears during delete confirmation", async () => {
+  await renderPanel(["read", "delete"]);
+  fireEvent.click(screen.getByText("Example"));
+  const remove = button("删除问题");
+  remove.focus();
+  fireEvent.click(remove);
+  const dialog = await screen.findByRole("alertdialog");
+  api.records.get.mockRejectedValueOnce(new PluginClientError("NOT_FOUND", "Gone"));
+  api.records.history.mockResolvedValue({
+    records: [{ ...issue, version: 3, action: "delete" }, issue],
+    nextCursor: null,
+  });
+  act(() => api.events.subscribe.mock.calls[0]![0]({ type: "resync" }));
+  await screen.findByText("问题已删除。");
+  expect(remove.isConnected).toBe(false);
+  await screen.findByText("删除问题", { selector: "strong" });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(document.activeElement).toBe(button("返回列表"));
+  expect(api.actions.run).not.toHaveBeenCalled();
+});
+
 it("keeps focus on the status filter while clearing an empty search", async () => {
   await renderPanel(["read"]);
   api.records.list.mockImplementation(async ({ resource, filter }) => ({
