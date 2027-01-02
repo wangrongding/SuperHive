@@ -164,7 +164,7 @@ export function RoomSidebar({
   openProgress: (trigger: HTMLElement) => void;
   /** 用户菜单「在其他设备登录」：只在这台电脑（或已登录的设备）上给房主 */
   openOwnerDevices?: (() => void) | undefined;
-  openFeedback?: (() => void) | undefined;
+  openFeedback?: ((trigger: HTMLElement | null) => void) | undefined;
   /** 打开快捷键帮助；trigger 是关上后焦点要回去的地方 */
   openShortcuts: (trigger: HTMLElement | null) => void;
   openRoomDialog: (
@@ -613,7 +613,7 @@ export function RoomSidebar({
                 role="menuitem"
                 onClick={() => {
                   setUserMenuOpen(false);
-                  openFeedback();
+                  openFeedback(userMenuTriggerRef.current);
                 }}
               >
                 <Icon name="message" size={15} />
@@ -655,7 +655,7 @@ export function RoomSidebar({
               className="sidebar-feedback"
               label={t("反馈问题 / 建议功能")}
               aria-haspopup="dialog"
-              onClick={openFeedback}
+              onClick={(event) => openFeedback(event.currentTarget)}
             >
               <Icon name="message" size={18} />
             </IconButton>

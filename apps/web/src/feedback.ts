@@ -477,7 +477,7 @@ export function targetPrefill(
 }
 
 export type FeedbackSectionId =
-  "invocation" | "agent" | "logs" | "environment" | "runtimes" | "failures";
+  "invocation" | "agent" | "logs" | "environment" | "runtimes" | "failures" | "incident";
 export type FeedbackSection = {
   id: FeedbackSectionId;
   title: string;

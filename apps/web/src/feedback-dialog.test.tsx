@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import type { LocalAgentsState } from "./local-agents";
 import { FeedbackDialog } from "./feedback-dialog";
 import { copyTextToClipboard } from "./clipboard";
+import * as confirmation from "./confirm-dialog";
 import { setLocalePreference } from "./i18n";
 
 vi.mock("./clipboard", () => ({ copyTextToClipboard: vi.fn(async () => undefined) }));
@@ -38,7 +39,7 @@ function props(
       enabled: true,
       mode: "local",
       hostPlatform: "darwin",
-      agents: [{ name: "local-agent", access: "workspace", status: "running" }],
+      agents: [{ id: "local-1", name: "local-agent", access: "workspace", status: "running" }],
       agentClis: vi.fn(async () => ({ tools: [codex] })),
       logs: vi.fn(async () => []),
       refreshAgents: vi.fn(async () => undefined),
@@ -69,6 +70,18 @@ function fill() {
   });
 }
 
+function button(name: string) {
+  return screen.getByRole("button", { name });
+}
+
+function assign() {
+  fireEvent.click(screen.getByRole("combobox", { name: "本机 Agent" }));
+  fireEvent.click(screen.getByRole("option", { name: /local-agent.*在线/ }));
+  fireEvent.change(screen.getByLabelText("贡献目录"), {
+    target: { value: "superhive-contribution" },
+  });
+}
+
 describe("feedback dialog", () => {
   it("keeps generic feedback blank but explicitly prefills an incident entry without private error text", async () => {
     const recentIncident = {
@@ -89,6 +102,87 @@ describe("feedback dialog", () => {
       "private-room",
     );
     await runtimesLoaded();
+    expect((screen.getByLabelText("附上最近故障单摘要") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByLabelText("附上最近故障单摘要"));
+    fireEvent.click(button("预览最终正文"));
+    const body = (screen.getByLabelText("反馈正文") as HTMLTextAreaElement).value;
+    expect(body).toContain("### 故障单摘要");
+    expect(body).not.toContain("private-room");
+  });
+
+  it("keeps optional steps and diagnostic choices independent when changing type or returning from preview", async () => {
+    render(<FeedbackDialog {...props()} />);
+    await runtimesLoaded();
+    fill();
+    fireEvent.click(screen.getByText("复现步骤与结果（可选）"));
+    fireEvent.change(screen.getByLabelText("复现步骤"), { target: { value: "Open settings" } });
+    fireEvent.click(screen.getByLabelText("环境与版本"));
+    const bug = screen.getByRole("radio", { name: "报告问题" });
+    fireEvent.keyDown(bug, { key: "ArrowRight" });
+    expect(screen.getByRole("radio", { name: "建议功能" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.queryByLabelText("复现步骤")).toBeNull();
+    fireEvent.click(button("全选"));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+    fireEvent.click(button("全部取消"));
+    fireEvent.click(button("预览最终正文"));
+    expect((screen.getByLabelText("反馈正文") as HTMLTextAreaElement).value).not.toMatch(
+      /诊断信息|Open settings/,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+    fireEvent.click(button("返回编辑"));
+    fireEvent.click(screen.getByRole("radio", { name: "报告问题" }));
+    expect((screen.getByLabelText("复现步骤") as HTMLTextAreaElement).value).toBe("Open settings");
+    expect(
+      (screen.getByRole("checkbox", { checked: true }) as HTMLInputElement).labels?.[0]
+        ?.textContent,
+    ).toContain("Agent 运行时");
+    fireEvent.click(button("预览最终正文"));
+    expect((screen.getByLabelText("反馈正文") as HTMLTextAreaElement).value).toContain(
+      "Open settings",
+    );
+  });
+
+  it("keeps text on a cancelled close and lets the author discard it explicitly", async () => {
+    const confirm = vi
+      .spyOn(confirmation, "confirmAction")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const initial = props();
+    render(<FeedbackDialog {...initial} />);
+    await runtimesLoaded();
+    fill();
+    const title = screen.getByLabelText("标题");
+    fireEvent.keyDown(title, { key: "Escape", isComposing: true });
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.keyDown(title, { key: "Escape" });
+    });
+    expect(initial.onClose).not.toHaveBeenCalled();
+    expect((title as HTMLInputElement).value).toBe("Settings fail");
+    await act(async () => {
+      fireEvent.keyDown(title, { key: "Escape" });
+    });
+    expect(initial.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries only the failed source and never includes its error text", async () => {
+    const loadDiagnostics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("private response"))
+      .mockResolvedValueOnce({ failures: [] });
+    const initial = props({ loadDiagnostics });
+    render(<FeedbackDialog {...initial} />);
+    fill();
+    fireEvent.click(await screen.findByRole("button", { name: "读取失败，重试" }));
+    expect(await screen.findByText("近期无失败")).toBeTruthy();
+    expect(loadDiagnostics).toHaveBeenCalledTimes(2);
+    expect(initial.local.agentClis).toHaveBeenCalledTimes(1);
+    fireEvent.click(button("预览最终正文"));
+    const text = (screen.getByLabelText("反馈正文") as HTMLTextAreaElement).value;
+    expect(text).toContain("Settings do not open");
+    expect(text).not.toMatch(/private response|近期无失败|最近失败的调用/);
   });
   it("freezes the preview so late runtime diagnostics cannot silently change the submitted report", async () => {
     const initial = props();
@@ -249,25 +343,33 @@ describe("feedback dialog", () => {
     fireEvent.change(screen.getByLabelText("描述"), { target: { value: "长正文 ".repeat(1_000) } });
     fireEvent.click(screen.getByRole("button", { name: "预览最终正文" }));
     vi.mocked(copyTextToClipboard).mockRejectedValueOnce(new Error("denied"));
-    fireEvent.click(screen.getByRole("button", { name: "去 GitHub 确认提交" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "打开 GitHub" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "复制正文" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("手动复制");
+    const text = screen.getByLabelText("反馈正文") as HTMLTextAreaElement;
+    expect(text.selectionStart).toBe(0);
+    expect(text.selectionEnd).toBe(text.value.length);
+    expect(document.activeElement).toBe(text);
     expect(open).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "去 GitHub 确认提交" }));
+    fireEvent.click(screen.getByRole("button", { name: "复制正文" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("正文较长"));
     expect(open).not.toHaveBeenCalled();
-    const link = screen.getByRole("link", { name: "打开生成的 GitHub 链接" }) as HTMLAnchorElement;
+    const link = screen.getByRole("link", { name: "打开 GitHub" }) as HTMLAnchorElement;
     expect(link.href.length).toBeLessThan(2_000);
+    expect(new URL(link.href).searchParams.has("body")).toBe(false);
     expect(vi.mocked(copyTextToClipboard).mock.calls.at(-1)?.[0]).toContain("长正文");
   });
 
   it("offers feature feedback without hidden bug fields and renders English", async () => {
     setLocalePreference("en");
     render(<FeedbackDialog {...props()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Suggest a feature" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Suggest a feature" }));
     expect(screen.queryByLabelText("Steps to reproduce")).toBeNull();
     expect(screen.getByRole("dialog", { name: "Feedback and contributing" })).toBeTruthy();
     await runtimesLoaded("Reading runtime versions…");
-    expect(screen.getByRole("checkbox", { name: "Agent runtimes" })).toBeTruthy();
+    expect(
+      (screen.getByRole("checkbox", { name: "Agent runtimes" }) as HTMLInputElement).checked,
+    ).toBe(false);
   });
 
   it("requires an explicit local Agent and directory and avoids double dispatch or uncertain retries", async () => {
@@ -280,22 +382,110 @@ describe("feedback dialog", () => {
     );
     render(<FeedbackDialog {...props({ onContribute, startContributing: true })} />);
     fill();
-    fireEvent.click(screen.getByRole("combobox", { name: "本机 Agent" }));
-    fireEvent.click(screen.getByRole("option", { name: "local-agent" }));
-    fireEvent.change(screen.getByLabelText("贡献目录"), {
-      target: { value: "/tmp/superhive-contribution" },
-    });
+    expect(button("预览任务").hasAttribute("disabled")).toBe(true);
+    assign();
+    fireEvent.click(screen.getByRole("button", { name: "预览任务" }));
+    const task = (screen.getByLabelText("任务正文") as HTMLTextAreaElement).value;
+    expect(task).not.toContain("token=secret");
+    expect(onContribute).not.toHaveBeenCalled();
     const send = screen.getByRole("button", { name: "确认交给 Agent" });
     fireEvent.click(send);
     fireEvent.click(send);
     expect(onContribute).toHaveBeenCalledTimes(1);
+    expect(onContribute).toHaveBeenCalledWith("local-agent", task);
     expect(onContribute).toHaveBeenCalledWith(
       "local-agent",
       expect.stringContaining("hive_ask_human"),
     );
     await act(async () => finish(false));
     expect(screen.getByRole("status").textContent).toContain("未收到回执");
-    expect(screen.getByRole("button", { name: "任务已发送" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "确认交给 Agent" })).toBeNull();
+    expect(screen.getByRole("button", { name: "完成" })).toBeTruthy();
+  });
+
+  it("returns to the Agent picker from a blank area but leaves other inputs focused", async () => {
+    render(<FeedbackDialog {...props({ startContributing: true })} />);
+    await runtimesLoaded();
+    const picker = screen.getByRole("combobox");
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(picker);
+    fireEvent.pointerDown(screen.getByRole("heading", { name: "反馈与共建" }));
+    dialog.focus();
+    await waitFor(() => expect(document.activeElement).toBe(picker));
+    const input = screen.getByLabelText("贡献目录");
+    fireEvent.click(picker);
+    fireEvent.pointerDown(input);
+    input.focus();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("checks the issue, the current room, and Agent availability again before sending", async () => {
+    const initial = props({ roomId: "room-a" });
+    const { rerender } = render(<FeedbackDialog {...initial} />);
+    await runtimesLoaded();
+    fill();
+    fireEvent.click(button("让我的 Agent 来修"));
+    assign();
+    const issue = screen.getByLabelText("关联 issue（可选）");
+    fireEvent.change(issue, { target: { value: "https://example.invalid/issues/5" } });
+    expect(issue.getAttribute("aria-invalid")).toBe("true");
+    expect(button("预览任务").hasAttribute("disabled")).toBe(true);
+    fireEvent.change(issue, {
+      target: { value: "https://github.com/wangrongding/SuperHive/issues/5" },
+    });
+    fireEvent.click(button("预览任务"));
+    expect((screen.getByLabelText("任务正文") as HTMLTextAreaElement).value).toContain(
+      "SuperHive/issues/5",
+    );
+    expect(screen.queryByRole("button", { name: "去 GitHub 确认提交" })).toBeNull();
+    const replacement = { ...initial.local.agents[0]!, id: "local-2" };
+    for (const patch of [
+      { roomId: "room-b" },
+      { participants: [] },
+      { canContribute: false },
+      { local: { ...initial.local, agents: [replacement] } },
+      {
+        local: { ...initial.local, agents: [{ ...initial.local.agents[0]!, name: "renamed" }] },
+        participants: [{ ...initial.participants[0]!, username: "renamed" }],
+      },
+    ]) {
+      rerender(<FeedbackDialog {...initial} {...patch} />);
+      const send = button("确认交给 Agent");
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(send);
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    expect(initial.onContribute).not.toHaveBeenCalled();
+  });
+
+  it("ignores a second click at the preview button and allows retry after a known failure", async () => {
+    const onContribute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Disconnected"))
+      .mockResolvedValueOnce(true);
+    render(<FeedbackDialog {...props({ onContribute, startContributing: true })} />);
+    await runtimesLoaded();
+    fill();
+    assign();
+    const spot = { detail: 1, clientX: 210, clientY: 405 };
+    const previewButton = button("预览任务");
+    const sendClick = new MouseEvent("click", { bubbles: true, ...spot });
+    fireEvent(previewButton, sendClick);
+    const send = button("确认交给 Agent");
+    const repeat = new MouseEvent("click", { bubbles: true, ...spot, detail: 2 });
+    Object.defineProperty(repeat, "timeStamp", { value: sendClick.timeStamp + 40 });
+    fireEvent(send, repeat);
+    expect(onContribute).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    expect((await screen.findByRole("alert")).textContent).toBe("Disconnected");
+    fireEvent.click(send);
+    expect((await screen.findByRole("status")).textContent).toContain("任务已保存到房间");
+    expect(screen.getByRole("dialog", { name: "任务发送结果" })).toBeTruthy();
+    expect(screen.queryByText(/确认后发送/)).toBeNull();
+    expect(onContribute).toHaveBeenCalledTimes(2);
+    expect(onContribute.mock.calls[1]).toEqual(onContribute.mock.calls[0]);
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
   });
 
   it("does not offer local dispatch to visitors or remote users", async () => {
@@ -307,9 +497,9 @@ describe("feedback dialog", () => {
     );
     fill();
     expect(screen.queryByRole("option", { name: "local-agent" })).toBeNull();
-    expect(screen.getByRole("button", { name: "确认交给 Agent" }).hasAttribute("disabled")).toBe(
-      true,
-    );
+    expect(screen.getByRole("button", { name: "预览任务" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("房主");
+    expect(screen.queryByRole("combobox")).toBeNull();
     expect(onContribute).not.toHaveBeenCalled();
     await runtimesLoaded();
   });

@@ -53,6 +53,8 @@ export type SelectOption<T extends string = string> = {
   /** 选项左边的图标，比如 Agent 头像、运行时图标 */
   icon?: ReactNode;
   disabled?: boolean;
+  /** 禁用原因，悬停时即使文字没截断也显示。 */
+  disabledReason?: string;
   /** 分组标题：相邻同名的选项归到一组 */
   group?: string;
   /** 选项右边的淡字标记，比如「当前」 */
@@ -93,6 +95,8 @@ export type SelectProps<T extends string = string> = {
   allowCustom?: boolean | { description?: string };
   /** 每次打开时调用，比如按需加载选项 */
   onOpen?: () => void;
+  /** 点所在弹窗的非交互区域收起时，把焦点还给触发框。 */
+  refocusOnDialogBackground?: boolean;
   /** 选项还在加载：面板里写「加载中…」 */
   loading?: boolean;
   /** 外观：box 方框（默认，表单里用）/ chip 筛选条上的小胶囊 */
@@ -211,6 +215,7 @@ export function Select<T extends string = string>({
   filterPlaceholder,
   allowCustom = false,
   onOpen,
+  refocusOnDialogBackground = false,
   loading = false,
   appearance = "box",
   ...aria
@@ -477,7 +482,11 @@ export function Select<T extends string = string>({
       // 外面弹窗的 Esc、↑↓ 就不灵了，交还给触发框
       window.setTimeout(() => {
         const focused = document.activeElement;
-        if (!focused || focused === document.body)
+        if (
+          !focused ||
+          focused === document.body ||
+          (refocusOnDialogBackground && focused === triggerRef.current?.closest('[role="dialog"]'))
+        )
           triggerRef.current?.focus({ preventScroll: true });
       });
     };
@@ -497,7 +506,7 @@ export function Select<T extends string = string>({
       window.removeEventListener("resize", reposition);
       window.removeEventListener("scroll", reposition, true);
     };
-  }, [close, maxHeight, minWidth, open]);
+  }, [close, maxHeight, minWidth, open, refocusOnDialogBackground]);
 
   // 弹窗是 <dialog> 时面板要放进同一个顶层里，否则会被它盖住、变得不可点
   const portalTarget =
@@ -522,6 +531,7 @@ export function Select<T extends string = string>({
       ) : null;
     lastGroup = item.group;
     const isSelected = !item.custom && item.value === value;
+    const reason = item.disabled ? item.disabledReason : undefined;
     return [
       heading,
       <li
@@ -550,7 +560,7 @@ export function Select<T extends string = string>({
       >
         {item.icon && <span className="select-icon">{item.icon}</span>}
         <span className="select-option-text">
-          <Tooltip content={item.label} overflowOnly>
+          <Tooltip content={reason || item.label} overflowOnly={!reason}>
             <span>{item.label}</span>
           </Tooltip>
           {item.description && <small>{item.description}</small>}
