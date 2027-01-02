@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { PluginAccessEditor } from "./plugin-access";
+import { PluginAccessEditor, pluginActionRows } from "./plugin-access";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pluginManifestSchema } from "@superhive/protocol";
+import testingManifest from "../../../examples/plugins/testing/superhive-plugin.json";
 import type {
   LocalPlugin,
   PluginInstallResponse,
@@ -372,6 +374,83 @@ function settingsApi(plugins: LocalPlugin[]): LocalPluginsApi & {
 }
 
 describe("设置 · 插件", () => {
+  it("内置测试面板可选，按实际权限说明操作，只有明确批准后才为所选房间启用", async () => {
+    const manifest = pluginManifestSchema.parse(testingManifest);
+    const testing = localPlugin({
+      ...manifest,
+      ...manifest.contributes,
+      requested: manifest.permissions,
+      builtin: true,
+      mcpServers: [],
+    });
+    const room = { id: "lab", name: "lab", createdAt: "2026-01-01T00:00:00.000Z" };
+    const api = settingsApi([testing]);
+    api.plugins.mockResolvedValue({
+      dir: "/plugins",
+      mcpProviders: [],
+      plugins: [testing],
+      rooms: [room],
+    });
+    render(<PluginsSettingsPanel api={api} />);
+    const row = within(await screen.findByRole("listitem", { name: "测试管理" }));
+    expect(row.getByText("可选，未启用").classList.contains("needs-approval")).toBe(false);
+    expect(row.queryByText("待批准")).toBeNull();
+    expect(row.queryByText(/labels|issues|report|fix/)).toBeNull();
+    expect(row.getByText("新建标签、登记问题")).toBeTruthy();
+    expect(row.getByText("编辑问题、提交回归、退回、通过并关闭、重新打开")).toBeTruthy();
+    expect(row.getByText("删除问题")).toBeTruthy();
+    expect(row.getByText("只允许执行已授权的动作，删除需单独勾选。")).toBeTruthy();
+    expect(row.getByText("按房间启用。默认只有房主可用，访客和 Agent 需要单独授权。")).toBeTruthy();
+    expect(api.grantPlugin).not.toHaveBeenCalled();
+    fireEvent.click(row.getByRole("button", { name: "批准并启用" }));
+    expect(api.grantPlugin).toHaveBeenCalledExactlyOnceWith("testing", {
+      revision: testing.revision,
+      approvalVersion: testing.approvalVersion,
+      previous: null,
+      rooms: [
+        {
+          roomId: room.id,
+          createdAt: room.createdAt,
+          pin: true,
+          owner: ["read", "create", "update"],
+          guest: [],
+          agent: [],
+          guestAgent: [],
+        },
+      ],
+    });
+    await screen.findByText("已批准 测试管理。");
+  });
+
+  it("测试面板重审仍有提醒，新动作及同名外部插件保留清单原名", async () => {
+    const testing = localPlugin({
+      id: "testing",
+      apiVersion: 2,
+      builtin: true,
+      mcpServers: [],
+      pendingRooms: [{ roomId: "lab", createdAt: "2026-01-01T00:00:00.000Z" }],
+      resources: [
+        {
+          name: "issues",
+          fields: [{ name: "title", type: "text", maxLength: 160 }],
+          actions: [
+            { name: "report", operation: "create", fields: ["title"] },
+            { name: "archive", operation: "update", fields: ["title"] },
+          ],
+        },
+      ],
+    });
+    render(<PluginsSettingsPanel api={settingsApi([testing])} />);
+    expect(await screen.findByText("待批准")).toBeTruthy();
+    expect(screen.queryByText("可选，未启用")).toBeNull();
+    expect(screen.getByText("登记问题")).toBeTruthy();
+    expect(screen.getByText("issues/archive")).toBeTruthy();
+    expect(screen.queryByText("删除问题")).toBeNull();
+    expect(pluginActionRows({ ...testing, builtin: false })).toEqual([
+      { name: "issues", description: "report · archive" },
+    ]);
+  });
+
   it("keeps the selected room across approvals and permission saves in either order", async () => {
     const rooms = ["general", "lab-12"].map((id) => ({
       id,

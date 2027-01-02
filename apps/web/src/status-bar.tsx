@@ -13,7 +13,6 @@ import { createPortal } from "react-dom";
 import type {
   AgentContextStatus,
   ImConnection,
-  LocalPlugin,
   MetaResponse,
   NetworkProxyMode,
   NetworkProxyState,
@@ -77,6 +76,7 @@ import "./styles/status-bar.css";
 import { quotaRows } from "./quota-services";
 import { QuotaPopover, quotaSummary } from "./status-quota";
 import { Pressable } from "./pressable";
+import { pluginDisplayState, type PluginStatusSource } from "./plugin-status";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
 
@@ -168,14 +168,15 @@ export type PluginsSummary = {
 };
 
 /** 汇总本机插件状态：待批准或不能加载时标提醒 */
-export function pluginsSummary(plugins: readonly Pick<LocalPlugin, "state">[]): PluginsSummary {
+export function pluginsSummary(plugins: readonly PluginStatusSource[]): PluginsSummary {
   let enabled = 0;
   let needsApproval = 0;
   let invalid = 0;
   for (const plugin of plugins) {
-    if (plugin.state === "enabled") enabled += 1;
-    else if (plugin.state === "needs-approval") needsApproval += 1;
-    else if (plugin.state === "invalid") invalid += 1;
+    const state = pluginDisplayState(plugin);
+    if (state === "enabled") enabled += 1;
+    else if (state === "needs-approval") needsApproval += 1;
+    else if (state === "invalid") invalid += 1;
   }
   return {
     total: plugins.length,

@@ -18,6 +18,7 @@ import { Checkbox } from "./checkbox";
 import { Tooltip } from "./tooltip";
 import { getLocale, t } from "./i18n";
 import { confirmAction } from "./confirm-dialog";
+import { isBuiltinTesting } from "./plugin-status";
 
 export type PluginRoomOption = { id: string; name: string; createdAt: string };
 type Access = Omit<PluginRoom, "roomId" | "createdAt">;
@@ -43,6 +44,51 @@ export function reviewedApproval(plugin: LocalPlugin): PluginApproval | undefine
   const { revision, approvalVersion } = plugin;
   if (!revision || !approvalVersion) return;
   return { revision, approvalVersion, previous: plugin.grant?.grantedAt ?? null };
+}
+
+const operationLabels = () => ({
+  read: t("查看"),
+  create: t("新建"),
+  update: t("修改"),
+  delete: t("删除"),
+});
+
+/** 测试面板按下方权限表的列解释操作。只列清单实际提供的动作，遇到新版未知项保留原名。 */
+export function pluginActionRows(plugin: LocalPlugin) {
+  const resources = plugin.resources ?? [];
+  if (!isBuiltinTesting(plugin)) {
+    return resources.map((resource) => ({
+      name: resource.name,
+      description: resource.actions.map((a) => a.name).join(" · ") || t("只读"),
+    }));
+  }
+  const actions: Record<string, string> = {
+    "labels/create": t("新建标签"),
+    "issues/report": t("登记问题"),
+    "issues/edit": t("编辑问题"),
+    "issues/fix": t("提交回归"),
+    "issues/return": t("退回"),
+    "issues/pass": t("通过并关闭"),
+    "issues/reopen": t("重新打开"),
+    "issues/delete": t("删除问题"),
+  };
+  const grouped: Record<PluginOperation, string[]> = {
+    read: [],
+    create: [],
+    update: [],
+    delete: [],
+  };
+  for (const resource of resources) {
+    if (!resource.actions.length) grouped.read.push(resource.name);
+    for (const action of resource.actions) {
+      const key = resource.name + "/" + action.name;
+      grouped[action.operation].push(actions[key] ?? key);
+    }
+  }
+  const labels = operationLabels();
+  return pluginOperations
+    .filter((op) => grouped[op].length)
+    .map((op) => ({ name: labels[op], description: grouped[op].join(t("、")) }));
 }
 
 type AccessProps = {
@@ -149,7 +195,7 @@ function RoomPermissions({
     guest: t("访客"),
     guestAgent: t("访客的 Agent"),
   };
-  const labels = { read: t("查看"), create: t("新建"), update: t("修改"), delete: t("删除") };
+  const labels = operationLabels();
   const toggle = (group: PluginGroup, op: PluginOperation) => {
     const previous: PluginOperation[] = active[group];
     const next = previous.includes(op)

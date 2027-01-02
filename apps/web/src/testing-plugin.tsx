@@ -1,19 +1,27 @@
 /** Official testing panel. This module runs only in its own sandbox. */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   createPluginClient,
   PluginClientError,
   type PluginContext,
   type PluginMember,
   type PluginRecord,
-  type PluginWrite,
   type PluginPage,
 } from "@superhive/protocol";
 import { Button } from "./button";
 import { Pressable } from "./pressable";
 import { Select } from "./select";
-import { Input, TextArea } from "./input";
-import { ControlRow } from "./control-row";
+import { TextArea } from "./input";
+import { Icon } from "./app-icons";
+import { Tooltip } from "./tooltip";
+import {
+  Field,
+  IssueEditor,
+  labelIds,
+  useIssueBack,
+  type Draft,
+  type IssueWrite,
+} from "./testing-issue-editor";
 import { confirmAction } from "./confirm-dialog";
 import { createClientMessageId } from "./client-id";
 import { returnFocus, useReturnFocusOnClose } from "./focus-return";
@@ -68,22 +76,41 @@ function Status({ issue }: { issue: PluginRecord }) {
   const state = String(issue.data.status);
   return <span className={"issue-status " + state}>{named(statusNames(), state)}</span>;
 }
-type Draft = {
-  title: string;
-  description: string;
-  assignee: string;
-  labels: string[];
-  base?: PluginRecord;
-};
-function draftOf(base?: PluginRecord): Draft {
-  return {
-    title: String(base?.data.title ?? ""),
-    description: String(base?.data.description ?? ""),
-    assignee: String(base?.data.assignee ?? ""),
-    labels: Array.isArray(base?.data.labels) ? base.data.labels : [],
-    base,
-  };
+function IssueMeta({
+  owner,
+  tags,
+  compact = false,
+}: {
+  owner: string;
+  tags: string[];
+  compact?: boolean;
+}) {
+  const visible = compact ? tags.slice(0, 2) : tags;
+  const extra = tags.length - visible.length;
+  return (
+    <span className="issue-meta">
+      <span className="issue-assignee">
+        <Icon name="user" size={14} />
+        {owner}
+      </span>
+      {!!tags.length && (
+        <span className="issue-tags">
+          {visible.map((tag, index) => (
+            <Tooltip key={index} content={tag} overflowOnly>
+              <span className="issue-tag">{tag}</span>
+            </Tooltip>
+          ))}
+          {extra > 0 && (
+            <Tooltip content={t("打开问题查看全部 {0} 个标签", { 0: tags.length })}>
+              <small aria-label={t("还有 {0} 个标签", { 0: extra })}>+{extra}</small>
+            </Tooltip>
+          )}
+        </span>
+      )}
+    </span>
+  );
 }
+
 function choices(members: PluginMember[]) {
   const states = { busy: t("忙碌"), offline: t("离线"), online: t("在线") };
   return members.map((m) => ({
@@ -92,14 +119,6 @@ function choices(members: PluginMember[]) {
     description: (m.type === "agent" ? "Agent · " : "") + states[m.status],
   }));
 }
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="issue-field" role="group" aria-label={label}>
-      <span>{label}</span>
-      {children}
-    </div>
-  );
-}
 const firstPage: PluginPage = { records: [], nextCursor: null };
 function usePages(
   load: (cursor?: number) => Promise<PluginPage>,
@@ -107,7 +126,8 @@ function usePages(
   epoch: number,
   onError: (error: unknown) => void,
 ) {
-  const [page, setPage] = useState(firstPage);
+  const [result, setResult] = useState({ key, page: firstPage });
+  const page = result.key === key ? result.page : firstPage;
   const [size, setSize] = useState({ key, count: 1 });
   const count = size.key === key ? size.count : 1;
   const [loading, setLoading] = useState(true);
@@ -124,11 +144,13 @@ function usePages(
         nextCursor = next.nextCursor;
         if (!nextCursor) break;
       }
-      setPage({ records: [...records.values()], nextCursor });
+      setResult({ key, page: { records: [...records.values()], nextCursor } });
     }
     void read()
       .catch((error) => {
-        if (!stopped) onError(error);
+        if (stopped) return;
+        if (result.key !== key) setResult({ key, page: firstPage });
+        onError(error);
       })
       .finally(() => {
         if (!stopped) setLoading(false);
@@ -139,7 +161,9 @@ function usePages(
   }, [key, epoch, count]);
   return {
     ...page,
-    loading,
+    // The next filter starts loading before the effect runs. Don't briefly
+    // unmount the focused filter bar by displaying an empty room.
+    loading: loading || result.key !== key,
     more: page.nextCursor ? (
       <Button
         size="sm"
@@ -169,24 +193,27 @@ function History({
     onError,
   );
   return (
-    <section aria-label={t("处理记录")}>
+    <section className="issue-timeline" aria-label={t("处理记录")}>
       <h3>{t("处理记录")}</h3>
-      <ol className="issue-history">
+      <ol className="issue-history" aria-busy={page.loading}>
         {page.records.map((r) => (
           <li key={r.version}>
-            <div>
-              <strong>{r.actor.name}</strong> {named(actions(), r.action)}
+            <div className="issue-line">
+              <strong>{named(actions(), r.action)}</strong>
+              <small>v{r.version}</small>
             </div>
-            {r.note && <p>{r.note}</p>}
-            <small>
-              v{r.version} ·{" "}
-              {new Date(r.updatedAt).toLocaleString(document.documentElement.lang, {
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+            <small className="issue-byline">
+              <span>{r.actor.name}</span>
+              <time dateTime={r.updatedAt}>
+                {new Date(r.updatedAt).toLocaleString(document.documentElement.lang, {
+                  month: "short",
+                  day: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </time>
             </small>
+            {r.note && <p>{r.note}</p>}
           </li>
         ))}
       </ol>
@@ -202,23 +229,24 @@ export function TestingPanel() {
   const [labels, setLabels] = useState<PluginRecord[]>([]);
   const [selected, select] = useState<PluginRecord>();
   const [draft, setDraft] = useState<Draft>();
-  const [newLabel, setNewLabel] = useState("");
   const [note, setNote] = useState("");
   const [filter, setFilter] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<string>();
+  const busy = !!pending;
+  const openingClick = useRef<MouseEvent | undefined>(undefined);
   const [error, setError] = useState("");
-  const [invalid, setInvalid] = useState<"title" | "note" | "label">();
+  const [invalidNote, setInvalidNote] = useState(false);
   const [stale, setStale] = useState(false);
   const [submitted, setSubmitted] = useState<PluginRecord>();
   const attempted = useRef<{ key: string; id: string } | undefined>(undefined);
-  const titleRef = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  const labelRef = useRef<HTMLInputElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const reportRef = useRef<HTMLButtonElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const openedFrom = useReturnFocusOnClose(!!draft, (key) =>
-    key === "edit" ? editRef.current : reportRef.current,
+    key === "edit" ? editRef.current : (reportRef.current ?? backRef.current),
   );
   const rights = context?.operations ?? [];
   const create = rights.includes("create");
@@ -265,9 +293,11 @@ export function TestingPanel() {
         setError(t("没有操作权限，请联系房主。"));
         return;
       }
-      if (!busy && !draft) {
-        startReport(args);
+      if (busy || draft || note || document.querySelector('[role="alertdialog"]')) {
+        setError(t("请先完成当前编辑，再登记新问题。"));
+        return;
       }
+      startReport(args);
     };
     if (context && pendingCommand !== undefined) {
       open(pendingCommand);
@@ -277,10 +307,10 @@ export function TestingPanel() {
     return () => {
       commandHandler = undefined;
     };
-  }, [context, create, draft, busy]);
+  }, [context, create, draft, busy, note]);
   useEffect(() => {
-    if (draft) titleRef.current?.focus();
-  }, [!!draft]);
+    if (selected && !draft) returnFocus(backRef.current);
+  }, [selected?.id]);
   useEffect(() => {
     let stopped = false;
     void hive.room.members().then(
@@ -332,7 +362,9 @@ export function TestingPanel() {
     r.data.assignee
       ? (members.find((m) => m.id === r.data.assignee)?.name ?? t("已离开"))
       : t("未指派");
-  const tagList = (ids: string[]) => labelOptions.filter((option) => ids.includes(option.value));
+  const labelNames = new Map(labelOptions.map((item) => [item.value, item.label]));
+  const tags = (issue: PluginRecord) =>
+    labelIds(issue).map((id) => labelNames.get(id) ?? t("加载中…"));
   const activeId = selected?.id;
   useEffect(() => {
     if (!activeId) return;
@@ -340,147 +372,165 @@ export function TestingPanel() {
     void hive.records.get({ resource, id: activeId }).then(
       ({ record }) => {
         if (stopped) return;
-        if (draft?.base && draft.base.version !== record.version) setStale(true);
+        if (draft?.base && draft.base.version < record.version) setStale(true);
         setSubmitted((prev) => (prev?.id === record.id ? prev : undefined));
         select((prev) =>
           prev && prev.id === record.id && record.version > prev.version ? record : prev,
         );
       },
       (reason) => {
-        if (!stopped) report(reason);
+        if (stopped) return;
+        if (reason instanceof PluginClientError && reason.code === "NOT_FOUND") setStale(true);
+        report(reason);
       },
     );
     return () => {
       stopped = true;
     };
   }, [activeId, epoch, !!draft]);
-  function reset() {
+  function closeEditor() {
     setDraft(undefined);
     setStale(false);
-    setInvalid(undefined);
-    setNewLabel("");
+    setInvalidNote(false);
+    setError("");
+  }
+  function clearNote() {
     setNote("");
     setSubmitted(undefined);
-    setError("");
+    setInvalidNote(false);
   }
   function startReport(title = "") {
     origin.current = null;
     openedFrom("report");
     select(undefined);
-    reset();
-    setDraft({ ...draftOf(), title: title.slice(0, 160) });
+    setError("");
+    setStale(false);
+    setDraft({ title: title.slice(0, 160) });
   }
-  function back() {
-    if (busy) return;
-    if (!draft) {
-      select(undefined);
-      requestAnimationFrame(() =>
-        returnFocus(origin.current?.isConnected ? origin.current : reportRef.current),
-      );
-    }
-    reset();
+  function showList() {
+    select(undefined);
+    clearNote();
+    setError("");
+    setStale(false);
+    requestAnimationFrame(() =>
+      returnFocus(
+        origin.current?.isConnected
+          ? origin.current
+          : (reportRef.current ?? filtersRef.current?.querySelector("button")),
+      ),
+    );
   }
-  useEffect(() => {
-    function escape(event: KeyboardEvent) {
-      if (
-        event.key === "Escape" &&
-        !event.defaultPrevented &&
-        (draft || selected) &&
-        !document.querySelector('[role="alertdialog"],.select-panel')
-      )
-        back();
-    }
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  });
-  async function run(request: Omit<PluginWrite, "clientMessageId">) {
+  const back = useIssueBack(!!selected && !draft && !busy, !!note, showList);
+
+  async function run(request: IssueWrite, click?: MouseEvent) {
     if (busy) return;
+    if (click) openingClick.current = click;
     const key = JSON.stringify(request);
     const id = attempted.current?.key === key ? attempted.current.id : createClientMessageId();
     attempted.current = { key, id };
-    setInvalid(undefined);
-    setBusy(true);
+    setInvalidNote(false);
+    setPending(request.action);
     setError("");
     try {
       const { record } = await hive.actions.run({ ...request, clientMessageId: id });
       attempted.current = undefined;
       if (request.resource === "labels") {
-        setNewLabel("");
-        setDraft((previous) =>
-          previous ? { ...previous, labels: [...previous.labels, record.id] } : previous,
+        setLabels((prev) =>
+          prev.some((item) => item.id === record.id) ? prev : [record, ...prev],
         );
+      } else if (record.operation === "delete") {
+        origin.current = null;
+        showList();
       } else {
-        reset();
-        select(record.operation === "delete" ? undefined : record);
+        closeEditor();
+        if (request.action === "edit") {
+          // Editing metadata never submits a pending transition note.
+          if (submitted?.version === request.expectedVersion && note) setSubmitted(record);
+        } else {
+          clearNote();
+        }
+        select(record);
       }
       refresh((n) => n + 1);
+      return record;
     } catch (reason) {
       report(reason);
-      if (reason instanceof PluginClientError && reason.code === "CONFLICT") {
-        setStale(true);
+      if (
+        reason instanceof PluginClientError &&
+        (reason.code === "CONFLICT" || reason.code === "NOT_FOUND")
+      ) {
+        if (request.resource === resource && (draft?.base || reason.code === "NOT_FOUND"))
+          setStale(true);
         refresh((n) => n + 1);
       }
     } finally {
-      setBusy(false);
+      setPending(undefined);
     }
   }
-  function transition(action: string) {
-    if (!selected) return;
+  function transition(action: string, event: MouseEvent) {
+    if (!selected || stale || busy) return;
+    // Opening an issue, saving an edit or submitting a fix can place "Pass" under the pointer.
+    const previous = openingClick.current;
+    if (
+      previous &&
+      event.detail > 0 &&
+      event.timeStamp - previous.timeStamp < 400 &&
+      Math.hypot(event.clientX - previous.clientX, event.clientY - previous.clientY) < 12
+    )
+      return;
     if (["return", "fix", "reopen"].includes(action) && !note.trim()) {
-      setInvalid("note");
+      setInvalidNote(true);
       noteRef.current?.focus();
       return;
     }
+    openingClick.current = event;
     void run({
       resource,
       action,
       id: selected.id,
       expectedVersion: selected.version,
-      ...(note.trim() ? { note: note.trim() } : {}),
+      ...(action !== "delete" && note.trim() ? { note: note.trim() } : {}),
     });
   }
   const state = selected?.data.status;
   const noteConflict = !!submitted && submitted.version !== selected?.version;
   const active = !!(selected || draft);
+  const filtered = !!Object.keys(query).length;
+  const empty = !active && !issues.records.length && !issues.loading && !error;
   const filterBy = (key: string, label: string, values: { value: string; label: string }[]) => (
     <Select
       appearance="chip"
       aria-label={label}
       value={filter[key] ?? ""}
       onChange={(value) => setFilter({ ...filter, [key]: value })}
-      options={[{ value: "", label }, ...values]}
+      options={[
+        { value: "", label },
+        ...(key === "assignee" && filter[key] && !values.some((v) => v.value === filter[key])
+          ? [
+              {
+                value: filter[key],
+                label: t("已离开"),
+                disabled: true,
+                disabledReason: t("已离开"),
+              },
+            ]
+          : []),
+        ...values,
+      ]}
     />
+  );
+  function clearFilters() {
+    setFilter({});
+    returnFocus(filtersRef.current?.querySelector("button"));
+  }
+  const reportButton = (
+    <Button ref={reportRef} size="sm" variant="primary" onClick={() => startReport()}>
+      <Icon name="plus" size={14} />
+      {t("登记问题")}
+    </Button>
   );
   return (
     <>
-      <header>
-        {active ? (
-          <Button
-            key={draft ? "cancel" : "back"}
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={back}
-          >
-            {draft ? t("取消") : t("返回列表")}
-          </Button>
-        ) : (
-          <h2>{t("测试问题")}</h2>
-        )}
-        {draft ? (
-          <strong>{draft.base ? t("编辑问题") : t("登记问题")}</strong>
-        ) : selected ? (
-          <small>
-            #{idOf(selected)} · v{selected.version}
-          </small>
-        ) : create ? (
-          <Button ref={reportRef} size="sm" variant="primary" onClick={() => startReport()}>
-            {t("登记问题")}
-          </Button>
-        ) : (
-          <small>{t("只读")}</small>
-        )}
-      </header>
       {error && (
         <div className="issue-error" role="alert">
           {error}
@@ -490,11 +540,26 @@ export function TestingPanel() {
         </div>
       )}
       {!active && (
-        <div className="issue-filters">
-          {filterBy("status", t("状态"), options(statusNames()))}
-          {filterBy("assignee", t("负责人"), memberOptions)}
-          {filterBy("labels", t("标签"), labelOptions)}
-        </div>
+        <>
+          <header>
+            <h2>{t("测试问题")}</h2>
+            {create
+              ? !(empty && !filtered) && reportButton
+              : !edit && !rights.includes("delete") && <small>{t("只读")}</small>}
+          </header>
+          {(!empty || filtered) && (
+            <div className="issue-filters" ref={filtersRef}>
+              {filterBy("status", t("状态"), options(statusNames()))}
+              {filterBy("assignee", t("负责人"), memberOptions)}
+              {filterBy("labels", t("标签"), labelOptions)}
+              {filtered && !empty && (
+                <Button size="sm" variant="link" onClick={clearFilters}>
+                  {t("清除筛选")}
+                </Button>
+              )}
+            </div>
+          )}
+        </>
       )}
       <div className="issue-scroll" hidden={active} aria-busy={issues.loading}>
         {issues.records.map((issue) => (
@@ -502,8 +567,9 @@ export function TestingPanel() {
             className="issue-item"
             key={issue.id}
             onClick={(event) => {
+              openingClick.current = event.nativeEvent;
               origin.current = event.currentTarget;
-              reset();
+              setError("");
               select(issue);
             }}
           >
@@ -511,275 +577,191 @@ export function TestingPanel() {
               <Status issue={issue} />
               <small>#{idOf(issue)}</small>
             </span>
-            <strong>{String(issue.data.title)}</strong>
-            <span className="issue-meta">
-              {tagList(draftOf(issue).labels).map((tag) => (
-                <span key={tag.value}>{tag.label}</span>
-              ))}
-              <small>{memberName(issue)}</small>
-            </span>
+            <Tooltip content={String(issue.data.title)} overflowOnly>
+              <strong>{String(issue.data.title)}</strong>
+            </Tooltip>
+            <IssueMeta owner={memberName(issue)} tags={tags(issue)} compact />
           </Pressable>
         ))}
         {issues.more}
-        {!issues.loading && !issues.records.length && !error && (
+        {empty && (
           <div className="issue-empty">
-            {Object.keys(query).length ? (
-              <>
-                {t("没有符合条件的问题。")}{" "}
-                <Button variant="link" onClick={() => setFilter({})}>
-                  {t("清除筛选")}
-                </Button>
-              </>
+            <Icon name={filtered ? "search" : "board"} size={32} />
+            <h3>{filtered ? t("没有符合条件的问题。") : t("还没有问题。")}</h3>
+            {filtered ? (
+              <Button onClick={clearFilters}>{t("清除筛选")}</Button>
             ) : create ? (
-              t("还没有问题。选择「登记问题」开始测试。")
+              <>
+                <p>{t("记录复现步骤，跟进修复和回归。")}</p>
+                {reportButton}
+              </>
             ) : (
-              t("还没有问题。")
+              <p>{t("房间成员登记后，问题会显示在这里。")}</p>
             )}
           </div>
         )}
       </div>
       {draft ? (
-        <form
-          className="issue-scroll issue-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (stale) return;
-            if (!draft.title.trim()) {
-              setInvalid("title");
-              titleRef.current?.focus();
-              return;
-            }
-            const { base, title, description, assignee, labels } = draft;
-            void run({
-              resource,
-              action: base ? "edit" : "report",
-              input: { title: title.trim(), description, assignee: assignee || null, labels },
-              ...(base ? { id: base.id, expectedVersion: base.version } : {}),
-            });
-          }}
-        >
-          <Field label={t("问题标题")}>
-            <Input
-              ref={titleRef}
-              invalid={invalid === "title"}
-              aria-label={t("问题标题")}
-              maxLength={160}
-              value={draft.title}
-              onChange={(e) => {
-                if (invalid === "title") setInvalid(undefined);
-                setDraft({ ...draft, title: e.target.value });
-              }}
-            />
-            {invalid === "title" && <small role="alert">{t("请填写问题标题。")}</small>}
-          </Field>
-          <Field label={t("复现步骤")}>
-            <TextArea
-              rows={4}
-              aria-label={t("复现步骤")}
-              maxLength={2000}
-              value={draft.description}
-              onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-            />
-          </Field>
-          <Field label={t("负责人")}>
-            <Select
-              aria-label={t("负责人")}
-              value={draft.assignee}
-              options={[{ value: "", label: t("未指派") }, ...memberOptions]}
-              onChange={(assignee) => setDraft({ ...draft, assignee })}
-            />
-            <small>{t("指派不会唤醒 Agent。")}</small>
-          </Field>
-          <Field label={t("标签")}>
-            {!!draft.labels.length && (
-              <div className="issue-tags">
-                {tagList(draft.labels).map((item) => (
-                  <span key={item.value} className="issue-selected-tag">
-                    <span>{item.label}</span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t("移除 {0}", { 0: item.label })}
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          labels: draft.labels.filter((id) => id !== item.value),
-                        })
-                      }
-                    >
-                      ×
-                    </Button>
-                  </span>
-                ))}
-              </div>
-            )}
-            {labelOptions.length > draft.labels.length && (
-              <Select
-                aria-label={t("添加标签")}
-                value=""
-                options={[
-                  { value: "", label: t("添加标签") },
-                  ...labelOptions.filter((item) => !draft.labels.includes(item.value)),
-                ]}
-                onChange={(id) => {
-                  if (id) setDraft({ ...draft, labels: [...draft.labels, id] });
-                }}
-              />
-            )}
-            {create && (
-              <ControlRow>
-                <Input
-                  ref={labelRef}
-                  invalid={invalid === "label"}
-                  maxLength={24}
-                  aria-label={t("新标签")}
-                  placeholder={t("新标签")}
-                  value={newLabel}
-                  onChange={(e) => {
-                    if (invalid === "label") setInvalid(undefined);
-                    setNewLabel(e.target.value);
-                  }}
-                />
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    const name = newLabel.trim();
-                    if (!name) {
-                      setInvalid("label");
-                      labelRef.current?.focus();
-                      return;
-                    }
-                    setInvalid(undefined);
-                    const existing = labelOptions.find((l) => l.label === name);
-                    if (existing) {
-                      setNewLabel("");
-                      setDraft({
-                        ...draft,
-                        labels: [...new Set([...draft.labels, existing.value])],
-                      });
-                      return;
-                    }
-                    void run({ resource: "labels", action: "create", input: { name } });
-                  }}
-                >
-                  {t("添加")}
-                </Button>
-              </ControlRow>
-            )}
-            {invalid === "label" && <small role="alert">{t("请输入标签名称。")}</small>}
-          </Field>
-          {stale ? (
-            <div role="alert">{t("其他成员已修改，请取消后核对最新版本。")}</div>
-          ) : (
-            <Button type="submit" variant="primary" loading={busy}>
-              {draft.base ? t("保存") : t("登记问题")}
-            </Button>
-          )}
-        </form>
+        <IssueEditor
+          draft={draft}
+          members={memberOptions}
+          labels={labelOptions}
+          create={create}
+          pending={pending}
+          stale={stale}
+          onClose={closeEditor}
+          run={run}
+        />
       ) : (
         selected && (
-          <article className="issue-scroll" key={selected.id}>
-            <div className="issue-line">
-              <Status issue={selected} />
-              {edit && (
-                <Button
-                  ref={editRef}
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    openedFrom("edit");
-                    reset();
-                    setDraft(draftOf(selected));
-                  }}
-                >
-                  {t("编辑")}
-                </Button>
-              )}
-            </div>
-            <h2>{String(selected.data.title)}</h2>
-            <div className="issue-meta">
-              {tagList(draftOf(selected).labels).map((item) => (
-                <span key={item.value}>{item.label}</span>
-              ))}
-              <small>{memberName(selected)}</small>
-            </div>
-            {selected.data.description && <p>{String(selected.data.description)}</p>}
-            {edit && (
-              <section className="issue-controls">
-                <Field label={t("处理说明")}>
-                  <TextArea
-                    ref={noteRef}
-                    invalid={invalid === "note"}
-                    rows={3}
-                    aria-label={t("处理说明")}
-                    maxLength={2000}
-                    placeholder={
-                      state === "review"
-                        ? t("退回时请填写原因")
-                        : state === "closed"
-                          ? t("填写重新打开的原因")
-                          : t("填写修复说明")
-                    }
-                    value={note}
-                    onChange={(e) => {
-                      setInvalid(undefined);
-                      setNote(e.target.value);
-                      setSubmitted(e.target.value ? (submitted ?? selected) : undefined);
-                    }}
-                  />
-                  {invalid === "note" && <small role="alert">{t("请填写处理说明。")}</small>}
-                </Field>
-                {noteConflict ? (
-                  <div role="alert">{t("版本已更新。核对记录后请重新填写说明。")}</div>
-                ) : (
-                  <div className="issue-buttons">
-                    {(state === "open" || state === "returned") && (
-                      <Button variant="primary" loading={busy} onClick={() => transition("fix")}>
-                        {t("提交回归")}
-                      </Button>
-                    )}
-                    {state === "review" && (
-                      <>
-                        <Button tone="danger" disabled={busy} onClick={() => transition("return")}>
-                          {t("退回")}
-                        </Button>
-                        <Button variant="primary" loading={busy} onClick={() => transition("pass")}>
-                          {t("通过并关闭")}
-                        </Button>
-                      </>
-                    )}
-                    {state === "closed" && (
-                      <Button loading={busy} onClick={() => transition("reopen")}>
-                        {t("重新打开")}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </section>
-            )}
-            <History id={selected.id} epoch={epoch} onError={report} />
-            {rights.includes("delete") && (
+          <>
+            <header>
               <Button
-                tone="danger"
+                ref={backRef}
+                size="sm"
                 variant="ghost"
                 disabled={busy}
-                onClick={async () => {
-                  if (
-                    await confirmAction({
-                      title: t("删除问题？"),
-                      message: t("从房间列表移除，保留处理记录。"),
-                      confirmLabel: t("删除"),
-                      danger: true,
-                    })
-                  )
-                    transition("delete");
-                }}
+                onClick={(e) => void back(e.nativeEvent)}
               >
-                {t("删除问题")}
+                <Icon name="arrow-left" size={15} />
+                {t("返回列表")}
               </Button>
-            )}
-          </article>
+              <small>
+                #{idOf(selected)} · v{selected.version}
+              </small>
+            </header>
+            <article className="issue-scroll" key={selected.id}>
+              <div className="issue-line">
+                <Status issue={selected} />
+                {edit && !stale && (
+                  <Button
+                    ref={editRef}
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      openedFrom("edit");
+                      setError("");
+                      setDraft({ base: selected });
+                    }}
+                  >
+                    <Icon name="edit" size={14} />
+                    {t("编辑")}
+                  </Button>
+                )}
+              </div>
+              <h2>{String(selected.data.title)}</h2>
+              <IssueMeta owner={memberName(selected)} tags={tags(selected)} />
+              {!!selected.data.description && (
+                <section className="issue-description">
+                  <h3>{t("复现步骤")}</h3>
+                  <p>{String(selected.data.description)}</p>
+                </section>
+              )}
+              {edit && (
+                <section className="issue-controls">
+                  <Field label={t("处理说明")}>
+                    <TextArea
+                      ref={noteRef}
+                      invalid={invalidNote}
+                      rows={3}
+                      aria-label={t("处理说明")}
+                      maxLength={2000}
+                      readOnly={busy || stale}
+                      placeholder={
+                        state === "review"
+                          ? t("退回时请填写原因")
+                          : state === "closed"
+                            ? t("填写重新打开的原因")
+                            : t("填写修复说明")
+                      }
+                      value={note}
+                      onChange={(e) => {
+                        setInvalidNote(false);
+                        setNote(e.target.value);
+                        setSubmitted(e.target.value ? (submitted ?? selected) : undefined);
+                      }}
+                    />
+                    {invalidNote && <small role="alert">{t("请填写处理说明。")}</small>}
+                  </Field>
+                  {noteConflict ? (
+                    <div role="alert">{t("版本已更新。核对记录后请重新填写说明。")}</div>
+                  ) : (
+                    !stale && (
+                      <div className="issue-buttons" key={selected.version}>
+                        {(state === "open" || state === "returned") && (
+                          <Button
+                            variant="primary"
+                            loading={pending === "fix"}
+                            disabled={busy}
+                            onClick={(e) => transition("fix", e.nativeEvent)}
+                          >
+                            {t("提交回归")}
+                          </Button>
+                        )}
+                        {state === "review" && (
+                          <>
+                            <Button
+                              tone="danger"
+                              loading={pending === "return"}
+                              disabled={busy}
+                              onClick={(e) => transition("return", e.nativeEvent)}
+                            >
+                              {t("退回")}
+                            </Button>
+                            <Button
+                              variant="primary"
+                              loading={pending === "pass"}
+                              disabled={busy}
+                              onClick={(e) => transition("pass", e.nativeEvent)}
+                            >
+                              <Icon name="check" size={15} />
+                              {t("通过并关闭")}
+                            </Button>
+                          </>
+                        )}
+                        {state === "closed" && (
+                          <Button
+                            loading={pending === "reopen"}
+                            disabled={busy}
+                            onClick={(e) => transition("reopen", e.nativeEvent)}
+                          >
+                            {t("重新打开")}
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  )}
+                </section>
+              )}
+              <History id={selected.id} epoch={epoch} onError={report} />
+              {rights.includes("delete") && !stale && (
+                <Button
+                  tone="danger"
+                  variant="ghost"
+                  disabled={busy}
+                  loading={pending === "delete"}
+                  onClick={async (event) => {
+                    if (
+                      await confirmAction({
+                        title: t("删除问题？"),
+                        message: note
+                          ? t("问题和未提交的说明将被移除，已保存的记录仍会保留。")
+                          : t("从房间列表移除，保留处理记录。"),
+                        confirmLabel: t("删除"),
+                        danger: true,
+                        openingClick: event.nativeEvent,
+                      })
+                    )
+                      transition("delete", event.nativeEvent);
+                  }}
+                >
+                  <Icon name="trash" size={15} />
+                  {t("删除问题")}
+                </Button>
+              )}
+            </article>
+          </>
         )
       )}
     </>

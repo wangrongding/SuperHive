@@ -204,6 +204,23 @@ describe("imSummary", () => {
 });
 
 describe("pluginsSummary / pluginsTooltip", () => {
+  it("未配置的内置测试面板只计总数，同名外部插件、重审和异常仍提醒", () => {
+    const testing = { id: "testing", builtin: true, state: "needs-approval" } as const;
+    const initial = pluginsSummary([testing]);
+    expect(initial).toEqual({ total: 1, enabled: 0, needsApproval: 0, invalid: 0, attention: 0 });
+    expect(pluginsTooltip(initial)).toBe("安装、批准和管理插件");
+    const mixed = pluginsSummary([
+      testing,
+      { ...testing, builtin: false },
+      { ...testing, id: "other" },
+      { ...testing, grant: { version: "1.0.0", permissions: [], grantedAt: "previous" } },
+      { ...testing, pendingRooms: [{ roomId: "lab", createdAt: "2026-01-01T00:00:00.000Z" }] },
+      { ...testing, state: "invalid" },
+      { ...testing, state: "enabled" },
+    ]);
+    expect(mixed).toEqual({ total: 7, enabled: 1, needsApproval: 4, invalid: 1, attention: 5 });
+  });
+
   it("汇总各状态数量，待批准和不能加载合算为提醒角标并写出精确提示", () => {
     const empty = pluginsSummary([]);
     expect(empty).toEqual({ total: 0, enabled: 0, needsApproval: 0, invalid: 0, attention: 0 });
