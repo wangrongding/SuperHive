@@ -670,6 +670,15 @@ describe("isMentioned 跳过引号和引用行", () => {
       "```console\n\t```\n@codex.\n```\n@jade.",
       "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade.",
       "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "Check\n\n9. first\n10. second\n\n   ~~~text\n@codex.\n~~~\n\n@jade.",
+      "Check\r\n\r\n1. first\r\n2.  second\r\n\r\n   ```text\r\n@codex.\r\n```\r\n\r\n@jade.",
+      "Check\n\n9. first\n10.\n   ~~~text\n@codex.\n~~~\n\n@jade.",
+      "Check\n\n- \n   ~~~text\n  @codex.\n  ~~~\n\n@jade.",
+      "Check\n\n* \n   ```text\n  @codex.\n  ```\n\n@jade.",
+      "Check\n\n- first\n  1. one\n  2. ```text\n     @codex.\n     ```\n\n@jade.",
+      "Check\r\n\r\n- first\r\n  1. one\r\n  2. ~~~text\r\n     @codex.\r\n     ~~~\r\n\r\n@jade.",
+      "Title\n===\n    @codex.\n\n@jade.",
+      "10. item\n    > @codex.\n    > @alice.\n\n@jade.",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
       undefined,

@@ -5,8 +5,10 @@
  */
 
 type MarkdownLineCursor = { index: number; col: number; virtualSpaces: number };
+type ListMarkerKind = "-" | "+" | "*" | "." | ")";
 type MarkdownContainer =
-  { kind: "list"; indent: number; emptyFirstLine: boolean } | { kind: "blockquote" };
+  | { kind: "list"; markerKind: ListMarkerKind; indent: number; emptyFirstLine: boolean }
+  | { kind: "blockquote" };
 
 function skipMarkdownSpaces(
   line: string,
@@ -51,7 +53,58 @@ function peekMarkdownSpaces(
   return { spaces, blank: probe.index >= line.length };
 }
 
-function startsInterruptingBlock(line: string, cursor: MarkdownLineCursor): boolean {
+function isThematicBreak(rest: string): boolean {
+  return /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest);
+}
+
+type ParsedListMarker = {
+  kind: ListMarkerKind;
+  isOrdered: boolean;
+  startNumber: number;
+  blank: boolean;
+  relIndent: number;
+  afterMarker: MarkdownLineCursor;
+};
+
+function parseListMarker(line: string, cursor: MarkdownLineCursor): ParsedListMarker | null {
+  const containerStartCol = cursor.col;
+  const info = peekMarkdownSpaces(line, cursor);
+  if (info.blank || info.spaces > 3) return null;
+  const probe: MarkdownLineCursor = { ...cursor };
+  skipMarkdownSpaces(line, probe, info.spaces);
+  const rest = line.slice(probe.index);
+  // CommonMark §4.1：分隔线优先于列表项（如 - - -）
+  if (isThematicBreak(rest)) return null;
+  const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(rest);
+  if (!listMatch) return null;
+  const marker = listMatch[1]!;
+  const isOrdered = marker.length > 1;
+  const kind = (isOrdered ? marker[marker.length - 1] : marker) as ListMarkerKind;
+  const startNumber = isOrdered ? Number(marker.slice(0, -1)) : 0;
+  const markerEndCol = probe.col + marker.length;
+  const afterMarker: MarkdownLineCursor = {
+    index: probe.index + marker.length,
+    col: markerEndCol,
+    virtualSpaces: 0,
+  };
+  const after = peekMarkdownSpaces(line, afterMarker);
+  let relIndent: number;
+  if (after.blank) {
+    // CommonMark §5.2 规则 3：空列表项的尾随空白不计入缩进，内容列固定为标记末尾 + 1
+    relIndent = markerEndCol - containerStartCol + 1;
+  } else {
+    const padding = after.spaces >= 5 ? 1 : after.spaces;
+    skipMarkdownSpaces(line, afterMarker, padding);
+    relIndent = afterMarker.col - containerStartCol;
+  }
+  return { kind, isOrdered, startNumber, blank: after.blank, relIndent, afterMarker };
+}
+
+function startsInterruptingBlock(
+  line: string,
+  cursor: MarkdownLineCursor,
+  siblingListKind?: ListMarkerKind,
+): boolean {
   const info = peekMarkdownSpaces(line, cursor);
   if (info.blank || info.spaces > 3) return false;
   const probe: MarkdownLineCursor = { ...cursor };
@@ -59,30 +112,19 @@ function startsInterruptingBlock(line: string, cursor: MarkdownLineCursor): bool
   const rest = line.slice(probe.index);
   if (rest[0] === ">") return true;
   if (/^#{1,6}(?:$|[ \t])/.test(rest)) return true;
-  if (/^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) return true;
+  if (isThematicBreak(rest)) return true;
   const open = /^(`{3,}|~{3,})(.*)$/.exec(rest);
   if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) return true;
-  const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(rest);
-  if (listMatch) {
-    const marker = listMatch[1]!;
-    const isOrdered = marker.length > 1;
-    const afterMarker: MarkdownLineCursor = {
-      index: probe.index + marker.length,
-      col: probe.col + marker.length,
-      virtualSpaces: 0,
-    };
-    const after = peekMarkdownSpaces(line, afterMarker);
-    if (!after.blank && (!isOrdered || Number(marker.slice(0, -1)) === 1)) return true;
+  const listItem = parseListMarker(line, cursor);
+  if (listItem) {
+    // 同级列表的后续项（含连续编号如 9.→10.、双空格、空项）必须优先识别为同级新项，而非懒续行
+    if (siblingListKind !== undefined && listItem.kind === siblingListKind) return true;
+    if (!listItem.blank && (!listItem.isOrdered || listItem.startNumber === 1)) return true;
   }
   return false;
 }
 
-/**
- * 把 Markdown 代码（``` / ~~~ 代码块、缩进代码块、行内 `code`）替换成等长空白：代码里写的 @名字 是示例，不算提及。
- * 等长替换保留其余文字的位置。按 CommonMark §2.2 / §4.4 / §4.5 / §5.1 / §5.2 跟踪列表与引用容器相对缩进
- * 与 4 列 Tab 展开；未闭合的反引号按普通文字处理，未闭合的代码块延续到容器结束或文末。
- */
-export function maskMarkdownCode(content: string): string {
+function maskMarkdownBlocks(content: string, maskExplicitBlockquotes: boolean): string {
   const blank = (text: string) => text.replace(/[^\n]/g, " ");
   const containers: MarkdownContainer[] = [];
   let fence: { char: string; length: number; depth: number } | null = null;
@@ -94,6 +136,7 @@ export function maskMarkdownCode(content: string): string {
       const cursor: MarkdownLineCursor = { index: 0, col: 0, virtualSpaces: 0 };
       let matched = 0;
       let isBlank = false;
+      let hasExplicitBlockquote = false;
       for (const container of containers) {
         const info = peekMarkdownSpaces(line, cursor);
         if (container.kind === "blockquote") {
@@ -108,6 +151,7 @@ export function maskMarkdownCode(content: string): string {
               cursor.col = probe.col;
               cursor.virtualSpaces = probe.virtualSpaces;
               matched += 1;
+              hasExplicitBlockquote = true;
               continue;
             }
           }
@@ -128,10 +172,19 @@ export function maskMarkdownCode(content: string): string {
         break;
       }
       if (peekMarkdownSpaces(line, cursor).blank) isBlank = true;
+      const unmatched = containers[matched];
+      const siblingListKind = unmatched?.kind === "list" ? unmatched.markerKind : undefined;
       if (matched < containers.length) {
-        // CommonMark 懒惰段落续行：未遇空行、未在围栏内且不开启新块时保留外层容器栈
-        if (!isBlank && !fence && inParagraph && !startsInterruptingBlock(line, cursor)) {
-          return rawLine;
+        // CommonMark 懒惰段落续行：未遇空行、未在围栏内且不开启新块/同级列表项时保留外层容器栈
+        if (
+          !isBlank &&
+          !fence &&
+          inParagraph &&
+          !startsInterruptingBlock(line, cursor, siblingListKind)
+        ) {
+          return maskExplicitBlockquotes && hasExplicitBlockquote
+            ? " ".repeat(rawLine.length)
+            : rawLine;
         }
         containers.length = matched;
         if (fence && fence.depth > matched) fence = null;
@@ -139,7 +192,9 @@ export function maskMarkdownCode(content: string): string {
       }
       if (isBlank) {
         inParagraph = false;
-        return fence ? " ".repeat(rawLine.length) : rawLine;
+        return fence || (maskExplicitBlockquotes && hasExplicitBlockquote)
+          ? " ".repeat(rawLine.length)
+          : rawLine;
       }
       if (fence) {
         const { spaces } = peekMarkdownSpaces(line, cursor);
@@ -155,7 +210,6 @@ export function maskMarkdownCode(content: string): string {
         return " ".repeat(rawLine.length);
       }
       while (true) {
-        const containerStartCol = cursor.col;
         const info = peekMarkdownSpaces(line, cursor);
         if (info.blank || info.spaces > 3) break;
         const probe: MarkdownLineCursor = { ...cursor };
@@ -169,43 +223,43 @@ export function maskMarkdownCode(content: string): string {
           cursor.col = probe.col;
           cursor.virtualSpaces = probe.virtualSpaces;
           containers.push({ kind: "blockquote" });
+          hasExplicitBlockquote = true;
           inParagraph = false;
           continue;
         }
-        if (/^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) {
+        if (isThematicBreak(rest)) {
           inParagraph = false;
           break;
         }
-        const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(rest);
-        if (listMatch) {
-          const marker = listMatch[1]!;
-          const isOrdered = marker.length > 1;
-          const afterMarker: MarkdownLineCursor = {
-            index: probe.index + marker.length,
-            col: probe.col + marker.length,
-            virtualSpaces: 0,
-          };
-          const after = peekMarkdownSpaces(line, afterMarker);
-          if (inParagraph && (after.blank || (isOrdered && Number(marker.slice(0, -1)) !== 1))) {
+        const listItem = parseListMarker(line, cursor);
+        if (listItem) {
+          if (
+            inParagraph &&
+            (listItem.blank || (listItem.isOrdered && listItem.startNumber !== 1))
+          ) {
             break;
           }
-          const padding = after.blank || after.spaces >= 5 ? 1 : after.spaces;
-          skipMarkdownSpaces(line, afterMarker, padding);
-          const relIndent = afterMarker.col - containerStartCol + (after.blank ? 1 : 0);
-          cursor.index = afterMarker.index;
-          cursor.col = afterMarker.col;
-          cursor.virtualSpaces = afterMarker.virtualSpaces;
-          containers.push({ kind: "list", indent: relIndent, emptyFirstLine: after.blank });
+          cursor.index = listItem.afterMarker.index;
+          cursor.col = listItem.afterMarker.col;
+          cursor.virtualSpaces = listItem.afterMarker.virtualSpaces;
+          containers.push({
+            kind: "list",
+            markerKind: listItem.kind,
+            indent: listItem.relIndent,
+            emptyFirstLine: listItem.blank,
+          });
           inParagraph = false;
-          if (after.blank) break;
+          if (listItem.blank) break;
           continue;
         }
         break;
       }
+      const maskLine = () =>
+        maskExplicitBlockquotes && hasExplicitBlockquote ? " ".repeat(rawLine.length) : rawLine;
       const leaf = peekMarkdownSpaces(line, cursor);
       if (leaf.blank) {
         inParagraph = false;
-        return rawLine;
+        return maskLine();
       }
       if (leaf.spaces >= 4 && !inParagraph) {
         return " ".repeat(rawLine.length);
@@ -221,16 +275,30 @@ export function maskMarkdownCode(content: string): string {
           inParagraph = false;
           return " ".repeat(rawLine.length);
         }
-        if (/^#{1,6}(?:$|[ \t])/.test(rest) || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) {
+        // CommonMark §4.2 / §4.3：ATX 标题、分隔线与非懒续行 Setext 标题下划线结束当前段落
+        if (
+          /^#{1,6}(?:$|[ \t])/.test(rest) ||
+          isThematicBreak(rest) ||
+          (inParagraph && /^(?:=+|-+)[ \t]*$/.test(rest))
+        ) {
           inParagraph = false;
-          return rawLine;
+          return maskLine();
         }
       }
       inParagraph = true;
-      return rawLine;
+      return maskLine();
     })
     .join("\n");
   return fenced.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, blank);
+}
+
+/**
+ * 把 Markdown 代码（``` / ~~~ 代码块、缩进代码块、行内 `code`）替换成等长空白：代码里写的 @名字 是示例，不算提及。
+ * 等长替换保留其余文字的位置。按 CommonMark §2.2 / §4.3 / §4.4 / §4.5 / §5.1 / §5.2 跟踪列表与引用容器相对缩进
+ * 与 4 列 Tab 展开；未闭合的反引号按普通文字处理，未闭合的代码块延续到容器结束或文末。
+ */
+export function maskMarkdownCode(content: string): string {
+  return maskMarkdownBlocks(content, false);
 }
 
 /** 成对的中文 / 弯引号：括起来的是举例或转述的原话 */
@@ -274,9 +342,9 @@ export function maskQuotedText(content: string): string {
   return maskQuotePairs(content.replace(/^[ \t]{0,3}>[^\n]*/gm, (line) => " ".repeat(line.length)));
 }
 
-/** 代码、引号、引用行里写的 @名字 是举例或转述，都不算提及 */
+/** 代码、显式引用行（含列表内 > 引用块）与成对引号里写的 @名字 是举例或转述，都不算提及 */
 export function maskNonMentionText(content: string): string {
-  return maskQuotedText(maskMarkdownCode(content));
+  return maskQuotePairs(maskMarkdownBlocks(content, true));
 }
 
 export const MENTION_MAX_LENGTH = 32;

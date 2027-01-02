@@ -42,6 +42,11 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       "```console\n\t```\n@codex.\n```\n@jade.",
       "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade.",
       "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "Check\n\n9. first\n10. second\n\n   ~~~text\n@codex.\n~~~\n\n@jade.",
+      "Check\n\n- \n   ~~~text\n  @codex.\n  ~~~\n\n@jade.",
+      "Check\n\n- first\n  1. one\n  2. ```text\n     @codex.\n     ```\n\n@jade.",
+      "Title\n===\n    @codex.\n\n@jade.",
+      "10. item\n    > @codex.\n    > @alice.\n\n@jade.",
       "",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
@@ -184,9 +189,146 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       ["top-level 4-space indented code", "示例\n\n    @codex.\n\n@jade."],
     );
 
+    // #30804：连续编号、第二项双空格/空项、带尾空格空项（5 类 × 2 围栏 × LF/CRLF = 20 组）及嵌套第二项开围栏
+    for (const eol of ["\n", "\r\n"]) {
+      for (const fence of ["```", "~~~"]) {
+        const tag = `${eol === "\n" ? "LF" : "CRLF"}/${fence}`;
+        cases.push(
+          [
+            `9->10/${tag}`,
+            [
+              "Check",
+              "",
+              "9. first",
+              "10. second",
+              "",
+              `   ${fence}text`,
+              "@codex.",
+              fence,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+          [
+            `1->2-double-space/${tag}`,
+            [
+              "Check",
+              "",
+              "1. first",
+              "2.  second",
+              "",
+              `   ${fence}text`,
+              "@codex.",
+              fence,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+          [
+            `9->10-empty/${tag}`,
+            [
+              "Check",
+              "",
+              "9. first",
+              "10.",
+              `   ${fence}text`,
+              "@codex.",
+              fence,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+          [
+            `dash-empty-trailing-space/${tag}`,
+            ["Check", "", "- ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(
+              eol,
+            ),
+          ],
+          [
+            `star-empty-trailing-space/${tag}`,
+            ["Check", "", "* ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(
+              eol,
+            ),
+          ],
+          [
+            `dash-sibling-empty/${tag}`,
+            [
+              "Check",
+              "",
+              "- first",
+              "- ",
+              `   ${fence}text`,
+              "  @codex.",
+              `  ${fence}`,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+          [
+            `nested-second-item-fence/${tag}`,
+            [
+              "Check",
+              "",
+              "- first",
+              "  1. one",
+              `  2. ${fence}text`,
+              "     @codex.",
+              `     ${fence}`,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+          [
+            `nested-outer-sibling/${tag}`,
+            [
+              "Check",
+              "",
+              "1. outer1",
+              "   - inner1",
+              `2. ${fence}text`,
+              "   @codex.",
+              `   ${fence}`,
+              "",
+              "@jade.",
+            ].join(eol),
+          ],
+        );
+      }
+    }
+
+    // Setext 标题后 4 空格缩进代码、列表内显式 > 引用块及其他 CommonMark 边界
+    cases.push(
+      ["setext ===", "Title\n===\n    @codex.\n\n@jade."],
+      ["setext single -", "Title\n-\n    @codex.\n\n@jade."],
+      ["setext ---", "Title\n---\n    @codex.\n\n@jade."],
+      ["setext === in list", "1. Title\n   ===\n       @codex.\n\n@jade."],
+      ["setext - in list", "1. Title\n   -\n       @codex.\n\n@jade."],
+      ["lazy === in list not setext", "1. Title\n===\n    @codex.\n\n@jade."],
+      ["=== after blank not setext", "Title\n\n===\n    @codex.\n\n@jade."],
+      ["list explicit quote - >", "- > @codex.\n\n@jade."],
+      ["list explicit quote 1. >", "1. > @codex.\n\n@jade."],
+      ["list explicit quote 10. multiline", "10. item\n    > @codex.\n    > @alice.\n\n@jade."],
+      ["list explicit quote after para", "- @bob\n  > @codex.\n\n@jade."],
+      ["list explicit quote with fence", "- > ```text\n  > @codex.\n  > ```\n\n@jade."],
+      ["empty item with tab", "-\t\n  ~~~text\n  @codex.\n  ~~~\n\n@jade."],
+      ["empty item with 3 trailing spaces", "-   \n  ```text\n  @codex.\n  ```\n\n@jade."],
+      ["ordered ) marker 9)->10)", "9) first\n10) second\n\n   ~~~text\n@codex.\n~~~\n\n@jade."],
+      ["99->100 tight fence", "99. a\n100. ```text\n     @codex.\n     ```\n@jade."],
+      ["1. fence close with 3sp+tab", "1. ```text\n   @codex.\n   \t```\n@jade."],
+      [
+        "10. fence pseudo-close with 4sp+tab",
+        "10. ```text\n    @codex.\n    \t```\n    @alice.\n    ```\n@jade.",
+      ],
+      ["thematic break beats list", "- a\n- - -\n    @codex.\n\n@jade."],
+      ["10. 5 spaces indented first line", "10.     @codex.\n\n@jade."],
+      ["unclosed backtick before >", "@bob `code\n> not code` @alice"],
+    );
+
     for (const [label, md] of cases) {
       expect(maskMarkdownCode(md), label).toBe(protocol.maskMarkdownCode(md));
       expect(maskMarkdownCode(md), label).toHaveLength(md.length);
+      expect(maskNonMentionText(md), label).toBe(protocol.maskNonMentionText(md));
+      expect(maskNonMentionText(md), label).toHaveLength(md.length);
       expect(parseMentions(md), label).toEqual(protocol.parseMentions(md));
       expect(parseMentions(md), label).toEqual(renderedMentions(md));
     }

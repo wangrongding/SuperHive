@@ -494,6 +494,76 @@ describe("parseMentions 跳过代码", () => {
     expect(parseMentions("1. 示例\n\t@codex.\n\n@jade.")).toEqual(["codex", "jade"]);
     expect(parseMentions("示例\n\n    @codex.\n\n@jade.")).toEqual(["jade"]);
   });
+
+  it("连续编号同级项、空列表项、嵌套列表第二项开围栏、Setext 标题后缩进代码与列表内显式 > 引用块", () => {
+    // #30804：连续编号 9.→10.、双空格、空项与带尾空格空项（5 类 × 2 围栏 × LF/CRLF）
+    for (const eol of ["\n", "\r\n"]) {
+      for (const fence of ["```", "~~~"]) {
+        const samples = [
+          [
+            "Check",
+            "",
+            "9. first",
+            "10. second",
+            "",
+            `   ${fence}text`,
+            "@codex.",
+            fence,
+            "",
+            "@jade.",
+          ].join(eol),
+          [
+            "Check",
+            "",
+            "1. first",
+            "2.  second",
+            "",
+            `   ${fence}text`,
+            "@codex.",
+            fence,
+            "",
+            "@jade.",
+          ].join(eol),
+          ["Check", "", "9. first", "10.", `   ${fence}text`, "@codex.", fence, "", "@jade."].join(
+            eol,
+          ),
+          ["Check", "", "- ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(eol),
+          ["Check", "", "* ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(eol),
+          [
+            "Check",
+            "",
+            "- first",
+            "  1. one",
+            `  2. ${fence}text`,
+            "     @codex.",
+            `     ${fence}`,
+            "",
+            "@jade.",
+          ].join(eol),
+        ];
+        for (const text of samples) {
+          expect(maskNonMentionText(text)).toHaveLength(text.length);
+          expect(parseMentions(text)).toEqual(["jade"]);
+        }
+      }
+    }
+
+    // Setext 标题下划线后的 4 空格缩进代码（非懒续行结束段落；懒续行 === 不算 Setext）
+    expect(parseMentions("Title\n===\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("Title\n-\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. Title\n   ===\n       @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. Title\n===\n    @codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+    expect(parseMentions("Title\n\n===\n    @codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+
+    // 列表内显式 > 引用块被 maskNonMentionText 遮罩，且无 > 的下一行继续保留既有约定
+    expect(parseMentions("- > @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. > @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("10. item\n    > @codex.\n    > @alice.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("10. item\n    > 「原话\n    @jade 看下」")).toEqual(["jade"]);
+    expect(maskNonMentionText("10. item\n    > @codex.\n\n@jade.")).toHaveLength(
+      "10. item\n    > @codex.\n\n@jade.".length,
+    );
+  });
 });
 
 describe("parseMentions 跳过引号和引用行", () => {
