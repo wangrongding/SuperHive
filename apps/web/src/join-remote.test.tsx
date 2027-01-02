@@ -1278,6 +1278,233 @@ describe("superhive:// 链接唤起", () => {
       uninstall();
     }
   });
+
+  it("AgentJoinDialog 直开立即接管焦点、弹窗内 Tab 循环且关闭回焦原输入框（不落 body）", async () => {
+    const composer = document.createElement("textarea");
+    composer.value = "unsent draft";
+    document.body.append(composer);
+    composer.focus();
+    expect(document.activeElement).toBe(composer);
+
+    let onJoinReq: ((req: unknown) => void) | undefined;
+    const remote = fakeRemote({
+      onJoinRequest: (cb: (req: unknown) => void) => {
+        onJoinReq = cb;
+        return () => {
+          onJoinReq = undefined;
+        };
+      },
+    });
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+    render(
+      <JoinRemoteHost
+        local={fakeLocal({
+          enabled: true,
+          canManage: true,
+          agents: [
+            {
+              id: "a1",
+              name: "rd-claude",
+              provider: "claude",
+              workspace: "/tmp/w",
+              accessMode: "read_only",
+            } as unknown as LocalAgentsState["agents"][number],
+          ],
+        })}
+      />,
+    );
+    try {
+      act(() => {
+        onJoinReq?.({
+          kind: "agent",
+          server: ORIGIN,
+          roomId: "kx001",
+          name: "caibao-claude",
+          token: "hvs_12345678",
+        });
+      });
+      const dialog = await screen.findByRole("dialog");
+      const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+      await waitFor(() => expect(document.activeElement).toBe(closeBtn));
+      expect(document.activeElement).not.toBe(composer);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Shift+Tab 从首个控件（关闭按钮）循环到最后一个可聚焦按钮，不穿出到原输入框
+      fireEvent.keyDown(closeBtn, { key: "Tab", shiftKey: true });
+      const bringBtn = within(dialog).getByRole("button", { name: "带进去" });
+      expect(document.activeElement).toBe(bringBtn);
+
+      // Tab 从最后一个按钮回到关闭按钮
+      fireEvent.keyDown(bringBtn, { key: "Tab" });
+      expect(document.activeElement).toBe(closeBtn);
+
+      // Esc 关闭弹窗并回焦原输入框（不落 body）
+      fireEvent.keyDown(closeBtn, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      composer.remove();
+    }
+  });
+
+  it("AgentJoinDialog 在前台退出确认框下打开时不抢焦，退出确认关闭后接管焦点且关闭回焦原输入框", async () => {
+    const composer = document.createElement("textarea");
+    composer.value = "unsent draft";
+    document.body.append(composer);
+    composer.focus();
+
+    let onJoinReq: ((req: unknown) => void) | undefined;
+    const remote = fakeRemote({
+      onJoinRequest: (cb: (req: unknown) => void) => {
+        onJoinReq = cb;
+        return () => {
+          onJoinReq = undefined;
+        };
+      },
+    });
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      const quitTexts = {
+        title: "退出后本机 Hive 会停止",
+        confirmLabel: "退出",
+        cancelLabel: "只关窗口，留在后台",
+      };
+      prompts.request({ id: 61, kind: "confirm", texts: { zh: quitTexts, en: quitTexts } });
+      const quitDialog = await screen.findByRole("alertdialog", { name: "退出后本机 Hive 会停止" });
+      const keepBtn = within(quitDialog).getByRole("button", { name: "只关窗口，留在后台" });
+      keepBtn.focus();
+
+      // 退出确认框在前台时收到 Agent 邀请：绝不抢走退出确认焦点
+      act(() => {
+        onJoinReq?.({
+          kind: "agent",
+          server: ORIGIN,
+          roomId: "kx001",
+          name: "caibao-claude",
+          token: "hvs_12345678",
+        });
+      });
+      const agentDialog = await screen.findByRole("dialog");
+      expect(document.activeElement).toBe(keepBtn);
+
+      // 关闭退出确认框：DialogFrame 立即接管焦点到关闭按钮（不留在 composer）
+      fireEvent.click(keepBtn);
+      await waitFor(() => expect(prompts.answers).toEqual([[61, "canceled"]]));
+      const closeBtn = within(agentDialog).getByRole("button", { name: "关闭" });
+      await waitFor(() => expect(document.activeElement).toBe(closeBtn));
+
+      // 关闭 Agent 邀请弹窗：回焦到原房间输入框（不落 body）
+      fireEvent.keyDown(closeBtn, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      uninstall();
+      composer.remove();
+    }
+  });
+
+  it("PasteDialog 查询中与查询失败立即接管焦点，查完后交接给主按钮/名字框，busy 禁用态不掉回 body 且关闭回焦原输入框", async () => {
+    const composer = document.createElement("textarea");
+    composer.value = "draft while inspecting";
+    document.body.append(composer);
+    composer.focus();
+
+    let resolveInspect!: (value: unknown) => void;
+    let resolveJoin!: (value: unknown) => void;
+    const remote = fakeRemote({
+      inspect: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveInspect = resolve;
+          }),
+      ),
+      join: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveJoin = resolve;
+          }),
+      ),
+    });
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    try {
+      // 1) 普通邀请查询中：DialogFrame 立即接管焦点到关闭按钮，离开底层输入框
+      openJoinDialog(LINK, { fromLink: true });
+      const dialog = await screen.findByRole("dialog");
+      const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+      await waitFor(() => expect(document.activeElement).toBe(closeBtn));
+
+      // 2) 查询完成后焦点平滑交给主按钮「加入」，不被关闭按钮抢回
+      await act(async () => {
+        resolveInspect(inviteView);
+        await Promise.resolve();
+      });
+      await screen.findByText("# 设计评审");
+      await waitFor(() => expect(document.activeElement).toBe(joinButton()));
+
+      // 3) 提交进入 busy 禁用原按钮时，焦点收口到弹窗容器而非落回 body，Tab 与 Esc 不穿出
+      fireEvent.click(joinButton());
+      await waitFor(() =>
+        expect(
+          (screen.getByRole("button", { name: "正在加入…" }) as HTMLButtonElement).disabled,
+        ).toBe(true),
+      );
+      await waitFor(() => expect(document.activeElement).toBe(dialog));
+      // busy 期间点遮罩既不关闭弹窗，也不把焦点留在遮罩上
+      const scrim = document.querySelector<HTMLButtonElement>(".room-dialog-scrim")!;
+      expect(scrim.tabIndex).toBe(-1);
+      fireEvent.click(scrim);
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+      expect(document.activeElement).toBe(dialog);
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+
+      // 结束 busy 并用 Esc 关闭，焦点准确回到原输入框
+      await act(async () => {
+        resolveJoin({ status: "failed", code: "UNREACHABLE" });
+        await Promise.resolve();
+      });
+      await waitFor(() => expect((closeBtn as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(composer);
+
+      // 4) 查询失败场景：焦点留在关闭按钮不回底层输入框，关闭后回焦 composer
+      remote.inspect.mockRejectedValueOnce(new Error("network down"));
+      openJoinDialog(LINK, { fromLink: true });
+      const failedDialog = await screen.findByRole("dialog");
+      const failedCloseBtn = within(failedDialog).getByRole("button", { name: "关闭" });
+      await screen.findByText("没查到这个链接的情况，可以先打开看看。");
+      expect(document.activeElement).toBe(failedCloseBtn);
+      fireEvent.keyDown(failedCloseBtn, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      composer.remove();
+    }
+  });
 });
 
 describe("加入面板里向附近的 Hive 申请加入", () => {
