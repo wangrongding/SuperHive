@@ -16,17 +16,21 @@ const confirm: PagePromptRequest = {
   },
 };
 
-/** 主窗口和网页的样子可以随时改；send 记下发给网页的请求 */
+/** 主窗口和网页的样子可以随时改；send 记下发给网页的请求，canceled 记下按 id 撤销的在途请求 */
 function setup({ window = true } = {}) {
   const state = { window, delivered: true };
   const sent: PagePrompt[] = [];
+  const canceled: number[] = [];
   const send = vi.fn((prompt: PagePrompt) => {
     if (!state.delivered) return false;
     sent.push(prompt);
     return true;
   });
-  const prompts = new PagePrompts({ send, hasWindow: () => state.window });
-  return { state, sent, send, prompts };
+  const cancel = vi.fn((id: number) => {
+    canceled.push(id);
+  });
+  const prompts = new PagePrompts({ send, cancel, hasWindow: () => state.window });
+  return { state, sent, canceled, send, cancel, prompts };
 }
 
 /** 网页载好、在接请求 */
@@ -267,6 +271,55 @@ describe("PagePrompts", () => {
     prompts.answer({ id: sent[4]!.id, result: "started" });
     expect(await inflightQuitConfirm).toEqual({ handled: true, result: "confirmed" });
     expect(await queuedUpdate).toEqual({ handled: true, result: "started" });
+  });
+
+  it("cancelScope / dispose / fail 仅对仍在途的请求按 id 发出定向撤销，不撤销未发排队项、无关确认和 reset", async () => {
+    const { prompts, sent, canceled } = setup();
+    pageUp(prompts);
+
+    // 1) 在途邀请确认 + 无关退出确认；reset 不触发撤销，新页重显后取消 invite 只撤销邀请确认 id
+    const inviteConfirm = prompts.ask(confirm, { scope: "invite" });
+    const quitConfirm = prompts.ask(confirm);
+    expect(sent).toHaveLength(2);
+    const inviteId = sent[0]!.id;
+    const quitId = sent[1]!.id;
+
+    prompts.reset();
+    expect(canceled).toEqual([]);
+    const queuedInvite = prompts.ask(
+      { kind: "join", url: "http://10.0.0.9:8787/#queued" },
+      { scope: "invite" },
+    );
+    // 排队中的邀请还没发给网页，取消它不发多余的 cancel(id)
+    expect(prompts.cancelScope("invite")).toBe(2);
+    expect(canceled).toEqual([]);
+    expect(await inviteConfirm).toEqual({ handled: true, result: "canceled" });
+    expect(await queuedInvite).toEqual({ handled: true, result: "canceled" });
+
+    // 重新就绪后只有无关退出确认重显，再挂一条在途邀请确认并撤销 invite
+    pageUp(prompts);
+    const activeInvite = prompts.ask(confirm, { scope: "invite" });
+    const activeInviteId = sent.at(-1)!.id;
+    expect(prompts.cancelScope("invite")).toBe(1);
+    expect(canceled).toEqual([activeInviteId]);
+    expect(await activeInvite).toEqual({ handled: true, result: "canceled" });
+    // 无关退出确认未被撤销
+    expect(await settled(quitConfirm)).toBe("pending");
+
+    // 2) fail() 退回系统框时，通知页面关闭仍在途的退出确认，避免出错页下留残框
+    prompts.fail();
+    expect(canceled).toEqual([activeInviteId, quitId]);
+    expect(await quitConfirm).toEqual({ handled: false });
+
+    // 3) dispose() 通知页面关闭在途弹窗，不撤销仅在队列中的请求
+    prompts.reset();
+    pageUp(prompts);
+    const beforeQuit = prompts.ask(confirm);
+    const beforeQuitId = sent.at(-1)!.id;
+    prompts.dispose();
+    expect(canceled).toEqual([activeInviteId, quitId, beforeQuitId]);
+    expect(await beforeQuit).toEqual({ handled: true, result: "canceled" });
+    expect(inviteId).not.toBe(quitId);
   });
 });
 

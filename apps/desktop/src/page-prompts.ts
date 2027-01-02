@@ -57,6 +57,8 @@ export class PagePrompts {
       /** 发给主窗口里的网页；发不出去（窗口没了、在销毁）返回 false */
       send: (prompt: PagePrompt) => boolean;
       hasWindow: () => boolean;
+      /** 按请求 id 通知网页关闭/撤销已经发出但主进程不再等待的请求（如旧邀请确认框） */
+      cancel?: (id: number) => void;
     },
   ) {}
 
@@ -105,28 +107,30 @@ export class PagePrompts {
   /** 加载画面停在出错页上：网页被盖住，排着的都退回系统对话框；重新加载（reset）后恢复 */
   fail(): void {
     this.state = "failed";
-    this.fallbackAll();
+    this.fallbackAll(true);
   }
 
   /** 主窗口没了：排着的、问到一半的都退回系统对话框 */
   windowGone(): void {
     this.listeners = 0;
     this.state = "loading";
-    this.fallbackAll();
+    this.fallbackAll(false);
   }
 
-  /** 退出应用：没回答的当取消，不再弹任何框 */
+  /** 退出应用：没回答的当取消，不再弹任何框，并通知网页关闭仍在途的弹窗 */
   dispose(): void {
     this.disposed = true;
-    for (const pending of [...this.inflight.values(), ...this.queue])
-      pending.resolve({ handled: true, result: "canceled" });
+    const inflightIds = [...this.inflight.keys()];
+    const all = [...this.inflight.values(), ...this.queue];
     this.inflight.clear();
     this.queue = [];
+    for (const id of inflightIds) this.options.cancel?.(id);
+    for (const pending of all) pending.resolve({ handled: true, result: "canceled" });
   }
 
   /**
    * 取消排队中及在途中属于指定作用域（如 "invite"）的全部请求（记为已取消，调用方不会退回系统对话框）。
-   * 同时覆盖普通 join 面板请求和由邀请退回的 confirmRemote 确认框，且绝不误伤无关的退出确认或检查更新。
+   * 对在途中已发给网页的请求按 id 发出定向撤销，关闭已显示的旧确认框，且绝不误伤无关的退出确认或检查更新。
    */
   cancelScope(scope: string): number {
     let count = 0;
@@ -140,12 +144,17 @@ export class PagePrompts {
       }
     }
     this.queue = remaining;
+    const canceledInflight: Array<[number, Pending]> = [];
     for (const [id, pending] of this.inflight) {
       if (pending.scope === scope) {
         this.inflight.delete(id);
-        pending.resolve({ handled: true, result: "canceled" });
+        canceledInflight.push([id, pending]);
         count += 1;
       }
+    }
+    for (const [id, pending] of canceledInflight) {
+      this.options.cancel?.(id);
+      pending.resolve({ handled: true, result: "canceled" });
     }
     return count;
   }
@@ -181,10 +190,12 @@ export class PagePrompts {
     pending.resolve({ handled: false });
   }
 
-  private fallbackAll(): void {
+  private fallbackAll(notifyCancel: boolean): void {
+    const inflightIds = notifyCancel ? [...this.inflight.keys()] : [];
     const all = [...this.inflight.values(), ...this.queue];
     this.inflight.clear();
     this.queue = [];
+    for (const id of inflightIds) this.options.cancel?.(id);
     for (const pending of all) pending.resolve({ handled: false });
   }
 }

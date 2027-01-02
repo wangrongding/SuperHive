@@ -36,6 +36,7 @@ import {
   desktopUserDataDir,
   forwardCliReopen,
   isSameDocumentNavigation,
+  isSameTargetUrl,
   JoinRequestDelivery,
   LocalPageNavigator,
   navigateLocalPage,
@@ -1206,19 +1207,19 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
             return;
           }
           fullReloads += 1;
-          nav.markReloadRequired();
+          nav.markNavigationStarted();
           prompts.reset();
           delivery.resetPage();
         },
         reload: () => {
           fullReloads += 1;
           // 真正的整页重载：触发 !isSameDocument，随后新页面加载完成并发出 appReady + joinRequestListen
-          nav.markReloadRequired();
+          nav.markNavigationStarted();
           prompts.reset();
           delivery.resetPage();
           queueMicrotask(() => {
+            if (!nav.markPageReady()) return;
             splashVisible = false;
-            nav.markPageReady();
             prompts.listen(true);
             prompts.ready();
             delivery.setListenerReady(true);
@@ -1477,8 +1478,363 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
       /async function offerJoin\([\s\S]*?joinDelivery\.cancelPending\(\);[\s\S]*?pagePrompts\.cancelScope\("invite"\);[\s\S]*?\{\s*scope:\s*"invite"\s*\}/,
     );
     expect(mainSource).toMatch(/async function confirmRemote\([\s\S]*?\{\s*scope:\s*"invite"\s*\}/);
-    expect(mainSource).toMatch(/ipcMain\.on\(IPC\.appReady[\s\S]*?localNav\.markPageReady\(\);/);
+    expect(mainSource).toMatch(
+      /ipcMain\.on\(IPC\.appReady[\s\S]*?if \(!localNav\.markPageReady\(\)\) return;/,
+    );
+    expect(mainSource).toMatch(/did-start-navigation[\s\S]*?localNav\.markNavigationStarted\(\);/);
+    expect(mainSource).toMatch(
+      /did-finish-load[\s\S]*?const loadGen = localNav\.loadingGeneration\(\);[\s\S]*?if \(!localNav\.markPageReady\(loadGen\)\) return;/,
+    );
+    expect(mainSource).toMatch(/contents\.send\(IPC\.promptCancel,\s*id\)/);
     expect(mainSource).toMatch(/function openRemote\([\s\S]*?navigateLocalPage\(/);
     expect(mainSource).toMatch(/async function openHive\([\s\S]*?navigateLocalPage\(/);
+  });
+
+  it("接管等待新文档开始加载期间，旧页迟到 appReady 与迟到 did-finish-load（6s 兜底）均被隔离，冷启动与普通刷新照常放行（各 8/8）", async () => {
+    vi.useFakeTimers();
+    const READY_FALLBACK_MS = 6_000;
+
+    for (const staleKind of ["appReady", "didFinishLoad", "strayNavDuringCookie"] as const) {
+      for (let round = 0; round < 8; round += 1) {
+        let currentUrl = `http://127.0.0.1:8787/#old-${round}`;
+        let splashVisible = false;
+        let fullReloads = 0;
+        let readyFallback: NodeJS.Timeout | undefined;
+        const delivered: JoinRequest[] = [];
+
+        const nav = new LocalPageNavigator();
+        const prompts = new PagePrompts({ hasWindow: () => true, send: () => true });
+        const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+          delivered.push(req);
+          return true;
+        });
+
+        const emitAppReady = () => {
+          if (!nav.markPageReady()) return;
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          splashVisible = false;
+          prompts.ready();
+          delivery.setPageReady(true);
+        };
+        const emitDidStartNavigation = () => {
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          nav.markNavigationStarted();
+          prompts.reset();
+          delivery.resetPage();
+        };
+        const emitDidFinishLoad = () => {
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          const loadGen = nav.loadingGeneration();
+          if (loadGen === undefined) return;
+          readyFallback = setTimeout(() => {
+            readyFallback = undefined;
+            if (!nav.markPageReady(loadGen)) return;
+            splashVisible = false;
+            prompts.ready();
+            delivery.setPageReady(true);
+          }, READY_FALLBACK_MS);
+        };
+
+        // 初始旧页面：先导航加载，再就绪
+        nav.markReloadRequired();
+        emitDidStartNavigation();
+        emitDidFinishLoad();
+        const oldGen = nav.loadingGeneration();
+        expect(oldGen).toBeDefined();
+        prompts.listen(true);
+        delivery.setListenerReady(true);
+        emitAppReady();
+        expect(nav.loadPhase()).toBe("ready");
+
+        // 同址接管触发 showSplash() → 进入 awaiting-load
+        splashVisible = true;
+        clearTimeout(readyFallback);
+        readyFallback = undefined;
+        nav.markReloadRequired();
+        prompts.reset();
+        delivery.resetPage();
+        expect(nav.loadPhase()).toBe("awaiting-load");
+
+        let finishCookie!: () => void;
+        const homeTask = nav.loadHome(
+          () =>
+            new Promise<boolean>((resolve) => {
+              finishCookie = () => resolve(true);
+            }),
+          (_cookieReady, forceReload, isCurrent) => {
+            void navigateLocalPage(webContents, "http://127.0.0.1:8787/", forceReload, isCurrent);
+          },
+        );
+
+        // 在 Cookie 尚未写完、新文档未开始导航前，旧页发射迟到信号
+        if (staleKind === "appReady") {
+          emitAppReady();
+        } else if (staleKind === "didFinishLoad") {
+          emitDidFinishLoad();
+          vi.advanceTimersByTime(READY_FALLBACK_MS + 100);
+        } else {
+          // 即使 Cookie 写入期间旧页触发滞后 did-start-navigation，也不得提前进入 loading 或放行就绪
+          emitDidStartNavigation();
+          emitDidFinishLoad();
+          emitAppReady();
+          vi.advanceTimersByTime(READY_FALLBACK_MS + 100);
+        }
+        // 接管前捕获的旧代次回调也必须被拒
+        expect(nav.markPageReady(oldGen)).toBe(false);
+        expect(nav.requiresFullReload()).toBe(true);
+        expect(nav.loadPhase()).toBe("awaiting-load");
+        expect(splashVisible).toBe(true);
+
+        const webContents = {
+          isDestroyed: () => false,
+          getURL: () => currentUrl,
+          loadURL: async (url: string) => {
+            const sameDoc = isSameDocumentNavigation(currentUrl, url);
+            currentUrl = url;
+            if (!sameDoc) {
+              fullReloads += 1;
+              emitDidStartNavigation();
+            }
+          },
+          reload: () => {
+            fullReloads += 1;
+            emitDidStartNavigation();
+            queueMicrotask(() => {
+              emitDidFinishLoad();
+              prompts.listen(true);
+              delivery.setListenerReady(true);
+              // 偶数组用新页 appReady，奇数组用老网页 6s did-finish-load 兜底
+              if (round % 2 === 0) emitAppReady();
+            });
+          },
+        };
+
+        const targetUrl = `http://127.0.0.1:8787/#new-${round}`;
+        const targetTask = nav.loadTarget((forceReload, isCurrent) =>
+          navigateLocalPage(webContents, targetUrl, forceReload, isCurrent),
+        );
+
+        finishCookie();
+        await Promise.all([homeTask, targetTask]);
+        await Promise.resolve();
+        if (round % 2 === 1) vi.advanceTimersByTime(READY_FALLBACK_MS);
+
+        expect(currentUrl).toBe(targetUrl);
+        expect(fullReloads).toBe(1);
+        expect(splashVisible).toBe(false);
+        expect(nav.requiresFullReload()).toBe(false);
+        expect(nav.loadPhase()).toBe("ready");
+
+        // 新页就绪后后续 Agent 邀请立即送达，绝不挂起
+        const followUp: JoinRequest = {
+          kind: "agent",
+          server: "http://10.0.0.9:8787",
+          roomId: `after-${staleKind}-${round}`,
+          name: "rd-claude",
+          token: `hvs_after_${round}_1234`,
+        };
+        delivery.request(followUp);
+        expect(delivered).toEqual([followUp]);
+      }
+    }
+
+    // 冷启动首载与普通 Cmd+R 刷新：现代 appReady 与老网页 6s 兜底均正常收起加载层、不卡死
+    for (const mode of ["cold-modern", "cold-legacy", "normal-reload"] as const) {
+      const nav = new LocalPageNavigator();
+      let splashVisible = mode !== "normal-reload";
+      if (mode !== "normal-reload") nav.markReloadRequired();
+      const gen = nav.markNavigationStarted();
+      expect(gen).toBeDefined();
+      expect(nav.loadPhase()).toBe("loading");
+      const fallbackGen = nav.loadingGeneration();
+      expect(fallbackGen).toBe(gen);
+      const readyFallback = setTimeout(() => {
+        if (!nav.markPageReady(fallbackGen)) return;
+        splashVisible = false;
+      }, READY_FALLBACK_MS);
+      if (mode === "cold-legacy") {
+        vi.advanceTimersByTime(READY_FALLBACK_MS);
+      } else {
+        expect(nav.markPageReady()).toBe(true);
+        clearTimeout(readyFallback);
+        splashVisible = false;
+      }
+      expect(splashVisible).toBe(false);
+      expect(nav.loadPhase()).toBe("ready");
+      expect(nav.requiresFullReload()).toBe(false);
+    }
+  });
+
+  it("接管连续切房 #new1→#new2 若最后一次 loadURL 被取消，绝不重载旧房 #new1，而是重试恢复并落地 #new2（8/8 + 边界）", async () => {
+    expect(isSameTargetUrl("http://127.0.0.1:8787/#new2", "http://127.0.0.1:8787/#new2")).toBe(
+      true,
+    );
+    expect(isSameTargetUrl("http://127.0.0.1:8787/", "http://127.0.0.1:8787")).toBe(true);
+    expect(isSameTargetUrl("http://127.0.0.1:8787/#new1", "http://127.0.0.1:8787/#new2")).toBe(
+      false,
+    );
+    expect(isSameTargetUrl("", "http://127.0.0.1:8787/#new2")).toBe(false);
+
+    // 1) 8/8：#new1 先落 hash，#new2 首次 loadURL 抛 ERR_ABORTED，无第 3 次选择 → 重试落 #new2 并重载 #new2
+    for (let round = 0; round < 8; round += 1) {
+      let currentUrl = `http://127.0.0.1:8787/#old-${round}`;
+      const room1 = `http://127.0.0.1:8787/#new1-${round}`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      const reloadedUrls: string[] = [];
+      let new2Attempts = 0;
+      const nav = new LocalPageNavigator();
+      nav.markReloadRequired();
+
+      let finishCookie!: () => void;
+      const homeTask = nav.loadHome(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishCookie = () => resolve(true);
+          }),
+        () => undefined,
+      );
+
+      let releaseRoom1Load!: () => void;
+      let markRoom1Landed!: () => void;
+      const room1Landed = new Promise<void>((resolve) => {
+        markRoom1Landed = resolve;
+      });
+      const webContents = {
+        isDestroyed: () => false,
+        getURL: () => currentUrl,
+        loadURL: async (url: string) => {
+          if (url === room1) {
+            currentUrl = room1;
+            markRoom1Landed();
+            await new Promise<void>((resolve) => {
+              releaseRoom1Load = resolve;
+            });
+            return;
+          }
+          if (url === room2) {
+            new2Attempts += 1;
+            if (new2Attempts === 1) {
+              // 模拟 Electron ERR_ABORTED (-3)：取消导航，页面仍停在 #new1
+              throw new Error("ERR_ABORTED (-3)");
+            }
+            currentUrl = room2;
+            return;
+          }
+          currentUrl = url;
+        },
+        reload: () => {
+          reloadedUrls.push(currentUrl);
+          nav.markNavigationStarted();
+        },
+      };
+
+      const task1 = nav.loadTarget((forceReload, isCurrent) =>
+        navigateLocalPage(webContents, room1, forceReload, isCurrent),
+      );
+      finishCookie();
+      await room1Landed;
+      // #new1 的 hash 已落地但尚未 reload，此时用户改选 #new2
+      expect(currentUrl).toBe(room1);
+      const task2 = nav.loadTarget((forceReload, isCurrent) =>
+        navigateLocalPage(webContents, room2, forceReload, isCurrent),
+      );
+      releaseRoom1Load();
+      await Promise.all([homeTask, task1, task2]);
+
+      expect(new2Attempts).toBe(2);
+      expect(currentUrl).toBe(room2);
+      expect(reloadedUrls).toEqual([room2]);
+    }
+
+    // 2) 4/4：#new2 首次 loadURL 静默未改 URL（仍停在 #new1），第二次落地 #new2 → 绝不重载 #new1
+    for (let round = 0; round < 4; round += 1) {
+      let currentUrl = `http://127.0.0.1:8787/#new1-${round}`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      const reloadedUrls: string[] = [];
+      let attempts = 0;
+      const ok = await navigateLocalPage(
+        {
+          isDestroyed: () => false,
+          getURL: () => currentUrl,
+          loadURL: async (url: string) => {
+            attempts += 1;
+            if (attempts === 2) currentUrl = url;
+          },
+          reload: () => {
+            reloadedUrls.push(currentUrl);
+          },
+        },
+        room2,
+        true,
+      );
+      expect(ok).toBe(true);
+      expect(attempts).toBe(2);
+      expect(reloadedUrls).toEqual([room2]);
+    }
+
+    // 3) 4/4：#new2 两次 loadURL 都失败 → 返回 false，绝不对旧房 #new1 调用 reload()
+    for (let round = 0; round < 4; round += 1) {
+      const room1 = `http://127.0.0.1:8787/#new1-${round}`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      const reloadedUrls: string[] = [];
+      let attempts = 0;
+      const ok = await navigateLocalPage(
+        {
+          isDestroyed: () => false,
+          getURL: () => room1,
+          loadURL: async () => {
+            attempts += 1;
+            throw new Error("ERR_ABORTED (-3)");
+          },
+          reload: () => {
+            reloadedUrls.push(room1);
+          },
+        },
+        room2,
+        true,
+      );
+      expect(ok).toBe(false);
+      expect(attempts).toBe(2);
+      expect(reloadedUrls).toEqual([]);
+    }
+
+    // 4) 4/4：#new2 首次失败期间已被 #new3 取代 → #new2 立即停止不重试，只落地并重载 #new3
+    for (let round = 0; round < 4; round += 1) {
+      let currentUrl = `http://127.0.0.1:8787/#new1-${round}`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      const room3 = `http://127.0.0.1:8787/#new3-${round}`;
+      const reloadedUrls: string[] = [];
+      let room2Attempts = 0;
+      let latest = 2;
+      let rejectRoom2!: (err: Error) => void;
+      const webContents = {
+        isDestroyed: () => false,
+        getURL: () => currentUrl,
+        loadURL: async (url: string) => {
+          if (url === room2) {
+            room2Attempts += 1;
+            return new Promise<void>((_res, rej) => {
+              rejectRoom2 = rej;
+            });
+          }
+          currentUrl = url;
+        },
+        reload: () => {
+          reloadedUrls.push(currentUrl);
+        },
+      };
+      const task2 = navigateLocalPage(webContents, room2, true, () => latest === 2);
+      latest = 3;
+      rejectRoom2(new Error("ERR_ABORTED (-3)"));
+      const ok2 = await task2;
+      const ok3 = await navigateLocalPage(webContents, room3, true, () => latest === 3);
+      expect(ok2).toBe(false);
+      expect(room2Attempts).toBe(1);
+      expect(ok3).toBe(true);
+      expect(reloadedUrls).toEqual([room3]);
+    }
   });
 });

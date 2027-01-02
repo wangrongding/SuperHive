@@ -41,6 +41,8 @@ export interface ConfirmOptions {
   fallbackFocus?: HTMLElement | null | undefined;
   /** 只是说明、没有可取消的动作：只留确认那一个按钮（Esc、点遮罩照样关） */
   acknowledge?: boolean;
+  /** 外部按请求撤销时（如新邀请顶掉已显示的旧确认框）关闭这一条弹窗并按取消结算 */
+  signal?: AbortSignal;
 }
 
 /** 打开着的确认弹窗，最后一个在最上面，只有它响应 Esc */
@@ -89,7 +91,7 @@ export function ConfirmChoice<T extends string>({
 }
 
 export function confirmAction(options: ConfirmOptions): Promise<boolean> {
-  if (typeof document === "undefined") return Promise.resolve(false);
+  if (typeof document === "undefined" || options.signal?.aborted) return Promise.resolve(false);
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const host = confirmHost();
   const container = document.createElement("div");
@@ -100,18 +102,27 @@ export function confirmAction(options: ConfirmOptions): Promise<boolean> {
 
   return new Promise((resolve) => {
     let settled = false;
+    const onAbort = () => settle(false);
     const settle = (result: boolean) => {
       if (settled) return;
       settled = true;
-      stack.splice(stack.indexOf(id), 1);
+      options.signal?.removeEventListener("abort", onAbort);
+      const index = stack.indexOf(id);
+      if (index !== -1) stack.splice(index, 1);
+      // 只有焦点仍在本弹窗内或已落到页面主体时才回焦，避免后台撤销旧弹窗时抢走上层无关弹窗的焦点
+      const active = document.activeElement;
+      const ownsFocus = active === null || active === document.body || container.contains(active);
       // 先还焦点再通知调用方：调用方接着要把焦点挪到别处（比如打开新面板）时不会被抢回来
-      if (previous?.isConnected) returnFocus(previous);
+      if (ownsFocus && previous?.isConnected) returnFocus(previous);
       // 禁用的按钮仍在 DOM 里，但 focus() 不生效。若焦点仍在即将卸载的确认框内，退回外层。
       if (
+        ownsFocus &&
         options.fallbackFocus?.isConnected &&
         (document.activeElement === document.body || container.contains(document.activeElement))
       )
         returnFocus(options.fallbackFocus);
+      // 立即隐藏待卸载容器，避免同一轮渲染中与随后打开的新邀请弹窗叠加显示
+      container.hidden = true;
       resolve(result);
       // 不在自己的事件处理里同步卸载
       setTimeout(() => {
@@ -119,6 +130,7 @@ export function confirmAction(options: ConfirmOptions): Promise<boolean> {
         container.remove();
       });
     };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     root.render(
       <ConfirmDialog
         {...options}

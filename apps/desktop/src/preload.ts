@@ -342,6 +342,16 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
           ipcRenderer.send(IPC.promptListen, false);
         };
       },
+      /** 主进程按请求 id 撤销已发出的请求（如新邀请顶掉已显示的旧邀请确认框） */
+      onCancel: (listener: (id: number) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, id: unknown) => {
+          if (typeof id === "number" && Number.isFinite(id)) listener(id);
+        };
+        ipcRenderer.on(IPC.promptCancel, handler);
+        return () => {
+          ipcRenderer.removeListener(IPC.promptCancel, handler);
+        };
+      },
       answer: (id: number, result: PagePromptResult): void => {
         ipcRenderer.send(IPC.promptAnswer, {
           id: Number(id),

@@ -486,46 +486,112 @@ export function isSameDocumentNavigation(currentUrl: string, targetUrl: string):
 }
 
 /**
+ * 判断实际页面 URL 是否已经落到目标 URL（按标准 URL 规范化后比对完整 href，含 #hash）。
+ */
+export function isSameTargetUrl(currentUrl: string, targetUrl: string): boolean {
+  if (!currentUrl || !targetUrl) return false;
+  try {
+    return new URL(currentUrl).href === new URL(targetUrl).href;
+  } catch {
+    return currentUrl === targetUrl;
+  }
+}
+
+/**
  * 在主窗口载入本机页面 URL。
  * 日常使用（forceReload=false）直接 loadURL，保持同文档 #hash 快速切房；
  * 当加载层覆盖或服务接管/重载尚未完成（forceReload=true）且仅 #hash 变化时，
- * 先经 loadURL 切到目标 #hash 再调用 reload()，确保触发真正的整页重载（!isSameDocument）
- * 让新页面重新挂载并发出 appReady 收起加载层、投递待处理邀请。
+ * 先经 loadURL 切到目标 #hash，确认导航成功且实际 URL 已落到目标后再调用 reload()，
+ * 确保触发真正的整页重载（!isSameDocument）让新页面重新挂载并发出 appReady。
+ * 若最后一次 loadURL 被取消或尚未落到目标 URL 而仍为最新请求，绝不对旧 URL 调用 reload()，
+ * 而是重试一次目标 loadURL 恢复导航；仍无法落地时返回 false 且保留不误重载旧房。
  */
 export async function navigateLocalPage(
   contents: LocalWebContents | undefined,
   url: string,
   forceReload: boolean,
   isCurrent: () => boolean = () => true,
-): Promise<void> {
-  if (!contents || contents.isDestroyed() || !isCurrent()) return;
-  const needsReloadAfterHash = forceReload && isSameDocumentNavigation(contents.getURL(), url);
-  await contents.loadURL(url).catch(() => undefined);
-  if (!needsReloadAfterHash || contents.isDestroyed() || !isCurrent()) return;
-  contents.reload();
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!contents || contents.isDestroyed() || !isCurrent()) return false;
+    const needsReloadAfterHash = forceReload && isSameDocumentNavigation(contents.getURL(), url);
+    let loaded = false;
+    try {
+      await contents.loadURL(url);
+      loaded = true;
+    } catch {
+      loaded = false;
+    }
+    if (contents.isDestroyed() || !isCurrent()) return false;
+    if (!loaded) continue;
+    if (!needsReloadAfterHash) return true;
+    if (!isSameTargetUrl(contents.getURL(), url)) continue;
+    contents.reload();
+    return true;
+  }
+  return false;
 }
 
+export type LocalPagePhase = "ready" | "awaiting-load" | "loading";
+
 /**
- * 协调本机首页加载与本机房间深链跳转：
- * 首页必须先写完本机 HttpOnly cookie 再导航；若期间有本机深链跳转，则取消尚未落地的首页加载，
- * 并等在途 cookie 写完后再加载目标房间，避免首页把目标房间盖掉。
- * 同时跟踪是否处于启动/切服/接管的重载窗口，避免同地址 #hash 切房跳过整页重载导致加载层卡死。
+ * 协调本机首页加载与本机房间深链跳转，并按页面加载阶段与代次隔离旧页迟到就绪信号：
+ * - awaiting-load：盖上加载层 / 出错页 / 等待 Cookie 写完并发起新导航期间；
+ *   在真正收到新文档主帧 !isSameDocument 的 did-start-navigation 之前，
+ *   忽略旧页面迟到的 IPC.appReady 与 did-finish-load，避免提前清掉重载标记。
+ * - loading：已收到新文档主帧 !isSameDocument 导航，携带递增 loadGen；
+ *   仅当前代次的 IPC.appReady 或 did-finish-load 兜底计时器可将页面转为 ready。
+ * - ready：当前文档已就绪，日常同文档 #hash 切房无需整页重载。
  */
 export class LocalPageNavigator {
   private seq = 0;
   private pendingCookie: Promise<boolean> | undefined;
-  private needsFullReload = false;
+  private phase: LocalPagePhase = "ready";
+  private loadGen = 0;
 
   markReloadRequired(): void {
-    this.needsFullReload = true;
+    this.phase = "awaiting-load";
+    this.loadGen += 1;
   }
 
-  markPageReady(): void {
-    this.needsFullReload = false;
+  /**
+   * 收到主帧 !isSameDocument 导航开始：若仍在等待本机 Cookie 写入（新导航尚未发起），
+   * 视为旧页面滞后导航，继续保持 awaiting-load 并递增代次；否则进入 loading 并返回新代次。
+   */
+  markNavigationStarted(): number | undefined {
+    this.loadGen += 1;
+    if (this.pendingCookie) {
+      this.phase = "awaiting-load";
+      return undefined;
+    }
+    this.phase = "loading";
+    return this.loadGen;
+  }
+
+  /** 仅在当前处于新文档 loading 阶段时返回加载代次，供 did-finish-load 挂载同代次兜底计时器 */
+  loadingGeneration(): number | undefined {
+    return this.phase === "loading" ? this.loadGen : undefined;
+  }
+
+  /**
+   * 确认当前新文档已就绪（IPC.appReady 不传 expectedGen；did-finish-load 兜底传捕获代次）。
+   * 处于 awaiting-load 或代次不匹配时返回 false，调用方应直接忽略迟到信号。
+   */
+  markPageReady(expectedGen?: number): boolean {
+    if (this.phase === "awaiting-load") return false;
+    if (expectedGen !== undefined && (this.phase !== "loading" || expectedGen !== this.loadGen)) {
+      return false;
+    }
+    this.phase = "ready";
+    return true;
   }
 
   requiresFullReload(): boolean {
-    return this.needsFullReload;
+    return this.phase !== "ready";
+  }
+
+  loadPhase(): LocalPagePhase {
+    return this.phase;
   }
 
   async loadHome(
@@ -533,27 +599,42 @@ export class LocalPageNavigator {
     load: (cookieReady: boolean, forceReload: boolean, isCurrent: () => boolean) => void,
   ): Promise<void> {
     const mySeq = ++this.seq;
-    this.needsFullReload = true;
-    const cookieTask = syncCookie();
-    this.pendingCookie = cookieTask;
-    let cookieReady: boolean;
+    this.markReloadRequired();
+    let rawCookie: Promise<boolean>;
     try {
-      cookieReady = await cookieTask;
-    } finally {
-      if (this.pendingCookie === cookieTask) this.pendingCookie = undefined;
+      rawCookie = syncCookie();
+    } catch (error) {
+      return Promise.reject(error);
     }
+    const clearPending = () => {
+      if (this.pendingCookie === cookieTask) this.pendingCookie = undefined;
+    };
+    const cookieTask: Promise<boolean> = rawCookie.then(
+      (ready) => {
+        clearPending();
+        return ready;
+      },
+      (error) => {
+        clearPending();
+        throw error;
+      },
+    );
+    this.pendingCookie = cookieTask;
+    const cookieReady = await cookieTask;
     if (this.seq !== mySeq) return;
-    load(cookieReady, this.needsFullReload, () => this.seq === mySeq);
+    load(cookieReady, this.requiresFullReload(), () => this.seq === mySeq);
   }
 
   async loadTarget(
-    load: (forceReload: boolean, isCurrent: () => boolean) => void | Promise<void>,
+    load: (forceReload: boolean, isCurrent: () => boolean) => void | Promise<unknown>,
   ): Promise<void> {
     const mySeq = ++this.seq;
     const waiting = this.pendingCookie;
     if (waiting) await waiting.catch(() => undefined);
     if (this.seq !== mySeq) return;
-    await load(this.needsFullReload, () => this.seq === mySeq);
+    // 若仍处于未完成的接管/重载窗口（如上一目标正在重载中），重新进入 awaiting-load 隔离上一目标的迟到就绪信号
+    if (this.requiresFullReload()) this.markReloadRequired();
+    await load(this.requiresFullReload(), () => this.seq === mySeq);
   }
 }
 

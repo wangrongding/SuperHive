@@ -113,4 +113,59 @@ describe("confirmAction", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await expect(promise).resolves.toBe(false);
   });
+
+  it("returns false immediately without mounting when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      confirmAction({ title: "已取消？", confirmLabel: "好", signal: controller.signal }),
+    ).resolves.toBe(false);
+    expect(document.querySelector(".confirm-dialog-layer")).toBeNull();
+  });
+
+  it("closes only the aborted dialog and restores focus cleanly", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const controller = new AbortController();
+    const { promise } = await open({
+      title: "要打开旧房间吗？",
+      confirmLabel: "加入",
+      signal: controller.signal,
+    });
+    act(() => controller.abort());
+    await expect(promise).resolves.toBe(false);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
+  });
+
+  it("aborting a lower dialog does not steal focus from an unrelated topmost dialog", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const inviteController = new AbortController();
+    const lower = await open({
+      title: "要打开旧房间吗？",
+      confirmLabel: "加入",
+      signal: inviteController.signal,
+    });
+    let upper!: Promise<boolean>;
+    act(() => {
+      upper = confirmAction({ title: "退出后 Hive 会停止", confirmLabel: "退出", danger: true });
+    });
+    const upperDialog = await screen.findByRole("alertdialog", { name: "退出后 Hive 会停止" });
+    const upperCancel = within(upperDialog).getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(upperCancel);
+
+    // 撤销下层旧邀请确认框：仅关闭下层，上层退出确认框保持打开且焦点不动
+    act(() => inviteController.abort());
+    await expect(lower.promise).resolves.toBe(false);
+    expect(screen.queryByRole("alertdialog", { name: "要打开旧房间吗？" })).toBeNull();
+    expect(screen.getByRole("alertdialog", { name: "退出后 Hive 会停止" })).toBe(upperDialog);
+    expect(document.activeElement).toBe(upperCancel);
+
+    fireEvent.keyDown(upperCancel, { key: "Escape" });
+    await expect(upper).resolves.toBe(false);
+  });
 });

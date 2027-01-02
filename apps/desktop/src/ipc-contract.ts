@@ -138,6 +138,8 @@ export const IPC = {
   promptListen: "superhive:prompt:listen",
   /** 网页的回答 */
   promptAnswer: "superhive:prompt:answer",
+  /** 主进程按请求 id 撤销已发给网页但不再需要的请求（如新邀请顶掉已显示的旧邀请确认框） */
+  promptCancel: "superhive:prompt:cancel",
 } as const;
 
 /**

@@ -23,12 +23,16 @@ const terminal = {
   onNewRequest: fn,
 };
 
-/** 假的桌面端：记下网页登记的监听和交回的回答，request() 模拟主进程发来一条 */
-function fakeDesktop(updates?: DesktopUpdatesApi) {
+/** 假的桌面端：记下网页登记的监听和交回的回答，request()/cancel() 模拟主进程发来请求与定向撤销 */
+function fakeDesktop(updates?: DesktopUpdatesApi, options: { withCancel?: boolean } = {}) {
   let listener: ((prompt: unknown) => void) | undefined;
+  let cancelListener: ((id: number) => void) | undefined;
   const answers: Array<[number, DesktopPromptResult]> = [];
   const off = vi.fn(() => {
     listener = undefined;
+  });
+  const offCancel = vi.fn(() => {
+    cancelListener = undefined;
   });
   const bridge = desktopBridge({
     version: 1,
@@ -40,6 +44,14 @@ function fakeDesktop(updates?: DesktopUpdatesApi) {
         listener = next;
         return off;
       }),
+      ...(options.withCancel === false
+        ? {}
+        : {
+            onCancel: vi.fn((next: (id: number) => void) => {
+              cancelListener = next;
+              return offCancel;
+            }),
+          }),
       answer: vi.fn((id: number, result: DesktopPromptResult) => {
         answers.push([id, result]);
       }),
@@ -49,9 +61,14 @@ function fakeDesktop(updates?: DesktopUpdatesApi) {
     bridge,
     answers,
     off,
+    offCancel,
     request: (prompt: unknown) => act(() => listener?.(prompt)),
+    cancel: (id: number) => act(() => cancelListener?.(id)),
     get listening() {
       return Boolean(listener);
+    },
+    get listeningCancel() {
+      return Boolean(cancelListener);
     },
   };
 }
@@ -207,11 +224,80 @@ describe("installDesktopPrompts", () => {
     const desktop = fakeDesktop();
     installDesktopPrompts(desktop.bridge)();
     expect(desktop.off).toHaveBeenCalledTimes(1);
+    expect(desktop.offCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("按请求 id 定向撤销只关闭对应的旧确认框，不回传多余回答且不误伤无关确认与检查更新", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+
+    const updates: DesktopUpdatesApi = {
+      get: vi.fn(async () => null),
+      open: vi.fn(async () => true),
+      dismiss: vi.fn(async () => true),
+      onChange: vi.fn(() => () => undefined),
+      checkNow: vi.fn(async () => ({ status: "latest" as const, currentVersion: "0.9.11" })),
+    };
+    render(<UpdateCorner desktopApi={updates} />);
+    const desktop = fakeDesktop(updates);
+    uninstall = installDesktopPrompts(desktop.bridge);
+    expect(desktop.listeningCancel).toBe(true);
+
+    // 1) 单个旧邀请确认框显示后收到按 id 撤销 → 立即关闭、焦点回原处、不额外回传 answer
+    desktop.request(joinPrompt);
+    await screen.findByRole("alertdialog", {
+      name: "要打开 192.168.1.8:8787 上的 # general 吗？",
+    });
+    desktop.cancel(999); // 不认识的 id 直接忽略
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    desktop.cancel(7);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
+    expect(desktop.answers).toEqual([]);
+
+    // 2) 同时开着旧邀请确认框与无关退出确认框：只撤销旧邀请 id，退出确认框和 update-check 完好保留
+    desktop.request({ ...joinPrompt, id: 11 });
+    await screen.findByRole("alertdialog", {
+      name: "要打开 192.168.1.8:8787 上的 # general 吗？",
+    });
+    const quitTexts = { title: "退出后 Hive 会停止", confirmLabel: "退出", cancelLabel: "取消" };
+    desktop.request({ id: 12, kind: "confirm", texts: { zh: quitTexts, en: quitTexts } });
+    const quitDialog = await screen.findByRole("alertdialog", { name: "退出后 Hive 会停止" });
+
+    desktop.cancel(11);
+    expect(
+      screen.queryByRole("alertdialog", { name: "要打开 192.168.1.8:8787 上的 # general 吗？" }),
+    ).toBeNull();
+    expect(screen.getByRole("alertdialog", { name: "退出后 Hive 会停止" })).toBe(quitDialog);
+
+    desktop.request({ id: 13, kind: "update-check" });
+    expect(desktop.answers).toEqual([[13, "started"]]);
+    await screen.findByText("已是最新版本 0.9.11");
+
+    fireEvent.click(within(quitDialog).getByRole("button", { name: "取消" }));
+    await waitFor(() =>
+      expect(desktop.answers).toEqual([
+        [13, "started"],
+        [12, "canceled"],
+      ]),
+    );
+  });
+
+  it("老版本桌面端没有 prompts.onCancel 时照常工作不报错", async () => {
+    const desktop = fakeDesktop(undefined, { withCancel: false });
+    expect(desktop.bridge.prompts?.onCancel).toBeUndefined();
+    uninstall = installDesktopPrompts(desktop.bridge);
+    desktop.request(joinPrompt);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "加入" }));
+    await waitFor(() => expect(desktop.answers).toEqual([[7, "confirmed"]]));
   });
 });
 
 describe("desktopBridge prompts", () => {
-  it("形状不对只去掉这一项，其它能力照常", () => {
+  it("形状不对只去掉这一项，其它能力照常；onCancel 异常时只去掉 onCancel", () => {
     const broken = desktopBridge({
       version: 1,
       platform: "darwin",
@@ -220,5 +306,15 @@ describe("desktopBridge prompts", () => {
     }) as DesktopBridge;
     expect(broken.terminal).toBe(terminal);
     expect(broken.prompts).toBeUndefined();
+
+    const partial = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      prompts: { onRequest: fn, answer: fn, onCancel: "bad" },
+    }) as DesktopBridge;
+    expect(partial.prompts?.onRequest).toBe(fn);
+    expect(partial.prompts?.answer).toBe(fn);
+    expect(partial.prompts && "onCancel" in partial.prompts).toBe(false);
   });
 });

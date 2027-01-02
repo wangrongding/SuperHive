@@ -509,6 +509,10 @@ function runApp(): void {
       contents.send(IPC.promptRequest, prompt);
       return true;
     },
+    cancel: (id) => {
+      const contents = mainContents();
+      if (contents && !contents.isDestroyed()) contents.send(IPC.promptCancel, id);
+    },
   });
   /** 本机页面还没就绪或 JoinRemoteHost 还没挂上监听时暂存最新的加入请求 */
   const joinDelivery = new JoinRequestDelivery<JoinRequest>((request) => {
@@ -1112,8 +1116,12 @@ function runApp(): void {
   });
   ipcMain.on(IPC.appReady, (event) => {
     if (!trusted(event)) return;
+    // 仍处于等待新文档开始加载阶段（如接管/重连等待写 Cookie 期间旧页迟到的 appReady）：直接忽略，
+    // 不得提前清掉重载标记、收起加载层或放行待处理邀请
+    if (!localNav.markPageReady()) return;
+    clearTimeout(readyFallback);
+    readyFallback = undefined;
     splash?.controller.ready();
-    localNav.markPageReady();
     pagePrompts.ready();
     // 本机页面画好了（本机 Hive 已经在跑）：把分区里的访客身份同步过去，每次启动一次，不抢首屏
     const guestSync = guestSyncSlot.sync;
@@ -2464,6 +2472,7 @@ function runApp(): void {
 
   function removeSplash(): void {
     clearTimeout(readyFallback);
+    readyFallback = undefined;
     const current = splash;
     splash = undefined;
     if (!current) return;
@@ -2625,7 +2634,7 @@ function runApp(): void {
       if (details.isMainFrame && !details.isSameDocument) {
         clearTimeout(readyFallback);
         readyFallback = undefined;
-        localNav.markReloadRequired();
+        localNav.markNavigationStarted();
         terminals.detachOwner(contentsId);
         joinDelivery.resetPage();
         // 新页面接不接「带入我的 Agent」等它自己说；在那之前对方页面照旧弹自己的对话框
@@ -2644,6 +2653,9 @@ function runApp(): void {
       }
     });
     window.webContents.on("render-process-gone", () => {
+      clearTimeout(readyFallback);
+      readyFallback = undefined;
+      localNav.markReloadRequired();
       terminals.detachOwner(contentsId);
       joinDelivery.resetPage();
       // 页面没了、要等人重新载入：要问的退回系统对话框
@@ -2671,12 +2683,17 @@ function runApp(): void {
       for (const origin of [...embeds.keys()]) destroyEmbed(origin);
       destroyCornerDock();
     });
-    // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面
+    // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面。
+    // 仅当前已进入新文档 loading 阶段时挂同代次兜底计时，避免接管期旧页迟到 did-finish-load 误清重载标记
     window.webContents.on("did-finish-load", () => {
       clearTimeout(readyFallback);
+      readyFallback = undefined;
+      const loadGen = localNav.loadingGeneration();
+      if (loadGen === undefined) return;
       readyFallback = setTimeout(() => {
+        readyFallback = undefined;
+        if (!localNav.markPageReady(loadGen)) return;
         splash?.controller.ready();
-        localNav.markPageReady();
         // 老网页不说「画好了」也不接请求：到点后要问的退回系统对话框
         pagePrompts.ready();
         joinDelivery.setPageReady(true);

@@ -891,6 +891,7 @@ describe("带 Agent 加入的链接、接入命令", () => {
 describe("superhive:// 链接唤起", () => {
   function fakePrompts() {
     let listener: ((prompt: unknown) => void) | undefined;
+    let cancelListener: ((id: number) => void) | undefined;
     const answers: Array<[number, DesktopPromptResult]> = [];
     return {
       api: {
@@ -900,10 +901,17 @@ describe("superhive:// 链接唤起", () => {
             listener = undefined;
           };
         },
+        onCancel: (next: (id: number) => void) => {
+          cancelListener = next;
+          return () => {
+            cancelListener = undefined;
+          };
+        },
         answer: (id: number, result: DesktopPromptResult) => answers.push([id, result]),
       },
       answers,
       request: (prompt: unknown) => act(() => listener?.(prompt)),
+      cancel: (id: number) => act(() => cancelListener?.(id)),
     };
   }
 
@@ -956,6 +964,49 @@ describe("superhive:// 链接唤起", () => {
         [4, "unsupported"],
         [5, "unsupported"],
       ]);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("已显示的旧邀请确认框在收到按 id 撤销与新邀请时自动关闭，不与加入面板叠框且保留无关确认框", async () => {
+    const remote = fakeRemote();
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      const oldConfirmTexts = {
+        title: "要打开 old.example 上的 # old 吗？",
+        message: "服务器：http://old.example\n身份：访客",
+        confirmLabel: "加入",
+        cancelLabel: "取消",
+      };
+      // 模拟刷新后重显的旧邀请确认框已挂在页面上
+      prompts.request({
+        id: 21,
+        kind: "confirm",
+        texts: { zh: oldConfirmTexts, en: oldConfirmTexts },
+      });
+      await screen.findByRole("alertdialog", { name: "要打开 old.example 上的 # old 吗？" });
+
+      // 新邀请到达：主进程先发 onCancel(21)，再发新邀请 join
+      prompts.cancel(21);
+      prompts.request({ id: 22, kind: "join", url: LINK });
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect((screen.getByLabelText(/^邀请链接或接入命令/) as HTMLTextAreaElement).value).toBe(
+        LINK,
+      );
+      expect(prompts.answers).toEqual([[22, "started"]]);
+      await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
     } finally {
       uninstall();
     }
