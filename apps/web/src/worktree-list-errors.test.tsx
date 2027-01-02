@@ -76,6 +76,7 @@ async function warning(list: "managed" | "manual", errorText?: WireServerText) {
     repairWorktree: vi.fn(),
     worktreeDiscardPreview: vi.fn(),
     discardWorktree: vi.fn(),
+    worktreeOverlap: vi.fn(),
     worktreeLeftovers: vi.fn(),
     manualWorktreePreview: vi.fn(),
     removeManualWorktree: vi.fn(),

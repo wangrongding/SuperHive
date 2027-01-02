@@ -109,6 +109,89 @@ function open(api: WorkspaceApi, props: Partial<Parameters<typeof WorkspacePanel
 }
 
 describe("WorkspacePanel", () => {
+  it.each(["shared.ts", "old.ts", "gone.ts"])(
+    "共同修改定位任务线和文件 %s，不误开列表首项",
+    async (path) => {
+      const source = "task";
+      const api = fakeApi({
+        "": () => ({
+          ...overview,
+          sources: [
+            ...overview.sources,
+            { id: source, kind: "worktree", label: "feat/task", branch: "feat/task", base: "main" },
+          ],
+        }),
+        "/compare": () => ({
+          base: "main",
+          commits: [],
+          changes: [
+            { path: "first.ts", group: "unstaged", status: "M" },
+            { path: "shared.ts", oldPath: "old.ts", group: "unstaged", status: "R" },
+          ],
+        }),
+      });
+      open(api, { focus: { source, path, nonce: 1 } });
+      if (path === "gone.ts") {
+        expect(await screen.findByText(/改动列表中没有 gone.ts/)).toBeTruthy();
+        expect(api.mock.calls.some(([name]) => name === "/diff")).toBe(false);
+      } else {
+        await waitFor(() =>
+          expect(api).toHaveBeenCalledWith(
+            "/diff",
+            expect.objectContaining({
+              source,
+              path: "shared.ts",
+              oldPath: "old.ts",
+              mode: "base",
+              base: "main",
+            }),
+          ),
+        );
+        expect(api).not.toHaveBeenCalledWith(
+          "/diff",
+          expect.objectContaining({ path: "first.ts" }),
+        );
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "共同修改目标目录不可用时不误开其他差异，仍可手动切换来源（保留登记 %s）",
+    async (registered) => {
+      const api = fakeApi({
+        "": () => ({
+          ...overview,
+          sources: [
+            ...overview.sources,
+            ...(registered
+              ? [{ id: "gone", kind: "worktree", label: "feat/gone", missing: true }]
+              : []),
+            { id: "other", kind: "worktree", label: "feat/other", base: "main" },
+          ],
+        }),
+        "/compare": () => ({
+          base: "main",
+          commits: [],
+          changes: [{ path: "other.ts", group: "unstaged", status: "M" }],
+        }),
+      });
+      open(api, { focus: { source: "gone", path: "shared.ts", nonce: 1 } });
+      expect(await screen.findByText(/任务线已不可用/)).toBeTruthy();
+      expect(api.mock.calls.some(([name]) => name === "/diff")).toBe(false);
+      await userEvent.click(screen.getByRole("combobox", { name: "查看哪份代码" }));
+      await userEvent.click(await screen.findByRole("option", { name: /feat\/other/ }));
+      await waitFor(() =>
+        expect(api).toHaveBeenCalledWith(
+          "/diff",
+          expect.objectContaining({
+            source: "other",
+            path: "other.ts",
+          }),
+        ),
+      );
+    },
+  );
+
   it("房间没设工作区：给出说明和去设置的入口，不发请求", async () => {
     const api = fakeApi();
     const onOpenSettings = vi.fn();

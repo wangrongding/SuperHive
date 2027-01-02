@@ -3124,6 +3124,7 @@ async function configureApp(
         const { workspace, record } = roomWorktree(roomId, id);
         return worktrees.leftoversPreview(workspace, record.path);
       },
+      overlap: (roomId, input) => worktrees.overlap(roomRepository(roomId), input),
       manual: (roomId, input) => worktrees.manualList(roomRepository(roomId), input),
       manualPreview: (roomId, path, context) =>
         worktrees.manualRoomPreview(roomRepository(roomId), path, context),

@@ -104,6 +104,12 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 Who can open it: the room owner (on the Server's computer or a signed-in owner device) always can; guests can if their invite had "Let them view workspace files and changes" on, which is the default. The owner can take it back or give it again for one guest by right-clicking them in the member list. Files that look like secrets don't show their contents by default, and guests never see them.
 
+## Check for files changed by multiple task lines
+
+On the host machine, the owner can open the branch menu and choose **Manage task directories → Check overlap**. The check covers only Hive-registered task directories in this room and repository. It compares each task line with the point where it diverged from its registered base, including commits, staged and unstaged changes, and new files Git does not ignore.
+
+Select a branch under a file to view its diff in **Code**. Close the panel to return and inspect another branch. Edits in different paragraphs also count as shared changes, so a listed file may merge cleanly. Choose **Refresh check** to scan again. The panel flags skipped directories and truncated results.
+
 ## Delivered is not merged
 
 When development is done, actually hand it over: just writing "awaiting review" in a reply means nobody picks it up. Who reviews it:

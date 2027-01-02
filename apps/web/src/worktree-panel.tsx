@@ -3,6 +3,7 @@ import type {
   WorktreeDiscardPreview,
   WorktreeLeftoversPreview,
   WorktreeStatus,
+  WorktreeOverlap,
 } from "@superhive/protocol";
 import type { LocalAgentsState } from "./local-agents";
 import { useWorktreeCleanup, WorktreeAutoCleanup } from "./worktree-auto-cleanup";
@@ -37,6 +38,7 @@ type WorktreeApi = Pick<
   | "manualWorktreePreview"
   | "removeManualWorktree"
   | "canManage"
+  | "worktreeOverlap"
 >;
 
 // 旧版登记的工作树可能在同一路径、同一提交上被重建，不能沿用之前的选择或确认。
@@ -97,6 +99,88 @@ function remoteNote(remote: NonNullable<Remote>): string {
   return t("按 {0} 判断是否合入。别处刚合入的，点右上角「刷新」取最新。", { 0: remote.name });
 }
 
+type ViewOverlap = (source: string, path: string, result: WorktreeOverlap) => void;
+
+function OverlapCheck({
+  check,
+  initial,
+  onView,
+  disabled,
+}: {
+  check: () => Promise<WorktreeOverlap>;
+  initial: WorktreeOverlap | undefined;
+  onView: ViewOverlap;
+  disabled: boolean;
+}) {
+  const [result, setResult] = useState(initial);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  const refresh = async () => {
+    setLoading(true);
+    setError(undefined);
+    try {
+      setResult(await check());
+    } catch (reason) {
+      setResult(undefined);
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <section className="worktree-overlap" aria-label={t("共同修改")}>
+      <div className="worktree-toolbar">
+        <p role="status">
+          {result
+            ? t("已检查 {0} 条任务线，发现 {1} 个共同修改的文件。", {
+                0: result.checked,
+                1: result.files.length,
+              })
+            : t("查找本房间多条任务线共同修改的文件，含未提交改动。")}
+        </p>
+        <Button size="sm" loading={loading} disabled={disabled} onClick={() => void refresh()}>
+          {result ? t("刷新检查") : t("检查重叠")}
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="room-dialog-error">
+          {error}
+        </p>
+      )}
+      {result && result.skipped > 0 && (
+        <p role="alert">
+          {t("{0} 条任务线未能检查，请核对目录和分支后刷新。", { 0: result.skipped })}
+        </p>
+      )}
+      {result?.truncated && <p role="alert">{t("改动过多，仅显示部分结果。")}</p>}
+      {result && result.files.length > 0 && (
+        <>
+          <p>{t("共同修改不一定会冲突。点击任务分支分别查看差异。")}</p>
+          <ul>
+            {result.files.map(({ path, worktrees }) => (
+              <li key={path}>
+                <code dir="ltr">{path}</code>
+                {worktrees.map(({ id, branch }) => (
+                  <Button
+                    key={id}
+                    size="sm"
+                    variant="link"
+                    disabled={loading || disabled}
+                    aria-label={t("查看 {0} 中 {1} 的差异", { 0: branch, 1: path })}
+                    onClick={() => onView(id, path, result)}
+                  >
+                    {branch}
+                  </Button>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 /**
  * 「任务目录」面板：从顶栏「⎇ 分支」下拉底部打开，只给本机房主、房间有仓库时用。
  * 列 Hive 登记的任务目录，清理、修复换过的分支、丢弃没合入的、这个房间的自动清理开关都在这里；
@@ -107,6 +191,8 @@ export function WorktreePanel({
   roomCreatedAt,
   roomWorkspace,
   roomName,
+  onViewOverlap,
+  initialOverlap,
   api,
   onClose,
 }: {
@@ -114,6 +200,8 @@ export function WorktreePanel({
   roomCreatedAt?: string;
   roomWorkspace?: string;
   roomName?: string;
+  onViewOverlap?: ViewOverlap | undefined;
+  initialOverlap?: WorktreeOverlap | undefined;
   api: WorktreeApi;
   onClose: () => void;
 }) {
@@ -350,6 +438,15 @@ export function WorktreePanel({
           {t("一条开发任务一个目录；合入后安全回收，不删除聊天记录。")}{" "}
           {remote && remoteNote(remote)} <DocsLink to="worktrees">{t("任务目录指南")}</DocsLink>
         </p>
+        {onViewOverlap && roomCreatedAt && roomWorkspace && api.canManage && (
+          <OverlapCheck
+            key={JSON.stringify(["overlap", roomId, roomCreatedAt, roomWorkspace])}
+            check={() => api.worktreeOverlap(roomId, { roomCreatedAt, workspace: roomWorkspace })}
+            initial={initialOverlap}
+            onView={onViewOverlap}
+            disabled={working}
+          />
+        )}
         <WorktreeAutoCleanup state={cleanup} disabled={working || !api.canManage} />
         {batch && !cleanup.automatic && (
           <div className="worktree-batch" role="status">

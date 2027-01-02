@@ -521,6 +521,34 @@ export class WorkspaceView {
     };
   }
 
+  /** 和 compare 用同一分叉点，只取路径。重命名的两端都算，避免漏掉另一条线仍在改的旧文件。 */
+  async changedPaths(base: string) {
+    const mergeBase = await this.mergeBase(base);
+    const [tracked, others] = await Promise.all([
+      gitText(this.root, [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        "--relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        mergeBase,
+        "--",
+      ]),
+      gitText(this.root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]),
+    ]);
+    const paths = new Set<string>();
+    for (const output of [tracked, others]) {
+      for (const name of output.split("\0")) {
+        if (!name || paths.has(name)) continue;
+        if (paths.size >= WORKSPACE_LIMITS.changes) return { paths, truncated: true };
+        paths.add(name);
+      }
+    }
+    return { paths, truncated: false };
+  }
+
   /** 相对 base 的全部改动：分叉点到工作区（含未提交改动）加上未跟踪文件，及这条线上的提交 */
   async compare(base: string): Promise<WorkspaceChangeSet> {
     const mergeBase = await this.mergeBase(base);

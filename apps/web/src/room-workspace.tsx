@@ -27,6 +27,7 @@ import type {
   RoomSummary,
   Todo,
   WorkspaceOverview,
+  WorktreeOverlap,
 } from "@superhive/protocol";
 import { RemoteContentProvider } from "./remote-content";
 import { WorkspaceRefsContext } from "./workspace-refs";
@@ -398,6 +399,7 @@ export function useRoomWorkspace({
   // 工作区切换后立即卸载原面板，不能让它以新房间或新工作区的名义再读一次清单。
   const worktreeKey = JSON.stringify([currentRoomId, currentRoom?.createdAt, currentRoomWorkspace]);
   const [worktreesFor, setWorktreesFor] = useState<string>();
+  const [overlap, setOverlap] = useState<{ key: string; result: WorktreeOverlap }>();
   const worktreesOpen = worktreesFor === worktreeKey;
   const setWorktreesOpen = useCallback(
     (open: boolean) => setWorktreesFor(open ? worktreeKey : undefined),
@@ -408,6 +410,7 @@ export function useRoomWorkspace({
   const openWorktrees = useCallback(
     (trigger: HTMLButtonElement) => {
       worktreesTriggerRef.current = trigger;
+      setOverlap(undefined);
       setArtifactsOpen(false);
       setWorkspaceOpen(false);
       setWorktreesOpen(true);
@@ -420,7 +423,9 @@ export function useRoomWorkspace({
   // 换房间、或这个房间不再满足条件（不是本机房主、仓库被去掉）时收起
   useEffect(() => {
     setWorktreesOpen(false);
-  }, [setWorktreesOpen, canManageWorktrees]);
+    setOverlap(undefined);
+    setWorkspaceFocus((current) => (current?.path ? undefined : current));
+  }, [setWorktreesOpen, canManageWorktrees, local.mode]);
   const openWorkspaceSource = useCallback((source: string) => {
     setArtifactsOpen(false);
     setWorkspaceFocus({ source, nonce: Date.now() });
@@ -1211,6 +1216,10 @@ export function useRoomWorkspace({
     setWorkspaceOpen,
     workspaceButtonRef,
     workspaceFocus,
+    setWorkspaceFocus,
+    overlap,
+    setOverlap,
+    worktreeKey,
     canViewWorkspace,
     workspaceRequest,
     recordWorkspaceOverview,
@@ -1468,6 +1477,10 @@ export function RoomWorkspace({
     setWorkspaceOpen,
     workspaceButtonRef,
     workspaceFocus,
+    setWorkspaceFocus,
+    overlap,
+    setOverlap,
+    worktreeKey,
     canViewWorkspace,
     workspaceRequest,
     recordWorkspaceOverview,
@@ -1886,6 +1899,13 @@ export function RoomWorkspace({
           }
           onClose={() => {
             setWorkspaceOpen(false);
+            if (workspaceFocus?.path) {
+              setWorkspaceFocus(undefined);
+              if (overlap?.key === worktreeKey) {
+                setWorktreesOpen(true);
+                return;
+              }
+            }
             window.requestAnimationFrame(() => workspaceButtonRef.current?.focus());
           }}
           onOpenSettings={() => {
@@ -1930,9 +1950,20 @@ export function RoomWorkspace({
           roomCreatedAt={currentRoom.createdAt}
           roomWorkspace={currentRoomWorkspace}
           roomName={currentRoomName}
+          initialOverlap={overlap?.key === worktreeKey ? overlap.result : undefined}
+          onViewOverlap={
+            local.mode === "local" && canViewWorkspace
+              ? (source, path, result) => {
+                  setOverlap({ key: worktreeKey, result });
+                  setWorkspaceFocus({ source, path, nonce: Date.now() });
+                  setWorkspaceOpen(true);
+                }
+              : undefined
+          }
           api={local}
           onClose={() => {
             setWorktreesOpen(false);
+            setOverlap(undefined);
             window.requestAnimationFrame(() => worktreesTriggerRef.current?.focus());
           }}
         />

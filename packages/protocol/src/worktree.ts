@@ -253,19 +253,19 @@ export const manualWorktreeSchema = z.object({
 });
 
 /** 首次按页面上的房间和工作区打开。之后同一面板的刷新、轮询、预览都认首次核对的仓库。 */
-const manualWorktreeRoomSchema = z.object({
+export const worktreeRoomSchema = z.object({
   roomCreatedAt: z.string().datetime(),
   workspace: z.string().min(1).max(4096),
 });
 
-export const manualWorktreeListRequestSchema = manualWorktreeRoomSchema.extend({
+export const manualWorktreeListRequestSchema = worktreeRoomSchema.extend({
   repositoryId: confirmationSchema.optional(),
   fresh: z.boolean().optional(),
   /** 仅在轮询时使用。只核对仓库归属，不重复扫描每个目录。 */
   checkOnly: z.literal(true).optional(),
 });
 
-export const manualWorktreeContextSchema = manualWorktreeRoomSchema.extend({
+export const manualWorktreeContextSchema = worktreeRoomSchema.extend({
   roomId: z.string().min(1).max(64),
   /** Git 主工作区的实际路径。房间工作区可能只是子目录或另一个工作树。 */
   repo: z.string().min(1).max(4096),
@@ -311,6 +311,13 @@ export const worktreeCleanupEventSchema = z.object({
 export type WorktreeClaim = z.infer<typeof worktreeClaimSchema>;
 export type CreateWorktreeRequest = z.infer<typeof createWorktreeRequestSchema>;
 export type ManagedWorktree = z.infer<typeof managedWorktreeSchema>;
+export type WorktreeRoom = z.infer<typeof worktreeRoomSchema>;
+export type WorktreeOverlap = {
+  checked: number;
+  skipped: number;
+  truncated: boolean;
+  files: Array<{ path: string; worktrees: Array<{ id: string; branch: string }> }>;
+};
 export type WorktreeStatus = z.infer<typeof worktreeStatusSchema>;
 export type RepairWorktreeRequest = z.infer<typeof repairWorktreeRequestSchema>;
 export type WorktreeDiscardPreview = z.infer<typeof worktreeDiscardPreviewSchema>;

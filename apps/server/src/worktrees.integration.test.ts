@@ -27,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
 import { Peer } from "./test-peer.js";
+import { WorkspaceView } from "./workspace-files.js";
 import { WorktreeManager, worktreeGit } from "./worktrees.js";
 import type { SpawnAgent } from "./local-agents.js";
 
@@ -2003,6 +2004,87 @@ describe("worktree MCP permissions and bindings", () => {
       }
     },
   );
+
+  it("checks overlap once per registered task in this room, including local and untracked files", async () => {
+    const { app, repo, filename, git } = await start();
+    const db = new HiveDatabase(filename);
+    const manager = new WorktreeManager({ database: db, activeInvocations: () => [] });
+    const reads = vi.spyOn(WorkspaceView.prototype, "changedPaths");
+    try {
+      writeFileSync(path.join(repo, ".gitignore"), "*.ignored\n");
+      writeFileSync(path.join(repo, "shared.txt"), "first\nmiddle\nlast\n");
+      await git(repo, ["add", "."]);
+      await git(repo, ["commit", "-m", "shared base"]);
+      db.createRoom({ id: "other", workspace: repo });
+      const create = async (slug: string, roomId = "general") => {
+        const agent = db.upsertParticipant({ roomId, username: slug, type: "agent" });
+        return (await manager.create(repo, agent, "Alice", [], { slug })).worktree;
+      };
+      const a = await create("alpha");
+      const b = await create("beta");
+      const c = await create("gamma");
+      const other = await create("outside", "other");
+      const url = "/api/local/worktrees/general/overlap";
+      const headers = await ownerSession(app);
+      const payload = { roomCreatedAt: db.getRoom("general")!.createdAt, workspace: repo };
+      const check = (input = payload) =>
+        app.inject({ method: "POST", url, headers, payload: input });
+      expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(401);
+      expect((await check({ ...payload, workspace: a.path })).statusCode).toBe(409);
+      expect(
+        (await check({ ...payload, roomCreatedAt: "2000-01-01T00:00:00.000Z" })).statusCode,
+      ).toBe(409);
+      writeFileSync(path.join(a.path, "shared.txt"), "A\nmiddle\nlast\n");
+      await git(a.path, ["commit", "-am", "first line"]);
+      writeFileSync(path.join(b.path, "shared.txt"), "first\nmiddle\nB\n");
+      await git(b.path, ["add", "shared.txt"]);
+      for (const line of [a, b, c, other]) {
+        writeFileSync(path.join(line.path, "new file.txt"), line.branch);
+        writeFileSync(path.join(line.path, "cache.ignored"), line.branch);
+      }
+      for (const line of [a, b]) writeFileSync(path.join(line.path, "test.txt"), line.branch);
+      for (const line of [a, other]) writeFileSync(path.join(line.path, "other-room"), "private");
+      const lines = [a, b, c].map(({ id, branch }) => ({ id, branch }));
+      expect((await check()).json()).toEqual({
+        checked: 3,
+        skipped: 0,
+        truncated: false,
+        files: [
+          { path: "new file.txt", worktrees: lines },
+          { path: "shared.txt", worktrees: lines.slice(0, 2) },
+          { path: "test.txt", worktrees: lines.slice(0, 2) },
+        ],
+      });
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(reads.mock.contexts).toEqual(
+        expect.arrayContaining(
+          [a, b, c].map(({ path }) => expect.objectContaining({ root: path })),
+        ),
+      );
+      await git(b.path, ["restore", "--staged", "--worktree", "shared.txt"]);
+      await git(a.path, ["mv", "test.txt", "renamed.txt"]);
+      await git(c.path, ["switch", "-c", "unexpected"]);
+      expect((await check()).json()).toEqual({
+        checked: 2,
+        skipped: 1,
+        truncated: false,
+        files: [
+          { path: "new file.txt", worktrees: lines.slice(0, 2) },
+          { path: "test.txt", worktrees: lines.slice(0, 2) },
+        ],
+      });
+      expect(reads).toHaveBeenCalledTimes(5);
+      // 查询途中切换了工作区，不把旧仓库的文件发给新面板。
+      reads.mockImplementationOnce(async () => {
+        db.updateRoom("general", { workspace: other.path });
+        return { paths: new Set(["secret"]), truncated: false };
+      });
+      expect((await check()).statusCode).toBe(409);
+    } finally {
+      reads.mockRestore();
+      db.close();
+    }
+  });
 
   it("rechecks on a manual refresh and ignores older list/cache results still in flight", async () => {
     const server = await start();
