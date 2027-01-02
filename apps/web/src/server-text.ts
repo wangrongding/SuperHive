@@ -4,7 +4,7 @@ import {
   type ChatMessage,
   type WireServerText,
 } from "@superhive/protocol";
-import { getLocale } from "./i18n";
+import { getLocale, t } from "./i18n";
 
 /**
  * 服务端发来的文字按当前界面语言显示：服务端在中文字段旁边带一份结构化文案（见 protocol 的
@@ -22,6 +22,17 @@ function isServerText(value: unknown): value is WireServerText {
 export function serverString(text: unknown, fallback: string): string;
 export function serverString(text: unknown, fallback?: string): string | undefined;
 export function serverString(text: unknown, fallback?: string): string | undefined {
+  // 早期 Bridge 把权限原因作为整句中文填进参数，兼容已经落库的记录。
+  const legacyAccess = "接班运行时无法限制到原任务权限";
+  if (
+    isServerText(text) &&
+    text.key === "bridge.unsafe" &&
+    text.params?.reason === legacyAccess + "。"
+  )
+    return (
+      renderServerText({ key: text.key, params: { reason: t(legacyAccess) } }, getLocale()) ??
+      fallback
+    );
   return (isServerText(text) ? renderServerText(text, getLocale()) : undefined) ?? fallback;
 }
 

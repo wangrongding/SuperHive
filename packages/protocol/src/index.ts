@@ -569,6 +569,7 @@ export const AGENT_FEATURES = {
   roomSessions: "room-sessions",
   concurrentSessions: "concurrent-sessions",
   activeTurn: "active-turn",
+  failover: "agent-failover",
   quotaRefresh: "quota-refresh",
   quotaPools: "quota-pools",
   mcpToolStats: "mcp-tool-stats",
@@ -962,7 +963,25 @@ export type UsageSummary = z.infer<typeof usageSummarySchema>;
 
 export type RuntimeObservation = z.infer<typeof runtimeObservationSchema>;
 
+/** 仅对承接任务的本机 Bridge 下发，包含工具类别与工作区提示，不含命令、参数或原始错误。 */
+export const failoverHandoffSchema = z.object({
+  from: z.string().max(64),
+  reason: z.string().max(64),
+  hop: z.number().int().min(1).max(2),
+  steps: z.string().max(300),
+  workspace: z.string().max(4096).optional(),
+  branch: z.string().max(256).optional(),
+  access: z.enum(["read-only", "workspace", "full"]),
+});
+export type FailoverHandoff = z.infer<typeof failoverHandoffSchema>;
+
 export const invocationSchema = z.object({
+  /** 原调用已交接到的新调用 ID。 */
+  failoverTo: z.string().uuid().optional(),
+  failover: failoverHandoffSchema.optional(),
+  irreversibleSideEffect: z.boolean().optional(),
+  /** 当前轮仍有待核实的对外操作。只传判断，不传工具编号或命令。 */
+  pendingSideEffect: z.boolean().optional(),
   sessionId: z.string().uuid().optional(),
   gitHandoff: gitHandoffSchema.optional(),
   gitHead: gitShaSchema.optional(),
@@ -1517,6 +1536,14 @@ export const agentToolsEventSchema = z.object({
 
 export const invocationReportEventSchema = z.object({
   type: z.literal("invocation.report"),
+  /** 出现不可自动重放的操作。中途即可上报，终态和重连补报也带上。 */
+  irreversibleSideEffect: z.boolean().optional(),
+  /** 仅同轮 running 可以在补齐只读实参后撤销。 */
+  pendingSideEffect: z.boolean().optional(),
+  /** 本机无法保存写许可保护时，请求服务端确认，独立于终态回执。 */
+  sideEffectId: z.string().uuid().optional(),
+  /** 结果未知，但已确认这轮执行结束。 */
+  settled: z.boolean().optional(),
   gitHead: gitShaSchema.optional(),
   messageId: z.string().uuid(),
   /** 派发时的 Invocation.attempts。人点重试后消息 ID 不变，旧轮只能补账。 */
@@ -1738,6 +1765,7 @@ export const attachmentsPrunedEventSchema = z.object({
 });
 export const agentMentionedEventSchema = z.object({
   type: z.literal("agent.mentioned"),
+  failover: failoverHandoffSchema.optional(),
   message: chatMessageSchema,
   attempt: z.number().int().positive().optional(),
   latestSeq: z.number().int().nonnegative(),
@@ -1780,11 +1808,12 @@ export const usageRecordedEventSchema = z.object({
   type: z.literal("invocation.usage-recorded"),
   usageId: z.string().uuid(),
 });
-/** 这一轮的终态已处理（含已落定或已被重试取代），不必再发。只回给上报连接。 */
+/** 只回给上报连接。带 sideEffectId 时仅确认写入保护，不能用来确认终态。 */
 export const reportAckEventSchema = z.object({
   type: z.literal("invocation.report-ack"),
   messageId: z.string().uuid(),
   attempt: z.number().int().positive(),
+  sideEffectId: z.string().uuid().optional(),
 });
 export const whiteboardUpdatedEventSchema = z.object({
   type: z.literal("whiteboard.updated"),

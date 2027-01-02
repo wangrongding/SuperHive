@@ -3,6 +3,7 @@ import { bridgeText, bridgeTextZh, said, type BridgeText } from "./bridge-text.j
 import { loadAnsweredQuestions } from "./question-context.js";
 import { loadReceiptResults } from "./receipt-context.js";
 import {
+  resolveTaskWorkspace,
   TaskWorkspaceBusyError,
   TaskWorkspaceRemovedError,
   type TaskWorkspaceNotice,
@@ -20,11 +21,13 @@ import {
   NEW_SESSION_FEATURE,
   ROOM_SESSIONS_FEATURE,
   ACTIVE_TURN_FEATURE,
+  FAILOVER_FEATURE,
   QUOTA_POOLS_FEATURE,
   QUOTA_REFRESH_FEATURE,
   type ActiveTurnRef,
   type AgentUsage,
   type ChatMessage,
+  type FailoverHandoff,
   type Invocation,
   type InvocationReport,
   type RoomSummary,
@@ -85,7 +88,7 @@ import {
   type PushedSettings,
   type RemoteAgentControl,
 } from "./remote-settings.js";
-import { failurePolicy, type FailureKind } from "./failure.js";
+import { failurePolicy, isCodexRoutingTimeout, type FailureKind } from "./failure.js";
 import { anyProcessAlive, liveRuntimePids, onRuntimeSpawn } from "./runtime-processes.js";
 import type { TraceStep } from "./hive-protocol.js";
 import { AttachmentCache } from "./attachment-cache.js";
@@ -240,7 +243,17 @@ export function isServerUnavailable(error: unknown): boolean {
   );
 }
 
+class HandoffError extends AgentNonRetryableError {
+  constructor(readonly reason: BridgeText) {
+    super(bridgeTextZh(reason));
+  }
+}
+
+type HandoffSession = SessionSlotState & { cursor?: number };
+
 type ActiveBatch = {
+  handoffSession?: HandoffSession;
+  irreversibleSideEffect?: boolean;
   gitHead?: string;
   gitPublications?: Map<AbortController, string>;
   executionId: string;
@@ -256,6 +269,9 @@ type ActiveBatch = {
   mutated?: boolean;
   /** 这一轮做过的可能有改动的步骤：出错后接着做时交给下一轮 */
   steps: Map<string | symbol, ExecutionStep>;
+  pendingTools: Set<string>;
+  /** 仅本机保留调用编号，服务端只需要知道是否仍有未核实的标题。 */
+  pendingTitles: Set<string>;
   /** 这一轮调用过任何工具（只读的也算）：会话失效时不自动重跑 */
   toolUsed?: boolean;
   /** Bridge 开始处理这一轮的时间（选任务目录、拼提示之前），本轮计时都从这里算 */
@@ -384,6 +400,9 @@ export class AgentBridge {
   private readonly soloNext = new Set<string>();
   /** 服务端标明是当作主 Agent 派来的消息（没有 @ 任何人）：提示词据此说明由它接话、调度 */
   private readonly leadMessages = new Set<string>();
+  private readonly failovers = new Map<string, FailoverHandoff>();
+  /** 临时会话只跟随这条任务的重试，绝不占用主对话或话题的终端入口。 */
+  private readonly handoffSessions = new Map<string, HandoffSession>();
   /** 房间当前的主 Agent 名字，供每轮指定 review 方及选择 Claude Code 缓存时长 */
   private roomLeadAgent: string | undefined;
   /** 上游出错后已自动继续的次数 */
@@ -481,8 +500,12 @@ export class AgentBridge {
        */
       remote?: RemoteAgentControl;
       gitProject?: GitProject;
-      /** 按工作目录和房间会话归属创建独立的 Responder，实现跨子会话并行执行（OpenClaw 不传） */
-      createResponder?: (cwd: string, sessionScope: string) => AgentResponder;
+      /** 按工作目录和房间会话归属创建独立的 Responder，供跨子会话并行执行或隔离接力使用 */
+      createResponder?: (
+        cwd: string,
+        sessionScope: string,
+        access?: AgentAccessMode,
+      ) => AgentResponder;
       taskWorkspace?: {
         resolve: (
           messageId: string,
@@ -591,6 +614,7 @@ export class AgentBridge {
           ROOM_SESSIONS_FEATURE,
           ...(maxConcurrentSessions > 1 ? [CONCURRENT_SESSIONS_FEATURE] : []),
           ACTIVE_TURN_FEATURE,
+          ...(options.createResponder ? [FAILOVER_FEATURE] : []),
           // 旧 Server 会拒绝不同池的同名周期，不向它声明这项查询。
           ...(canRefreshQuota
             ? [options.provider === "agy" ? QUOTA_POOLS_FEATURE : QUOTA_REFRESH_FEATURE]
@@ -609,6 +633,7 @@ export class AgentBridge {
             !active.messages.some((m) => m.id === request.messageId)
           )
             throw new AgentNonRetryableError("Git 发布需要正在执行的本机任务。");
+          this.noteSideEffect(active, true);
           const controller = new AbortController();
           const publications = (active.gitPublications ??= new Map());
           publications.set(controller, request.messageId);
@@ -657,6 +682,7 @@ export class AgentBridge {
           // 即使清理前进程退出，服务端也按同一个回合编号去重。
           void this.saveState().catch(() => this.log("[hive] 用量确认未保存，重连时将再次核对。"));
         },
+        onSideEffect: (invocation) => this.observeSideEffect(invocation),
         onMention: (
           message,
           _latestSeq,
@@ -669,7 +695,9 @@ export class AgentBridge {
           effort,
           laneKey,
           attempt,
+          failover,
         ) => {
+          if (failover) this.failovers.set(message.id, failover);
           // 普通异常的短退避允许人直接重试。撤掉旧计时器，避免它稍后又把消息放回队列。
           if (retry && this.retrying.get(message.id)?.ordinary)
             this.removeWaitingResume(message.id);
@@ -905,14 +933,17 @@ export class AgentBridge {
     );
   }
 
-  private makePublisher(cwd: string | undefined): AttachmentPublisher | undefined {
+  private makePublisher(
+    cwd: string | undefined,
+    access = this.options.access ?? "read-only",
+  ): AttachmentPublisher | undefined {
     if (!cwd) return undefined;
     return new AttachmentPublisher({
       serverUrl: this.options.serverUrl,
       roomId: this.options.roomId,
       token: this.options.token,
       cwd,
-      access: this.options.access ?? "read-only",
+      access,
     });
   }
 
@@ -921,6 +952,12 @@ export class AgentBridge {
   }
 
   private slotState(scope: string): SessionSlotState {
+    const temporary = this.slots.get(scope)?.active?.handoffSession;
+    if (temporary) return temporary;
+    return this.regularSession(scope);
+  }
+
+  private regularSession(scope: string): SessionSlotState {
     if (scope === MAIN_LANE) return this.state;
     const sessions = (this.state.sessions ??= {});
     return (sessions[scope] ??= {});
@@ -1120,7 +1157,7 @@ export class AgentBridge {
   /** 告诉服务端这个房间指定会话当前的 Provider 会话，人可以在终端里接着它 */
   private reportSession(scope = MAIN_LANE): void {
     if (!this.state) return;
-    const data = this.slotState(scope);
+    const data = this.regularSession(scope);
     const cwd = data.workspace ?? this.slots.get(scope)?.cwd ?? this.options.cwd;
     if (data.threadId && cwd) {
       this.room.reportSession(data.threadId, cwd, scope === MAIN_LANE ? undefined : scope);
@@ -1261,7 +1298,10 @@ export class AgentBridge {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     for (const { scope, inflight } of entries) {
-      const slotData = this.slotState(scope);
+      const slotData: SessionSlotState = inflight.handoff
+        ? { ...(inflight.cwd ? { workspace: inflight.cwd } : {}) }
+        : this.slotState(scope);
+      if (inflight.handoff) this.handoffSessions.set(inflight.messageIds[0]!, slotData);
       for (const id of inflight.messageIds) {
         this.interruptedWaits.delete(id);
         this.dispatchAttempts.set(id, inflight.attempts?.[id] ?? 1);
@@ -1282,7 +1322,12 @@ export class AgentBridge {
       // 改过东西也能接着做：只要会话还在（它记得已经做到哪），且中断那一刻没有撤不回的对外操作正在跑
       const steps = history.steps ?? [];
       const irreversibleInFlight = steps.some((step) => step.irreversible && !step.done);
-      const continuable = !history.mutated || (Boolean(history.threadId) && !irreversibleInFlight);
+      const external =
+        inflight.pendingTool ||
+        irreversibleInFlight ||
+        history.irreversibleSideEffect ||
+        inflight.irreversibleSideEffect;
+      const continuable = !external && (!history.mutated || Boolean(history.threadId));
       const resumable =
         !inflight.delivering &&
         !inflight.pendingTurnStart &&
@@ -1323,8 +1368,8 @@ export class AgentBridge {
             : runtimeAlive
               ? "原运行时进程还没退出"
               : !continuable
-                ? irreversibleInFlight
-                  ? "中断时一个撤不回的对外操作正在执行"
+                ? external
+                  ? "本轮涉及不可重放的对外操作"
                   : "这一轮有改动且没有可接续的会话"
                 : `已自动恢复过 ${used} 次`;
         this.log(
@@ -1342,9 +1387,11 @@ export class AgentBridge {
                 })
               : pending
                 ? bridgeText("bridge.crashedIrreversible", { step: pending.summary })
-                : used > 0
-                  ? bridgeText("bridge.crashedAfterResume", { count: used })
-                  : bridgeText("bridge.crashedMidTurn");
+                : external
+                  ? bridgeText("bridge.uncertain", { reason: bridgeText("bridge.externalCheck") })
+                  : used > 0
+                    ? bridgeText("bridge.crashedAfterResume", { count: used })
+                    : bridgeText("bridge.crashedMidTurn");
         // 人之后点「继续」要接上中断的那一轮的会话（目录没变时）：它可能是这一轮新开的，还没写进 state
         const slotCwd = slotData.workspace ?? this.defaultCwd;
         if (
@@ -1359,6 +1406,10 @@ export class AgentBridge {
             messageId,
             attempt: inflight.attempts?.[messageId] ?? 1,
             status: "uncertain",
+            ...(external ? { irreversibleSideEffect: true } : {}),
+            ...(!runtimeAlive && !inflight.delivering && !inflight.pendingTurnStart
+              ? { settled: true }
+              : {}),
             ...said(text),
           };
           this.rememberProcessed(messageId);
@@ -1394,7 +1445,8 @@ export class AgentBridge {
         this.clearWaiting(messageId);
         continue;
       }
-      const steps = this.state.pendingTools?.[messageId]?.steps ?? [];
+      const history = this.state.pendingTools?.[messageId];
+      const steps = history?.steps ?? [];
       this.rememberProcessed(messageId, attempt);
       if (
         !invocation ||
@@ -1420,6 +1472,9 @@ export class AgentBridge {
         messageId,
         attempt,
         status: "uncertain",
+        ...(pending || history?.irreversibleSideEffect
+          ? { irreversibleSideEffect: true }
+          : { settled: true }),
         ...said(
           pending
             ? bridgeText("bridge.crashedIrreversible", { step: pending.summary })
@@ -1471,6 +1526,35 @@ export class AgentBridge {
         continue;
       }
       const resolved = Boolean(invocation?.resolution);
+      if (
+        this.handoffSessions.has(messageId) &&
+        !invocation?.failover &&
+        !invocation?.pendingSideEffect &&
+        !invocation?.irreversibleSideEffect
+      ) {
+        this.rememberProcessed(messageId);
+        if (!resolved && (status === "running" || status === "timed_out" || status === "queued"))
+          this.room.report({
+            messageId,
+            status: "uncertain",
+            ...said(bridgeText("bridge.failoverAccess")),
+          });
+        continue;
+      }
+      if (
+        (invocation?.irreversibleSideEffect || invocation?.pendingSideEffect) &&
+        !resolved &&
+        (status === "running" || status === "timed_out" || status === "queued")
+      ) {
+        this.rememberProcessed(messageId);
+        this.room.report({
+          messageId,
+          status: "uncertain",
+          ...(invocation.irreversibleSideEffect ? { irreversibleSideEffect: true } : {}),
+          ...said(bridgeText("bridge.uncertain", { reason: bridgeText("bridge.externalCheck") })),
+        });
+        continue;
+      }
       // 快照总带着所有没落定的调用：找不到说明早已落定（完成、失败、被人收起）
       if (
         (snapshot.invocations && !invocation) ||
@@ -1514,6 +1598,9 @@ export class AgentBridge {
     // 只为新接手的排队任务取轮次，不能在重连时把还在本地执行的任务改绑到另一进程的新轮。
     for (const invocation of snapshot.invocations ?? []) {
       const id = invocation.messageId;
+      if (invocation.irreversibleSideEffect) this.observeSideEffect(invocation);
+      if (invocation.agentId === this.ownParticipantId && invocation.failover)
+        this.failovers.set(id, invocation.failover);
       if (
         invocation.agentId === this.ownParticipantId &&
         invocation.status === "queued" &&
@@ -1547,6 +1634,13 @@ export class AgentBridge {
       }
       // 快照只带最近的消息；更早的提及拿不到原文，如实报告并交给人决定是否重试
       for (const messageId of queued) {
+        if (this.failovers.has(messageId)) {
+          const original = await this.room.fetchMessageById(messageId);
+          if (original) {
+            this.enqueue(original, { invited: true });
+            continue;
+          }
+        }
         this.room.report({
           messageId,
           status: "failed",
@@ -1563,7 +1657,9 @@ export class AgentBridge {
       // 调用快照包含仍在执行的老任务，即使触发消息已经滚出了最近消息列表。
       if (invocation.messageRecalled) this.onRecalled(invocation.messageId);
       if (
-        (invocation.status === "cancelling" || invocation.status === "cancelled") &&
+        (invocation.status === "cancelling" ||
+          invocation.status === "cancelled" ||
+          invocation.failoverTo) &&
         this.isLocal(invocation.messageId)
       )
         stopping.push(invocation.messageId);
@@ -1587,7 +1683,7 @@ export class AgentBridge {
       const message =
         snapshot.messages.find((item) => item.id === invocation.messageId) ??
         (await this.room.fetchMessageById(invocation.messageId));
-      if (message && (message.sessionId || this.state.roomSessionSeqs))
+      if (message && (message.sessionId || this.state.roomSessionSeqs || invocation.failover))
         missed.messages.push(message);
     }
     missed.messages.sort((a, b) => a.seq - b.seq);
@@ -1723,6 +1819,8 @@ export class AgentBridge {
     const runtime = slot.responder ?? this.mainSlot.responder;
     return Boolean(
       !message?.gitHandoff &&
+      !this.failovers.has(message?.id ?? "") &&
+      !this.failovers.has(slot.active?.messages[0]?.id ?? "") &&
       !slot.active?.messages[0]?.gitHandoff &&
       slot.active?.accepting &&
       runtime?.steer &&
@@ -1806,6 +1904,19 @@ export class AgentBridge {
       (prepared ? prepared.path : await runtime.resolve(messageId, this.noticeSink)) ??
       this.defaultCwd;
     if (selected instanceof TaskWorkspaceRemovedError) throw selected;
+    if (slot.active?.handoffSession) {
+      // 接班会话使用独立运行时，不为切换目录而关闭或替换接班人的常驻进程。
+      if (selected === slot.cwd) return false;
+      slot.cwd = selected;
+      slot.instructions = this.instructionsFor(selected);
+      const data = slot.active.handoffSession;
+      if (data.workspace !== selected) {
+        delete data.threadId;
+        delete data.promptContext;
+        data.workspace = selected;
+      }
+      return true;
+    }
     const independent =
       slot.scope === MAIN_LANE ||
       slot.ownsResponder ||
@@ -1862,7 +1973,10 @@ export class AgentBridge {
 
   /** 房间子会话的隔离始终生效，分道开关只影响其内部的委派。 */
   private laneOf(message: ChatMessage): string {
-    const task = this.lanesEnabled ? (this.laneKeys.get(message.id) ?? MAIN_LANE) : MAIN_LANE;
+    const task =
+      this.lanesEnabled || this.failovers.has(message.id)
+        ? (this.laneKeys.get(message.id) ?? MAIN_LANE)
+        : MAIN_LANE;
     return message.sessionId ? `session/${message.sessionId}/${task}` : task;
   }
 
@@ -2350,6 +2464,8 @@ export class AgentBridge {
     } finally {
       this.steering.delete(message.id);
     }
+    if (steered && slot.active === active && active.accepting)
+      this.executionIds.set(message.id, active.executionId);
     if (this.cancelledEarly.delete(message.id)) {
       if (steered && slot.active === active && active.accepting) {
         active.messages.push(message);
@@ -2399,6 +2515,8 @@ export class AgentBridge {
       this.room.report({
         messageId: message.id,
         status: "running",
+        ...(active.irreversibleSideEffect ? { irreversibleSideEffect: true } : {}),
+        ...(active.pendingTitles.size ? { pendingSideEffect: true } : {}),
         ...said(bridgeText("bridge.steered", { seq: host.seq })),
       });
       this.syncTyping();
@@ -2445,7 +2563,9 @@ export class AgentBridge {
           if (!first) continue;
           const candidates = slot.pending.slice(
             0,
-            first.gitHandoff || this.soloNext.has(first.id) ? 1 : this.tuning.maxBatchSize,
+            first.gitHandoff || this.failovers.has(first.id) || this.soloNext.has(first.id)
+              ? 1
+              : this.tuning.maxBatchSize,
           );
           let prepared: { path: TaskWorkspaceSelection } | undefined;
           let count = candidates.length;
@@ -2453,16 +2573,23 @@ export class AgentBridge {
           const lane = this.laneOf(first);
           // 续接有工具记录的任务时，不能把新任务或另一批的步骤一起带入。
           const previous = this.state.pendingTools?.[first.id]?.executionId;
+          // 退避回队的任务只能和原来同批的重试一起跑。迟到回执属于原批次。
+          const retryBatch = (message: ChatMessage) =>
+            this.retrying.has(message.id)
+              ? (this.executionIds.get(message.id) ?? message.id)
+              : undefined;
           const boundary = candidates.findIndex(
             (message) =>
-              (message !== first && !!message.gitHandoff) ||
+              (message !== first && (!!message.gitHandoff || this.failovers.has(message.id))) ||
+              retryBatch(message) !== retryBatch(first) ||
               this.laneOf(message) !== lane ||
               this.state.pendingTools?.[message.id]?.executionId !== previous,
           );
           if (boundary >= 0) count = boundary;
-          if (this.options.taskWorkspace) {
+          // 接力总是单条执行，留到真正执行时再核实目录和分支。
+          if (this.options.taskWorkspace && !this.failovers.has(first.id)) {
             try {
-              const selections = await this.taskWorkspaces(candidates);
+              const selections = await this.taskWorkspaces(candidates.slice(0, count));
               prepared = { path: selections.get(first.id) };
               if (prepared.path instanceof TaskWorkspaceRemovedError) count = 1;
               const directory = prepared.path ?? this.defaultCwd;
@@ -2673,6 +2800,8 @@ export class AgentBridge {
   ): void {
     this.clearWaiting(messageId);
     this.leadMessages.delete(messageId);
+    this.failovers.delete(messageId);
+    this.handoffSessions.delete(messageId);
     this.modelOverrides.delete(messageId);
     this.sessionRetried.delete(messageId);
     this.laneKeys.delete(messageId);
@@ -2706,7 +2835,6 @@ export class AgentBridge {
     initial: ChatMessage[],
     preparedWorkspace?: { path: TaskWorkspaceSelection },
   ): Promise<void> {
-    const slotData = this.slotState(slot.scope);
     const skipped = initial.filter(
       (message) =>
         this.recalled.has(message.id) || this.state.processedMessageIds.includes(message.id),
@@ -2723,6 +2851,17 @@ export class AgentBridge {
       await this.saveBatchState(skipped);
       return;
     }
+    // 当前 Agent 的权限只可收窄。临时运行时使用原任务的上限，不复用权限更高的常驻进程。
+    const transfer = this.failovers.get(messages[0]!.id);
+    const requested = transfer?.access;
+    const local = this.options.access ?? "read-only";
+    const limited =
+      requested &&
+      local !== "read-only" &&
+      (requested === "read-only" || (requested === "workspace" && local === "full"))
+        ? requested
+        : undefined;
+    let isolated: AgentResponder | undefined;
     const prior = this.state.pendingTools?.[messages[0]!.id];
     const executionId =
       prior?.executionId ?? this.executionIds.get(messages[0]!.id) ?? randomUUID();
@@ -2733,6 +2872,8 @@ export class AgentBridge {
     const active: ActiveBatch = {
       executionId,
       steps: mutatingSteps,
+      pendingTools: new Set(),
+      pendingTitles: new Set(),
       ...(prior ? { toolUsed: true, mutated: Boolean(prior.mutated) } : {}),
       messages: [...messages],
       controller: new AbortController(),
@@ -2742,7 +2883,29 @@ export class AgentBridge {
       lane: this.laneOf(messages[0]!),
       startedAt: Date.now(),
     };
+    const originalSlot = slot;
+    if (transfer) {
+      const id = messages[0]!.id;
+      const data = this.handoffSessions.get(id) ?? {};
+      data.lane = active.lane;
+      const cwd = data.workspace ?? this.defaultCwd;
+      if (cwd) data.workspace = cwd;
+      this.handoffSessions.set(id, data);
+      active.handoffSession = data;
+      // 保留原槽上的队列、审批归属与取消信号。工作目录、提示、会话号只在临时副本里切换。
+      originalSlot.active = active;
+      slot = {
+        ...slot,
+        cwd,
+        sessionGap: undefined,
+        pendingHandoff: undefined,
+        freshLane: undefined,
+        newSessionNote: false,
+      };
+      if (cwd) slot.instructions = this.instructionsFor(cwd, limited);
+    }
     slot.active = active;
+    const slotData = this.slotState(slot.scope);
     let heartbeat: NodeJS.Timeout | undefined;
     let delivering = false;
     let turnCompleted = false;
@@ -2756,8 +2919,12 @@ export class AgentBridge {
       // 还没开工：Server 连不上或卡住不回（读请求到时限放弃）时等它回来，不当成一次失败去累计重试次数
       const sessionId = messages[0]!.sessionId;
       const scope = slot.scope;
-      const cursor =
+      // 临时接力可以读取常规会话尚未看到的消息，但不能替它消费消息或新话题分隔。
+      const regularCursor =
         this.state.roomSessionSeqs?.[scope] ?? (sessionId ? 0 : this.state.lastProcessedSeq);
+      const cursor = active.handoffSession
+        ? (active.handoffSession.cursor ??= regularCursor)
+        : regularCursor;
       const context = await this.whenOnline(
         "拉取这一轮的上下文",
         () => this.room.fetchMessages(cursor, scope),
@@ -2766,6 +2933,7 @@ export class AgentBridge {
       // 先落盘这次执行意图。目录和分道尚未选定，上一轮的工具记录仍由 pendingTools 保管。
       this.setInflight(scope, {
         executionId,
+        ...(transfer ? { handoff: true } : {}),
         messageIds: messages.map((message) => message.id),
         attempts: Object.fromEntries(
           messages.map(({ id }) => [id, this.dispatchAttempts.get(id) ?? 1]),
@@ -2900,6 +3068,17 @@ export class AgentBridge {
         preparedWorkspace = { path: checkout.directory };
         this.reportAll(active.messages, { status: "running", gitHead: checkout.actual });
       }
+      if (transfer) {
+        if (transfer.workspace && transfer.workspace !== this.defaultCwd)
+          throw new HandoffError(bridgeText("bridge.failoverWorkspace"));
+        // 原生只读档没有任务目录管理器，排队期间分支也可能更换。只核实默认目录，不接受换目录。
+        if (
+          this.options.localLaunchId &&
+          !this.options.taskWorkspace &&
+          (await resolveTaskWorkspace(this.options, messages[0]!.id))
+        )
+          throw new HandoffError(bridgeText("bridge.failoverWorkspace"));
+      }
       await this.selectTaskWorkspace(slot, messages[0]!.id, preparedWorkspace, active.lane);
       // 没有任务目录的 Agent 也要换道：子任务在自己的会话里做
       if (this.currentLane(scope) !== active.lane) {
@@ -2930,7 +3109,7 @@ export class AgentBridge {
       let reply: AgentReply;
       let prompt: PreparedPrompt;
       while (true) {
-        const built = await this.buildPrompt(slot, scoped, active.messages);
+        const built = await this.buildPrompt(slot, scoped, active.messages, limited);
         const crashNote = messages.map((message) => this.crashNotes.get(message.id)).find(Boolean);
         // 等待限流解除时可能已切换话题或会话。只允许带工具记录的任务自动接回原会话。
         // 进程中断后的显式换会话和任务目录交接由各自的恢复提示处理。
@@ -3048,7 +3227,35 @@ export class AgentBridge {
           delivering = false;
         }
         if (active.controller.signal.aborted) throw new AgentCancelledError();
-        const runtime = this.ensureSlotResponder(slot);
+        if (transfer) {
+          if (!this.options.createResponder || !slot.cwd)
+            throw new HandoffError(bridgeText("bridge.failoverAccess"));
+          const previous = isolated;
+          isolated = undefined;
+          let runtime: AgentResponder;
+          try {
+            await previous?.close?.();
+            runtime = this.options.createResponder(slot.cwd, scope, limited ?? local);
+          } catch {
+            throw new HandoffError(bridgeText("bridge.failoverAccess"));
+          }
+          if (
+            !runtime ||
+            runtime === previous ||
+            [...this.slots.values()].some((s) => s.responder === runtime)
+          )
+            throw new HandoffError(bridgeText("bridge.failoverAccess"));
+          isolated = runtime;
+        }
+        // 已出队后，取上下文、选目录和保存状态都会让出执行权。真正调用模型前再检查一次。
+        if (
+          !handoffs &&
+          !continueHere &&
+          active.irreversibleSideEffect &&
+          messages.some((m) => this.retrying.has(m.id))
+        )
+          throw new AgentExecutionUncertainError(bridgeTextZh(bridgeText("bridge.externalCheck")));
+        const runtime = isolated ?? this.ensureSlotResponder(slot);
         active.accepting = true;
         reply = await runtime.reply({
           // 带进别人房间的 Agent 不向对方分享本机账号额度，即使对方声明支持。
@@ -3146,7 +3353,7 @@ export class AgentBridge {
           askHuman: (question) => this.askQuestion(active, question),
           // 第一轮还没结束就能在终端里打开：一拿到会话 ID 就报，不等回合结束
           onSession: (providerSessionId) => {
-            if (slot.cwd) {
+            if (!transfer && slot.cwd) {
               this.room.reportSession(
                 providerSessionId,
                 slot.cwd,
@@ -3168,9 +3375,50 @@ export class AgentBridge {
               this.log(`[hive] Hive 工具（MCP）连不上${clean ? `：${clean}` : ""}`);
             this.room.reportHiveTools(status, clean);
           },
+          onIrreversibleSideEffect: () => {
+            if (slot.active === active && active.turn === turn && !active.controller.signal.aborted)
+              this.noteSideEffect(active, true);
+          },
+          confirmSideEffect: async (pendingTitleId) => {
+            // traceTool 已同步登记。必须等包含本次保护的快照写完，不能用更早的写入代替。
+            const signal = active.controller.signal;
+            const protectedTurn = () =>
+              slot.active === active &&
+              active.turn === turn &&
+              active.accepting &&
+              !signal.aborted &&
+              this.getInflight(scope) === currentInflight &&
+              (currentInflight.irreversibleSideEffect ||
+                (pendingTitleId !== undefined &&
+                  active.pendingTitles.has(pendingTitleId) &&
+                  currentInflight.pendingTool === true));
+            if (!protectedTurn()) return false;
+            try {
+              await this.saveState();
+            } catch {
+              if (!protectedTurn()) return false;
+              // 文件系统不可用时，同批每条消息都必须有当前轮的 SQLite 写入回执。
+              const protection = currentInflight.irreversibleSideEffect
+                ? ({ irreversibleSideEffect: true } as const)
+                : ({ pendingSideEffect: true } as const);
+              const receipts = await Promise.all(
+                active.messages.map(({ id }) =>
+                  this.room.confirmSideEffect(
+                    id,
+                    currentInflight.attempts?.[id] ?? 1,
+                    protection,
+                    signal,
+                  ),
+                ),
+              );
+              if (!receipts.every(Boolean)) return false;
+            }
+            return protectedTurn();
+          },
           onTrace: (step) => {
             turn.firstOutputAt ??= Date.now();
-            if (slot.active !== active || active.controller.signal.aborted) return;
+            if (slot.active !== active || active.turn !== turn || active.controller.signal.aborted)
+              return;
             const clean = sanitizeTraceStep(step);
             const inflight = this.getInflight(scope);
             let changed = false;
@@ -3178,20 +3426,59 @@ export class AgentBridge {
               active.toolUsed = true;
               changed = true;
             }
-            if (isMutatingStep(step)) {
+            const done = step.status === "ok" || step.status === "error";
+            // ACP 的 completed 可能早于命令实参。只凭标题的疑似写入按调用编号保留在
+            // pendingTools 中，断线或崩溃时不可重放，同一调用补报只读实参后才能解除。
+            const pendingTitle = step.irreversibleCommand === "title";
+            if (step.kind === "tool") {
+              const wasPending = active.pendingTitles.size > 0;
+              if (pendingTitle) active.pendingTitles.add(step.id);
+              else if (
+                step.irreversibleCommand === false ||
+                step.tool === "read" ||
+                step.tool === "search"
+              )
+                active.pendingTitles.delete(step.id);
+              const pendingSideEffect = active.pendingTitles.size > 0;
+              if (done && !pendingTitle) active.pendingTools.delete(step.id);
+              else active.pendingTools.add(step.id);
+              const pending = pendingSideEffect || active.pendingTools.size > 0;
+              if (
+                inflight?.executionId === executionId &&
+                Boolean(inflight.pendingTool) !== pending
+              ) {
+                if (pending) inflight.pendingTool = true;
+                else delete inflight.pendingTool;
+                changed = true;
+              }
+              if (wasPending !== pendingSideEffect) {
+                // 不能等执行过程合批。此后即使直接退出且本机不可写，快照也能阻止重放。
+                this.reportAll(active.messages, { status: "running", pendingSideEffect });
+                changed = true;
+              }
+            }
+            const irreversible = !pendingTitle && isIrreversibleStep(step);
+            // 本机任务目录由服务端幂等绑定，完成后允许在新目录继续。未确认的创建仍交给人。
+            if (
+              irreversible &&
+              (!/(?:^|[._])hive_worktree_create$/.test(step.name ?? "") || step.status === "error")
+            )
+              this.noteSideEffect(active, true);
+            if (irreversible || isMutatingStep(step)) {
               active.mutated = true;
               const known = mutatingSteps.get(step.id);
-              const done = step.status === "ok" || step.status === "error";
-              if (!known || (done && !known.done)) {
+              if (
+                !known ||
+                (done && !known.done) ||
+                (irreversible && (!known.irreversible || !done))
+              ) {
                 mutatingSteps.set(step.id, {
                   summary: (
                     known?.summary ??
                     (clean.summary || clean.name || clean.tool || "?")
                   ).slice(0, 160),
                   done,
-                  ...(isIrreversibleStep(step) || known?.irreversible
-                    ? { irreversible: true }
-                    : {}),
+                  ...(irreversible || known?.irreversible ? { irreversible: true } : {}),
                 });
                 changed = true;
               }
@@ -3264,6 +3551,10 @@ export class AgentBridge {
           deliveringInflight.deliveryUsageId = usageId;
           (this.state.pendingUsage ??= {})[usageId] = { messageId: active.messages[0]!.id, usage };
         }
+        if (!reply.text.trim() && active.pendingTools.size)
+          throw new AgentExecutionUncertainError(bridgeTextZh(bridgeText("bridge.externalCheck")), {
+            settled: true,
+          });
         if (reply.threadId) slotData.threadId = reply.threadId;
         this.noteSessionLength(slot, prompt.text, reply, turn.compactWindow);
         this.reportSession(scope);
@@ -3400,7 +3691,9 @@ export class AgentBridge {
         // 回复里声明的产物由本机 Bridge 上传成附件，随回复一起发出
         let attachmentIds: string[] = [];
         if (directive.paths.length) {
-          const publisher = slot.publisher;
+          const publisher = transfer
+            ? this.makePublisher(slot.cwd, limited ?? local)
+            : slot.publisher;
           const published = publisher
             ? await this.whenOnline("上传附件", () => publisher.publish(directive.paths), {
                 signal: active.controller.signal,
@@ -3465,15 +3758,19 @@ export class AgentBridge {
       const resumedFor = new Map(
         active.messages.map((message) => [message.id, this.state.crashResumes?.[message.id] ?? 0]),
       );
-      const cursors = (this.state.roomSessionSeqs ??= { main: this.state.lastProcessedSeq });
-      // 轮中到达的新话题或消息留到下轮读取，不能让另一个会话的进度跳过它们。
-      cursors[scope] = Math.max(cursor, context.latestSeq);
-      this.state.lastProcessedSeq = Math.max(
-        this.state.lastProcessedSeq,
-        context.latestSeq,
-        messagesAfterReply.latestSeq,
-        ...active.messages.map((message) => message.seq),
-      );
+      if (active.handoffSession) {
+        active.handoffSession.cursor = context.latestSeq;
+      } else {
+        const cursors = (this.state.roomSessionSeqs ??= { main: this.state.lastProcessedSeq });
+        // 轮中到达的新话题或消息留到下轮读取，不能让另一个会话的进度跳过它们。
+        cursors[scope] = Math.max(cursor, context.latestSeq);
+        this.state.lastProcessedSeq = Math.max(
+          this.state.lastProcessedSeq,
+          context.latestSeq,
+          messagesAfterReply.latestSeq,
+          ...active.messages.map((message) => message.seq),
+        );
+      }
       this.setInflight(scope, undefined);
       // 中断后自动恢复过的：完成说明里写明恢复了几次，事后也看得出来
       const doneDetail = (messageId: string) => {
@@ -3527,10 +3824,12 @@ export class AgentBridge {
       if (delivering) for (const message of active.messages) this.recalled.delete(message.id);
       active.accepting = false;
       stopWatchingRuntime();
+      if (isolated) await isolated.close?.().catch(() => undefined);
       if (heartbeat) clearInterval(heartbeat);
       if (traceTimer) clearTimeout(traceTimer);
       traceTimer = undefined;
       if (slot.active === active) slot.active = undefined;
+      if (originalSlot.active === active) originalSlot.active = undefined;
       // 等上游恢复后自动继续的任务还算在办：成员列表显示忙，不然对话流里还在「执行中」，列表却是空闲
       this.syncTyping();
       await this.applyDeferredNewSessions();
@@ -3895,6 +4194,10 @@ export class AgentBridge {
       if (!(await this.saveBatchState(active.messages))) return [];
       // 落盘期间还可能收到停止，此时已不再接收引导，名单只会缩短。
     } while (active.cancelled.size > stopped.size);
+    if (active.irreversibleSideEffect) {
+      await this.holdExternalBatch(active);
+      return [];
+    }
     for (const messageId of stopped) {
       this.room.report({
         messageId,
@@ -3914,6 +4217,7 @@ export class AgentBridge {
       messageId,
       ...(active.gitHead ? { gitHead: active.gitHead } : {}),
       attempt: this.dispatchAttempts.get(messageId) ?? 1,
+      ...(active.irreversibleSideEffect ? { irreversibleSideEffect: true } : {}),
       ...result(messageId),
     });
     const undeliveredReports = { ...this.state.undeliveredReports };
@@ -3929,6 +4233,63 @@ export class AgentBridge {
       // 落盘期间可能又收到停止。发送时取最新状态，用量只随第一条消息发出。
       this.room.report({ ...terminal(id), ...this.usageReport(active) });
     }
+  }
+
+  /** 退避落盘期间也能收到外部操作回执。和普通终态一样先保存，再上报。 */
+  private async holdExternalBatch(active: ActiveBatch, error?: unknown): Promise<void> {
+    await this.finishBatch(active, (id) =>
+      active.cancelled.has(id)
+        ? { status: "cancelled" }
+        : {
+            status: "uncertain",
+            irreversibleSideEffect: true,
+            ...(error instanceof AgentUpstreamError ? { failure: error.kind } : {}),
+            ...said(bridgeText("bridge.uncertain", { reason: bridgeText("bridge.externalCheck") })),
+          },
+    );
+  }
+
+  /** 回执可在计时、已回队、选目录或重试前的最后一次写盘时才到。只处理同一轮。 */
+  private observeSideEffect(invocation: Invocation): void {
+    const { agentId, messageId, attempts } = invocation;
+    if (agentId !== this.ownParticipantId || attempts !== this.dispatchAttempts.get(messageId))
+      return;
+    const active = this.activeSlotForMessage(messageId)?.active;
+    if (active) this.noteSideEffect(active, false);
+    const retry = this.retrying.get(messageId);
+    if (!retry) return;
+    const slot = this.slots.get(retry.scope);
+    const index = slot?.pending.findIndex((m) => m.id === messageId) ?? -1;
+    if (!this.removeWaitingResume(messageId) && index < 0) return;
+    if (index >= 0) slot!.pending.splice(index, 1);
+    this.releaseQueued([messageId]);
+    this.resumeNotes.delete(messageId);
+    this.rememberProcessed(messageId);
+    const report = {
+      messageId,
+      attempt: attempts,
+      status: "uncertain" as const,
+      irreversibleSideEffect: true,
+      ...said(bridgeText("bridge.uncertain", { reason: bridgeText("bridge.externalCheck") })),
+    };
+    if (this.room.supportsReportReceipts)
+      (this.state.undeliveredReports ??= {})[messageId] = report;
+    this.room.report(report);
+    void this.saveState().catch(() => undefined);
+    this.syncTyping();
+  }
+
+  /** 执行过程只在内存里保留且会截断。风险单独落盘，同时通知服务端，断线也不能当成安全失败。 */
+  private noteSideEffect(active: ActiveBatch, notify: boolean): void {
+    if (active.irreversibleSideEffect) return;
+    active.irreversibleSideEffect = true;
+    const inflight = this.getInflight(this.scopeOf(active.messages[0]!));
+    if (inflight?.executionId === active.executionId) {
+      inflight.irreversibleSideEffect = true;
+      void this.saveState().catch(() => undefined);
+    }
+    if (notify)
+      this.reportAll(active.messages, { status: "running", irreversibleSideEffect: true });
   }
 
   private async handleBatchError(
@@ -3974,6 +4335,21 @@ export class AgentBridge {
       });
       return;
     }
+    const steps = [...active.steps.values()];
+    if (
+      !isCancelled(error, active.controller.signal) &&
+      (active.irreversibleSideEffect ||
+        active.pendingTitles.size > 0 ||
+        active.pendingTools.size > 0 ||
+        steps.some((step) => step.irreversible && !step.done))
+    ) {
+      this.settleUsage(slot, active, "uncertain");
+      const thread =
+        error instanceof AgentUpstreamError ? (error.threadId ?? turnThread) : turnThread;
+      if (thread) slotData.threadId = thread;
+      for (const { id } of active.messages) this.rememberInterruptedSteps(id, recentSteps(steps));
+      return this.holdExternalBatch(active, error);
+    }
     if (error instanceof AgentUpstreamError && !isCancelled(error, active.controller.signal)) {
       await this.handleUpstreamError(slot, active, error, turnThread);
       return;
@@ -4004,6 +4380,11 @@ export class AgentBridge {
       this.log(`[hive] 结果未知：${error.message}`);
       await finish({
         status: "uncertain",
+        ...((error.settled || (error.exitedBeforeTools && !active.toolUsed)) &&
+        !delivering &&
+        !isCancelled(error, active.controller.signal)
+          ? { settled: true }
+          : {}),
         // 带上 Runtime 给的具体原因（API 限流、流中断、停止未确认……）
         ...said(bridgeText("bridge.uncertain", { reason: sentence(error.message.slice(0, 380)) })),
       });
@@ -4012,7 +4393,11 @@ export class AgentBridge {
     if (error instanceof AgentNonRetryableError) {
       await finish({
         status: "failed",
-        ...said(bridgeText("bridge.unsafe", { reason: error.message.slice(0, 380) })),
+        ...said(
+          bridgeText("bridge.unsafe", {
+            reason: error instanceof HandoffError ? error.reason : error.message.slice(0, 380),
+          }),
+        ),
       });
       this.log(`[hive] 不安全，已拒绝：${error.message}`);
       return;
@@ -4038,6 +4423,7 @@ export class AgentBridge {
     // 本地重试耗尽：作为"死信"交给人处理，不再在重连时自动补做（先落盘再上报）
     for (const message of exhausted) this.rememberProcessed(message.id);
     if (!(await this.saveBatchState(active.messages))) return;
+    if (active.irreversibleSideEffect) return this.holdExternalBatch(active);
     for (const message of exhausted) {
       this.log(
         `[hive] #${message.seq} 连续失败 ${MAX_ATTEMPTS} 次，已标记为失败，可在界面中重试。`,
@@ -4085,6 +4471,7 @@ export class AgentBridge {
       provider: this.options.provider,
       agentName: this.options.username,
       ...(this.roomLeadAgent ? { leadAgent: this.roomLeadAgent } : {}),
+      failovers: this.failovers,
       leadMessageIds: triggers
         .filter((message) => this.leadMessages.has(message.id))
         .map((message) => message.id),
@@ -4103,14 +4490,14 @@ export class AgentBridge {
   }
 
   /** 按当前的服务器规则、工作目录和角色描述拼出系统规则 */
-  private instructionsFor(cwd: string | undefined): string {
+  private instructionsFor(cwd: string | undefined, access = this.options.access): string {
     return buildDeveloperInstructions({
       compactTools: this.options.googleProfile?.endsWith(":compact") === true,
       provider: this.options.provider,
       agentName: this.options.username,
       persona: this.persona,
       serverRules: this.serverRules,
-      ...(this.options.access ? { access: this.options.access } : {}),
+      ...(access ? { access } : {}),
       ...(cwd ? { workspace: this.workspaceInfo(cwd) } : {}),
     });
   }
@@ -4236,7 +4623,9 @@ export class AgentBridge {
     const policy = failurePolicy(error.kind);
     const delays =
       policy.retry === "network"
-        ? this.tuning.networkRetryDelaysMs
+        ? this.options.provider === "codex" && isCodexRoutingTimeout(error.reason)
+          ? this.tuning.networkRetryDelaysMs.slice(0, 2)
+          : this.tuning.networkRetryDelaysMs
         : this.tuning.upstreamRetryDelaysMs;
     const delay = policy.retry === "none" ? undefined : delays[used];
     // 上游出错时运行时是在两步之间发请求失败的：已经做完的步骤都记在会话里，接着原会话继续，
@@ -4481,12 +4870,14 @@ export class AgentBridge {
     const slotData = this.slotState(slot.scope);
     if (boundary.seq > (slotData.topicSeq ?? 0)) {
       slotData.topicSeq = boundary.seq;
-      // 新话题只结束本会话的各道，切回其它会话仍能接续。
-      const parked = this.state.parkedSessions?.filter(
-        (item) => roomSessionOf(item.lane) !== slot.scope,
-      );
-      if (parked?.length) this.state.parkedSessions = parked;
-      else delete this.state.parkedSessions;
+      // 临时接力首次看到的分隔可能早已被常驻会话处理，不能清掉它在分隔后暂存的其他会话。
+      if (!slot.active?.handoffSession) {
+        const parked = this.state.parkedSessions?.filter(
+          (item) => roomSessionOf(item.lane) !== slot.scope,
+        );
+        if (parked?.length) this.state.parkedSessions = parked;
+        else delete this.state.parkedSessions;
+      }
       slot.sessionGap = undefined;
       if (slotData.threadId) {
         this.log(`[hive] #${boundary.seq} 开启了新话题，丢弃之前的会话，从新会话开始`);
@@ -4501,6 +4892,7 @@ export class AgentBridge {
     slot: SessionSlot,
     context: ChatMessage[],
     triggers: ChatMessage[],
+    limited?: AgentAccessMode,
   ): Promise<PreparedPrompt> {
     const slotData = this.slotState(slot.scope);
     const lastFull = slotData.lastFullPromptAt ? Date.parse(slotData.lastFullPromptAt) : 0;
@@ -4537,7 +4929,7 @@ export class AgentBridge {
           this.log(`[hive] ${error instanceof Error ? error.message : String(error)}`);
         }),
     ]);
-    const instructions = slot.instructions;
+    const instructions = limited ? this.instructionsFor(slot.cwd, limited) : slot.instructions;
     const instructionsChanged =
       Boolean(slotData.threadId) &&
       slotData.instructionsDigest !== this.instructionsDigest(instructions);

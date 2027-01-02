@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentUsage, RuntimeEvent, TraceStep } from "./hive-protocol.js";
-import { ThinkingTrace, claudeToolSummary, isHiveProgress } from "./trace.js";
+import { ThinkingTrace, claudeToolSummary, hiveMessageTrace } from "./trace.js";
 import { claudeQuota, type quotaReporter } from "./quota.js";
 import { UsageAccumulator, anthropicBuckets } from "./usage.js";
 
@@ -127,7 +127,7 @@ export class ClaudeStream {
           kind: "tool",
           tool: toolCategory(name),
           name,
-          ...(isHiveProgress(name, block.input) ? { hiveProgress: true as const } : {}),
+          ...hiveMessageTrace(name, block.input),
           summary: claudeToolSummary(name, object(block.input) ?? {}),
           status: "running",
           startedAt: now,

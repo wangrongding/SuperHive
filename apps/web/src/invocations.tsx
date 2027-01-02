@@ -70,7 +70,7 @@ export function retryLabel(invocation: Invocation): string {
 }
 
 export function canRetryInvocation(invocation: Invocation, agentOnline = true): boolean {
-  if (invocation.messageRecalled) return false;
+  if (invocation.messageRecalled || invocation.failoverTo) return false;
   return (
     // 结果未知要 Agent 在线才能继续：离线时派发会丢掉「接着原会话」的提示
     (invocation.status === "timed_out" && needsDecision(invocation) && agentOnline) ||
@@ -634,13 +634,20 @@ export function InvocationChips({
             (participant) =>
               participant.id === invocation.agentId && participant.status !== "offline",
           );
-          const label = invocationStatusLabel(invocation, agentOnline, awaitsOf(invocation));
+          const label = invocation.failoverTo
+            ? t("已转交")
+            : invocationStatusLabel(invocation, agentOnline, awaitsOf(invocation));
           const help = invocationFailureHelp(
             invocation,
             participants.find((participant) => participant.id === invocation.agentId)?.provider,
           );
           const delegation = delegationSummary(invocation, allInvocations?.values() ?? invocations);
-          const rawHint = [invocationHint(invocation, agentOnline), delegation]
+          const rawHint = [
+            invocation.failoverTo
+              ? invocation.resolution?.note
+              : invocationHint(invocation, agentOnline),
+            delegation,
+          ]
             .filter(Boolean)
             .join(" · ");
           const hint = !rawHint || rawHint === label ? undefined : rawHint;
@@ -651,7 +658,11 @@ export function InvocationChips({
             canRetryInvocation(invocation, agentOnline) &&
             (invocation.blockReason !== "guest_approval" || isOwner);
           const canRetryWithModel = Boolean(
-            !readOnly && onRetryWithModel && isOwner && invocation.status === "failed",
+            !readOnly &&
+            onRetryWithModel &&
+            isOwner &&
+            !invocation.failoverTo &&
+            invocation.status === "failed",
           );
           const consequence =
             canRetry || canRetryWithModel ? retryConsequence(invocation) : undefined;
@@ -678,7 +689,9 @@ export function InvocationChips({
               <span className="invocation-status">{label}</span>
               <GitRevision invocation={invocation} />
               {/* 认得出的报错：先用几个字说是什么问题，原始报错照旧跟在后面 */}
-              {help && <span className="invocation-help-tag">{help.tag}</span>}
+              {help && !invocation.failoverTo && (
+                <span className="invocation-help-tag">{help.tag}</span>
+              )}
               {invocation.status === "running" && !traced && invocation.progress && (
                 <span className="invocation-progress">{invocation.progress}</span>
               )}
@@ -690,11 +703,12 @@ export function InvocationChips({
                 invocation.detail !== label && (
                   <span className="invocation-progress">{invocation.detail}</span>
                 )}
-              {(invocation.status === "blocked" ||
-                invocation.status === "failed" ||
-                invocation.status === "waiting_human" ||
-                // 完成但没有回复消息：Agent 判断无需回复，标出来免得像是漏处理
-                (invocation.status === "completed" && !invocation.replyMessageId)) &&
+              {!invocation.failoverTo &&
+                (invocation.status === "blocked" ||
+                  invocation.status === "failed" ||
+                  invocation.status === "waiting_human" ||
+                  // 完成但没有回复消息：Agent 判断无需回复，标出来免得像是漏处理
+                  (invocation.status === "completed" && !invocation.replyMessageId)) &&
                 invocation.detail && (
                   <span className="invocation-progress">{invocation.detail}</span>
                 )}
@@ -714,7 +728,8 @@ export function InvocationChips({
                 </span>
               )}
               {delegation && <span className="invocation-delegation">{delegation}</span>}
-              {invocation.resolution && (
+              {/* 交接正文在系统消息和详情里，状态条留给名字和“已转交”。 */}
+              {invocation.resolution && !invocation.failoverTo && (
                 <span className="invocation-resolution">
                   {invocation.resolution.kind === "dismissed"
                     ? t("{0}已忽略", { 0: invocation.resolution.by ?? "" })

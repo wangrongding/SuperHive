@@ -194,6 +194,26 @@ describe("automatic delivery and usage confirmation", () => {
     }
   });
 
+  it("keeps pending and permanent side effects independent and scopes receipts to a UUID", () => {
+    const messageId = "00000000-0000-4000-8000-000000000001";
+    const sideEffectId = "00000000-0000-4000-8000-000000000002";
+    const ack = { type: "invocation.report-ack", messageId, attempt: 1, sideEffectId };
+    const report = {
+      ...ack,
+      type: "invocation.report",
+      status: "running",
+      irreversibleSideEffect: true,
+    };
+    for (const pendingSideEffect of [true, false]) {
+      const event = { ...report, pendingSideEffect };
+      expect(clientEventSchema.parse({ ...event, rawInput: "private" })).toEqual(event);
+    }
+    expect(serverEventSchema.parse(ack)).toEqual(ack);
+    expect(clientEventSchema.safeParse({ ...report, pendingSideEffect: 1 }).success).toBe(false);
+    expect(clientEventSchema.safeParse({ ...report, sideEffectId: "" }).success).toBe(false);
+    expect(serverEventSchema.safeParse({ ...ack, sideEffectId: "bad" }).success).toBe(false);
+  });
+
   it("keeps the parent guard and validates the per-turn usage id in both directions", () => {
     const id = "00000000-0000-4000-8000-000000000021";
     const reply = {

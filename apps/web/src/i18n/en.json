@@ -1,4 +1,5 @@
 {
+  "接班运行时无法限制到原任务权限": "The replacement runtime cannot enforce the original task permissions",
   "重试加载待查看的结果": "Retry loading unseen results",
   "正在加载待查看的结果…": "Loading unseen results…",
   "待查看": "Unseen",
@@ -789,6 +790,8 @@
   "已复制到剪贴板": "Copied to clipboard",
   "已复制邀请链接": "Invite link copied",
   "已完成": "Completed",
+  "已转交": "Handed off",
+  "原失败原因": "Original failure",
   "已就绪": "Ready",
   "已崩溃": "Crashed",
   "已归档": "Archived",

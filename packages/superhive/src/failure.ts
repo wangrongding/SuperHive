@@ -254,6 +254,13 @@ const CODEX_TRANSPORT = [
   "responseTooManyFailedAttempts",
 ] as const;
 
+/** 只匹配失败回合的报错本身，不匹配工具输出里提到的这句话。 */
+export function isCodexRoutingTimeout(message: string): boolean {
+  return /^(?:(?:error running|failed to run) remote compact(?:ion)? task:\s*)?(?:stream disconnected before completion:\s*)?workspace routing discovery timed out[.!]?$/i.test(
+    message.trim(),
+  );
+}
+
 /**
  * Codex app-server：失败回合的 turn.error（也是 error 通知的 error）。codexErrorInfo 是具名的类别，
  * 或者带 httpStatusCode 的传输错误；other 时 message 是服务商原样的 JSON 错误体。0.162.1 实测见 failure.test.ts。
@@ -275,11 +282,14 @@ export function classifyCodex(error: unknown): FailureKind {
     else code = "server_error";
   }
   const body = providerBody(message);
-  return classifyFailure({
+  const routing = isCodexRoutingTimeout(message);
+  const kind = classifyFailure({
     status,
     code: code ?? body?.code ?? body?.type,
-    text: [body?.message ?? message, details].filter(Boolean).join(" "),
+    text: [routing ? "" : (body?.message ?? message), details].filter(Boolean).join(" "),
   });
+  // 额度、认证等明确类别优先。仅将无分类或笼统的服务端错误认作可重试断流。
+  return routing && (kind === "unknown" || kind === "provider_error") ? "network" : kind;
 }
 
 /**

@@ -222,8 +222,23 @@ export type InvocationStatus =
   | "cancelled"
   | "waiting_human";
 
+/** 自动接手的原任务权限和脱敏执行摘要。 */
+export type FailoverHandoff = {
+  from: string;
+  reason: string;
+  hop: number;
+  steps: string;
+  workspace?: string;
+  branch?: string;
+  access: "read-only" | "workspace" | "full";
+};
+
 /** 服务端对一次 @ 唤醒的追踪记录（Agent 侧只用到其中一部分字段） */
 export type Invocation = {
+  failoverTo?: string;
+  failover?: FailoverHandoff;
+  irreversibleSideEffect?: boolean;
+  pendingSideEffect?: boolean;
   sessionId?: string;
   gitHandoff?: GitHandoff;
   gitHead?: string;
@@ -281,6 +296,10 @@ export type TraceStep = {
   tool?: "read" | "write" | "search" | "command" | "collaboration" | "other";
   name?: string;
   hiveProgress?: true;
+  /** 仅在 Bridge 内部判断是否可以重试。 */
+  hiveGroupSend?: true;
+  /** 仅在 Bridge 内部使用。布尔值来自实际命令，"title" 表示仅标题疑似写操作，等待实参。 */
+  irreversibleCommand?: boolean | "title";
   summary?: string;
   text?: string;
   status?: "running" | "ok" | "error";
@@ -357,6 +376,11 @@ export type InvocationReport = {
   detailText?: import("./bridge-text.js").BridgeText;
   /** 失败原因（见 failure.ts）：自动重试等待中和最终失败时带上 */
   failure?: import("./failure.js").FailureKind;
+  irreversibleSideEffect?: boolean;
+  pendingSideEffect?: boolean;
+  sideEffectId?: string;
+  /** 结果未知，但已确认这轮执行结束。 */
+  settled?: boolean;
   progress?: string;
   replyMessageId?: string;
   contextSeq?: number;
@@ -431,6 +455,7 @@ export type ServerEvent =
   | { type: "attachments.space"; space: RoomAttachmentSpace }
   | {
       type: "agent.mentioned";
+      failover?: FailoverHandoff;
       message: ChatMessage;
       attempt?: number;
       latestSeq: number;
@@ -483,7 +508,7 @@ export type ServerEvent =
   | { type: "agent.mcp-tool-stats"; count: number; bytes: number }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "invocation.usage-recorded"; usageId: string }
-  | { type: "invocation.report-ack"; messageId: string; attempt: number }
+  | { type: "invocation.report-ack"; messageId: string; attempt: number; sideEffectId?: string }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary; deletedSessionId?: string | undefined }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */
@@ -503,6 +528,7 @@ export type ServerEvent =
 export const NEW_SESSION_FEATURE = "new-session";
 export const ROOM_SESSIONS_FEATURE = "room-sessions";
 export const CONCURRENT_SESSIONS_FEATURE = "concurrent-sessions";
+export const FAILOVER_FEATURE = "agent-failover";
 export const ACTIVE_TURN_FEATURE = "active-turn";
 
 /* 与 @superhive/protocol 的 maskMarkdownCode / maskQuotePairs / maskQuotedText / parseMentions 保持一致 */

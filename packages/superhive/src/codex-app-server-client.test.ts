@@ -918,6 +918,130 @@ describe("CodexAppServerResponder", () => {
     expect((responder as any).active).toBeUndefined();
   });
 
+  it.each(["start", "end", "result", "terminal", "mail"] as const)(
+    "keeps routing failure on its thread and catches external delivery in %s",
+    async (where) => {
+      const { responder } = setup(
+        defaultHandlers({
+          "turn/start": (message, server) => {
+            const threadId = message.params.threadId;
+            server.emit({ id: message.id, result: { turn: { id: "t" } } });
+            const item = {
+              id: "delivery",
+              type: "mcpToolCall",
+              server: "hive",
+              tool: where === "mail" ? "hive_mail_send" : "hive_message_send",
+            };
+            const args = {
+              arguments: JSON.stringify({ progress: true, toImGroup: true, content: "PRIVATE" }),
+            };
+            const receipt = { result: { structuredContent: { imGroups: [{ status: "failed" }] } } };
+            if (where !== "terminal" && where !== "mail") {
+              server.emit({
+                method: "item/started",
+                params: {
+                  threadId,
+                  turnId: "t",
+                  item: { ...item, ...(where === "start" ? args : {}) },
+                },
+              });
+              server.emit({
+                method: "item/completed",
+                params: {
+                  threadId,
+                  turnId: "t",
+                  item: {
+                    ...item,
+                    status: "completed",
+                    ...(where === "end" ? args : where === "result" ? receipt : {}),
+                  },
+                },
+              });
+            }
+            server.emit({
+              method: "turn/completed",
+              params: {
+                threadId,
+                turn: {
+                  id: "t",
+                  status: "failed",
+                  error: {
+                    message:
+                      "error running remote compact task: stream disconnected before completion: workspace routing discovery timed out",
+                  },
+                  items: where === "terminal" || where === "mail" ? [{ ...item, ...receipt }] : [],
+                },
+              },
+            });
+          },
+        }),
+      );
+      const steps: TraceStep[] = [];
+      await expect(
+        responder.reply({ instructions: "r", prompt: "p", onTrace: (step) => steps.push(step) }),
+      ).rejects.toMatchObject({
+        name: "AgentUpstreamError",
+        kind: "network",
+        threadId: expect.any(String),
+        executed: true,
+      });
+      expect(steps.at(-1)).toMatchObject(
+        where === "mail" ? { name: "hive.hive_mail_send" } : { hiveGroupSend: true },
+      );
+      expect(JSON.stringify(steps)).not.toContain("PRIVATE");
+      await responder.close();
+    },
+  );
+
+  it.each([
+    ["failed", "inProgress"],
+    ["failed", undefined],
+    ["failed", "unknown"],
+    ["interrupted", undefined],
+    ["completed", undefined],
+  ] as const)(
+    "does not complete an unconfirmed worktree step on %s turn without text (%s)",
+    async (outcome, status) => {
+      const { responder } = setup(
+        defaultHandlers({
+          "turn/start": (message, server) => {
+            const threadId = message.params.threadId;
+            server.emit({ id: message.id, result: { turn: { id: "t" } } });
+            server.emit({
+              method: "turn/completed",
+              params: {
+                threadId,
+                turn: {
+                  id: "t",
+                  status: outcome,
+                  error: { message: "workspace routing discovery timed out" },
+                  items: [
+                    {
+                      id: "work",
+                      type: "mcpToolCall",
+                      server: "hive",
+                      tool: "hive_worktree_create",
+                      status,
+                    },
+                  ],
+                },
+              },
+            });
+          },
+        }),
+      );
+      const steps: TraceStep[] = [];
+      await expect(
+        responder.reply({ instructions: "r", prompt: "p", onTrace: (step) => steps.push(step) }),
+      ).rejects.toMatchObject(
+        outcome === "failed" ? { kind: "network" } : { name: "AgentExecutionUncertainError" },
+      );
+      expect(steps.at(-1)).toMatchObject({ name: "hive.hive_worktree_create", status: "running" });
+      expect(steps.at(-1)?.endedAt).toBeUndefined();
+      await responder.close();
+    },
+  );
+
   it("reports an upstream rate limit as an upstream failure on the same thread", async () => {
     const { responder } = setup(
       defaultHandlers({
@@ -1700,11 +1824,30 @@ describe("CodexAppServerResponder", () => {
     const reply = responder.reply({ instructions: "r", prompt: "p", threadId: "thread-old" });
     await flush();
     servers[0]!.exit({ code: 137, stderr: "Bearer private-token" });
+    await expect(reply).rejects.toMatchObject({ exitedBeforeTools: true, settled: false });
     await expect(reply).rejects.toBeInstanceOf(AgentExecutionUncertainError);
     await expect(
       responder.reply({ instructions: "r", prompt: "p2", threadId: "thread-old" }),
     ).rejects.toBeInstanceOf(AgentNonRetryableError);
     expect(createTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer a crashed process for automatic transfer after a tool started", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: "t" } }) }),
+    );
+    const reply = responder.reply({ instructions: "r", prompt: "p", threadId: "thread-old" });
+    await flush();
+    servers[0]!.emit({
+      method: "item/started",
+      params: {
+        threadId: "thread-old",
+        turnId: "t",
+        item: { id: "cmd", type: "commandExecution", command: "git status" },
+      },
+    });
+    servers[0]!.exit({ code: 137 });
+    await expect(reply).rejects.toMatchObject({ exitedBeforeTools: false, settled: false });
   });
 
   it("reports a friendly error when the codex command is missing", async () => {

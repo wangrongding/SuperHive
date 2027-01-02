@@ -6,6 +6,7 @@ import {
   isMutatingStep,
   isHandoffSafeStep,
   isHiveProgress,
+  hiveMessageTrace,
   redactTrace,
   sanitizeTraceStep,
   THINKING_TEXT_STEPS_MAX,
@@ -119,13 +120,33 @@ describe("ClaudeStream session", () => {
 });
 
 describe("isMutatingStep", () => {
-  const step = (tool: TraceStep["tool"], summary: string, name?: string): TraceStep => ({
+  const step = (
+    tool: NonNullable<TraceStep["tool"]>,
+    summary: string,
+    name?: string,
+  ): TraceStep => ({
     id: "x",
     kind: "tool",
     tool,
     summary,
     ...(name ? { name } : {}),
     startedAt: new Date().toISOString(),
+  });
+  it("keeps group delivery out of public traces and replay, even if progress was set", () => {
+    const name = "mcp__hive__hive_message_send";
+    const group = {
+      ...step("collaboration", "group", name),
+      ...hiveMessageTrace(name, '{"toImGroup":true,"progress":true}'),
+    };
+    expect(group.hiveGroupSend).toBe(true);
+    expect(group.hiveProgress).toBeUndefined();
+    expect(isIrreversibleStep(group)).toBe(true);
+    expect(isHandoffSafeStep(group)).toBe(false);
+    expect(sanitizeTraceStep(group)).not.toHaveProperty("hiveGroupSend");
+    expect(hiveMessageTrace(name, { toImGroup: false, progress: true })).toEqual({
+      hiveProgress: true,
+    });
+    expect(hiveMessageTrace("other.hive_message_send", { toImGroup: true })).toEqual({});
   });
   it("allows preparation handoff without making its side effects replayable", () => {
     for (const name of ["hive.hive_worktree_create", "mcp__hive__hive_board_update"]) {
@@ -418,16 +439,60 @@ describe("ThinkingTrace", () => {
 });
 
 describe("isIrreversibleStep", () => {
+  it.each([
+    ["/usr/bin/env bash -lc 'gh pr merge 1 --squash'", true],
+    ["cd project && bash -lc 'gh pr merge 4 --squash'", true],
+    [`/bin/zsh -lc "sh -c 'gh pr comment 9 --body ok'"`, true],
+    ["X=1 env -u LANG Y=ok /bin/bash -l -c 'gh pr review 3 --approve'", true],
+    ["command bash --noprofile -o pipefail -ec 'gh issue comment 3 -b ok' arg", true],
+    [`sh -c 'cd repo && env /usr/bin/zsh -lc "git push"' > log`, true],
+    ["echo hello | env bash -lc 'gh pr close 4' 2>/dev/null", true],
+    ["gh pr list --search 'deploy' && gh pr merge 7", true],
+    ["gh pr list --search 'deploy' | head", false],
+    ["env rg 'gh pr merge or deploy' docs", false],
+    ["gh issue list --search 'npm publish migration'", false],
+    [`gh search prs "docker push" --repo a/b`, false],
+    [`gh pr view 4 --json body --jq '.body | contains("deploy")'`, false],
+    [`env bash -lc 'gh pr list --search "gh pr comment"' `, false],
+    [`cd project && bash -lc "sh -c 'gh pr view 4 --comments'"`, false],
+    [`rg "env bash -lc 'gh pr merge 4'" docs`, false],
+    ["printf '%s' bash -lc 'gh pr merge 4'", false],
+    ["gh pr list --search bash -lc 'gh pr merge 4'", false],
+    ["env bash -lc 'gh pr comment --help'", false],
+    ["bash -c 'echo ok' example 'gh pr comment 3'", false],
+  ] as const)("checks each actual command in %s", (summary, expected) => {
+    expect(
+      isIrreversibleStep({ id: "s", kind: "tool", tool: "command", summary, startedAt: "" }),
+    ).toBe(expected);
+  });
+
   it("flags pushes, publishes, deploys, migrations and outbound sends", () => {
     const tool = (summary: string, name = "command") =>
       ({ id: "x", kind: "tool", tool: "command", name, summary, startedAt: "" }) as const;
     for (const summary of [
       "git push origin main",
       "git -C ../x push",
+      'git -C "/path with space" push origin main',
+      "git -C '/path with space' -c 'key=value with space' push",
+      "git --work-tree=/path\\ with\\ spaces push",
+      "/bin/zsh -lc 'cd dir && /usr/bin/git -C \"folder name\" push origin main'",
       "npm publish --access public",
       "pnpm db:migrate",
       "curl -s -X POST https://api.example.com/x",
       "gh pr create --fill",
+      "gh pr comment 42 --body note",
+      "gh issue comment 42 --edit-last",
+      "gh pr review 7 --approve",
+      "gh -R org/demo pr merge 5",
+      "gh issue --repo=org/demo close 3",
+      "/bin/zsh -lc '/opt/bin/gh issue reopen 9'",
+      "gh release upload v1 file",
+      "gh api repos/x/comments -f body=text",
+      "gh api repos/x --method=PATCH",
+      "gh pr ready 7 > file",
+      'gh api graphql -f query="mutation { closeIssue(input: {}) { clientMutationId } }"',
+      "gh api repos/x/issues -f 'body=check -X GET'",
+      "gh pr update-branch 8",
       "lark-cli im +messages-send --chat-id x",
       "git -c a=b push",
       "git --no-pager push origin",
@@ -446,6 +511,20 @@ describe("isIrreversibleStep", () => {
       "pnpm test",
       "curl https://example.com",
       "git commit -m x",
+      "rg 'git push' docs",
+      "git grep 'git push' README.md",
+      "grep -n 'git push origin main' docs/*",
+      "git commit -m 'document git push'",
+      "rg 'gh issue comment' docs",
+      "git grep 'gh pr merge' README.md",
+      "echo 'gh pr review 1'",
+      "gh issue list --search 'gh pr comment'",
+      "gh pr view 42 --comments",
+      "gh pr comment --help",
+      "gh api repos/x --method GET -f q=text",
+      "rg 'gh pr comment|git push' docs > notes.txt",
+      "gh api repos/x/issues > result.json",
+      'gh api graphql -f query="query { viewer { login } }"',
     ])
       expect(isIrreversibleStep(tool(summary)), summary).toBe(false);
   });

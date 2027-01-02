@@ -125,6 +125,7 @@ function ActivityLine({
 
 /** 状态的色调：进行中、完成、需要留意、已停止 */
 function statusTone(invocation: Invocation): "active" | "done" | "attention" | "muted" {
+  if (invocation.failoverTo) return "muted";
   switch (invocation.status) {
     case "queued":
     case "running":
@@ -249,16 +250,18 @@ export function InvocationDetails({
 
   const state = explainInvocationState({ invocation, agentOnline, others: others ?? [], now });
   const activity = recentActivity(invocation, steps, context?.progress, context?.allowRawProgress);
+  // 前任的最后一条进展也可能是「稍后自动重试」。和原始报错一起留在技术细节里。
+  const note = invocation.failoverTo ? undefined : activity.note;
   const pending = context?.pending;
   const explanation =
-    pending && state.code !== "running_offline"
+    invocation.failoverTo || (pending && state.code !== "running_offline")
       ? undefined
       : stateExplanation(state, invocation, activity, now);
   const warning = explanation?.tone === "warning" || (error && !error.recoveredAt);
   const tone = inProgress && warning ? "attention" : statusTone(invocation);
   const detail =
     invocation.detail !== label &&
-    invocation.detail !== activity.note?.text &&
+    invocation.detail !== note?.text &&
     !(context?.question && invocation.detailText?.key === "invocation.waitingAnswer")
       ? invocation.detail
       : undefined;
@@ -269,7 +272,8 @@ export function InvocationDetails({
     invocation.status === "cancelling";
   const question = pending?.text ?? context?.question;
   let caption = label;
-  if (state.code === "running_offline") caption = t("已断线");
+  if (invocation.failoverTo) caption = t("已转交");
+  else if (state.code === "running_offline") caption = t("已断线");
   else if (pending) caption = pending.kind === "approval" ? t("等待确认") : label;
   else if (invocation.status === "running" && error && !error.recoveredAt)
     caption = error.code === 429 ? t("被限流") : t("API 异常{0}", { 0: "" });
@@ -367,6 +371,9 @@ export function InvocationDetails({
         </div>
         <GitRevision invocation={invocation} full />
         {snapshot && <p className="invocation-details-snapshot">{snapshot}</p>}
+        {invocation.failoverTo && invocation.resolution?.note && (
+          <p className="invocation-details-callout">{invocation.resolution.note}</p>
+        )}
         {explanation && (
           <section
             className={`invocation-details-why ${explanation.tone}`}
@@ -402,8 +409,10 @@ export function InvocationDetails({
             leave={onClose}
           />
         )}
-        {detail && !help && <p className="invocation-details-callout">{detail}</p>}
-        {invocation.resolution && (
+        {detail && !help && !invocation.failoverTo && (
+          <p className="invocation-details-callout">{detail}</p>
+        )}
+        {!invocation.failoverTo && invocation.resolution && (
           <p className="invocation-details-callout">
             {invocation.resolution.kind === "dismissed"
               ? t("{0}已忽略", { 0: invocation.resolution.by ?? "" })
@@ -436,12 +445,12 @@ export function InvocationDetails({
             )}
           </section>
         )}
-        {showActivity && (activity.operation || activity.note) && (
+        {showActivity && (activity.operation || note) && (
           <section className="invocation-details-recent" aria-label={t("最近进展")}>
-            {activity.note && (
+            {note && (
               <ActivityLine
                 label={activity.heartbeatOnly ? t("上次进展") : t("进度消息")}
-                {...activity.note}
+                {...note}
                 options={timeOptions}
               />
             )}
@@ -539,7 +548,12 @@ export function InvocationDetails({
               <dd>{invocation.id}</dd>
             </div>
           </dl>
-          {help && detail && <p className="invocation-details-callout">{detail}</p>}
+          {(invocation.failoverTo || help) && detail && (
+            <p className="invocation-details-callout">{detail}</p>
+          )}
+          {invocation.failoverTo && activity.note && activity.note.text !== detail && (
+            <ActivityLine label={t("上次进展")} {...activity.note} options={timeOptions} />
+          )}
         </Disclosure>
       </div>
       {(onJump || onQuestion || onOpenTerminal || onViewChanges || report) && (

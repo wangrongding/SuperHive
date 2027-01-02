@@ -32,6 +32,17 @@ export function FailureHelpCard({
   leave?: (() => void) | undefined;
 }) {
   const actions = useDiagnosticsActions();
+  // 已由其他 Agent 接手，只展示前任失败的原因。恢复建议和操作仅适用于仍可处理的调用。
+  if (invocation?.failoverTo) {
+    return (
+      <section className="failure-help" aria-label={t("这是什么问题")}>
+        <p className="failure-help-text">
+          <strong>{t("原失败原因")}</strong>
+          {help.tag}
+        </p>
+      </section>
+    );
+  }
   const tool = cliToolOf(provider);
   const isLocal = Boolean(
     actions.local?.agents.some(

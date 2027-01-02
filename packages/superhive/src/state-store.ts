@@ -20,6 +20,7 @@ export type ExecutionStep = { summary: string; done: boolean; irreversible?: boo
 /** 同一批消息等待自动接续时保留的工具记录。只有执行过工具的任务才有这条记录。 */
 export type ToolHistory = {
   executionId: string;
+  irreversibleSideEffect?: boolean;
   /** 工具所属的会话。自动接续时不得把原任务重发到其他会话。 */
   threadId?: string;
   mutated?: boolean;
@@ -29,6 +30,8 @@ export type ToolHistory = {
 
 /** 单个会话槽的执行意图（主对话落顶层 inflight，子会话按 sessionScope 落 inflights） */
 export type InflightState = ToolHistory & {
+  /** 接班线程单独恢复，不能写回常驻会话。 */
+  handoff?: true;
   messageIds: string[];
   /** 同批的每条消息可以处于不同的服务端重试轮次。旧记录只按首轮恢复。 */
   attempts?: Record<string, number>;
@@ -37,6 +40,8 @@ export type InflightState = ToolHistory & {
   minSeq?: number;
   /** 启动请求即将发出，尚未确认回合并处理完提前到达的工具通知。 */
   pendingTurnStart?: true;
+  /** 工具有启动记录但未收到明确结果，崩溃时不能重放。 */
+  pendingTool?: true;
   /** 含只读工具。续接时如果会话失效，不能把同一任务当成尚未执行。 */
   toolUsed?: true;
   /** 模型已经返回，正在交付。即使没有工具调用，进程重启也不能重新请求模型。 */

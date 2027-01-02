@@ -1253,6 +1253,14 @@ describe("邮箱连接器接进房间", () => {
       }),
     );
     expect(send).toMatchObject({ status: "waiting_approval", mailbox: "bot@qq.com" });
+    await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === mentioned.message.id &&
+          event.invocation.irreversibleSideEffect,
+      ),
+    );
     expect(server.sent).toEqual([]);
     const question = (
       await until(() =>

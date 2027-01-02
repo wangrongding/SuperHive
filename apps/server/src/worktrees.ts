@@ -624,6 +624,8 @@ type RepositoryRef = Pick<ManagedWorktree, "repo" | "commonDir" | "path"> & {
 };
 
 type RuntimeTask = {
+  /** 接力从核实过的默认工作区开工，之后只认本调用显式创建的目录。 */
+  failover?: boolean;
   ownerName: string;
   invocationId: string;
   /** 所属的房间会话（"main" 或子会话 UUID）；按会话分槽记住上次用的任务目录，防止跨子会话串用 worktree */
@@ -3009,7 +3011,9 @@ export class WorktreeManager {
       .run(JSON.stringify(record), record.id);
   }
 
-  private focus(record: ManagedWorktree, sessionScope?: string): void {
+  private focus(record: ManagedWorktree, sessionScope?: string | null): void {
+    // 临时接力仍通过 bind 绑定到本次调用，不改主会话或子会话的默认目录。
+    if (sessionScope === null) return;
     const scope = sessionScope && sessionScope !== "main" ? sessionScope : undefined;
     if (scope) {
       this.options.database
@@ -3287,7 +3291,11 @@ export class WorktreeManager {
         : (mainFocus.get(actor.roomId, actor.username) as { worktree_id: string } | undefined);
     const selections = tasks.map((task) => {
       const bound = binding.get(task.invocationId) as { worktree_id: string } | undefined;
-      return { ...task, bound, selected: bound ?? focusFor(task.sessionScope) };
+      return {
+        ...task,
+        bound,
+        selected: bound ?? (task.failover ? undefined : focusFor(task.sessionScope)),
+      };
     });
     const result = new Map<string, ManagedWorktree | RemovedWorktree | FocusDropped | undefined>(
       tasks.map((task) => [task.invocationId, undefined]),
@@ -3543,7 +3551,7 @@ export class WorktreeManager {
     ownerName: string,
     invocationIds: string[],
     input: CreateWorktreeRequest,
-    sessionScope?: string,
+    sessionScope?: string | null,
   ): Promise<{
     worktree: ManagedWorktree;
     reused: boolean;
@@ -3570,7 +3578,7 @@ export class WorktreeManager {
     ownerName: string,
     invocationIds: string[],
     input: CreateWorktreeRequest,
-    sessionScope?: string,
+    sessionScope?: string | null,
   ): Promise<{ worktree: ManagedWorktree; reused: boolean }> {
     return this.serial(repository.repo, "create", async () => {
       const existing = this.records(repository.repo).find(

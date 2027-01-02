@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   COMPACT_TOOLS_FEATURE,
   CONCURRENT_SESSIONS_FEATURE,
@@ -124,7 +125,9 @@ export type RoomClientHandlers = {
     /** 服务端标的这条提及落在哪一道会话（Invocation.laneKey）；老服务端没有 */
     laneKey?: string,
     attempt?: number,
+    failover?: Invocation["failover"],
   ) => void;
+  onSideEffect?: (invocation: Invocation) => void;
   onCancel?: (messageId: string, turn?: string[]) => void;
   /** 人批了 / 拒了执行中申请的权限；提问（带 choices / text）的答案在 answer 里 */
   onApprovalDecision?: (
@@ -184,6 +187,11 @@ export class RoomClient {
   private syncing: Promise<void> | undefined;
   private serverConfirmsUsage = false;
   private serverConfirmsReports = false;
+  private serverConfirmsSideEffects = false;
+  private readonly sideEffectReceipts = new Map<
+    string,
+    { messageId: string; attempt: number; finish: (ok: boolean) => void }
+  >();
   /** 旧服务端的提及不带轮次，派发前会先推送该 Agent 的排队记录。 */
   private legacyAgentId: string | undefined;
   private readonly legacyQueuedAttempts = new Map<string, number>();
@@ -231,6 +239,7 @@ export class RoomClient {
 
   stop(): void {
     this.stopped = true;
+    for (const receipt of this.sideEffectReceipts.values()) receipt.finish(false);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.socket?.close(1000, "Agent stopping");
@@ -281,6 +290,12 @@ export class RoomClient {
       (this.serverConfirmsReports ? 1 : undefined);
     if (attempt !== undefined) event.attempt = attempt;
     const previous = this.outbox.get(event.messageId);
+    if (previous && (previous.attempt ?? 1) === (event.attempt ?? 1)) {
+      if (previous.irreversibleSideEffect) event.irreversibleSideEffect = true;
+      // 断线时普通进度不能冲掉待确认或它的纠正。
+      if (event.status === "running" && previous.pendingSideEffect !== undefined)
+        event.pendingSideEffect ??= previous.pendingSideEffect;
+    }
     if (previous && terminal(previous)) {
       // 同轮的迟到心跳、停止询问都不能冲掉已知终态。新派发的重试不受旧回报阻塞。
       if ((event.attempt ?? 1) <= (previous.attempt ?? 1)) return;
@@ -291,6 +306,51 @@ export class RoomClient {
       this.handlers.onReportPending?.({ ...report, attempt });
     } else if (!online) this.outbox.set(event.messageId, event);
     if (online) this.sendRaw(event);
+  }
+
+  /** 本机保存失败才走这里。只等这条连接上的本次写入回执，重连不能补发许可。 */
+  confirmSideEffect(
+    messageId: string,
+    attempt: number,
+    protection: { irreversibleSideEffect: true } | { pendingSideEffect: true },
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (
+      this.stopped ||
+      signal.aborted ||
+      !this.joined ||
+      !this.serverConfirmsSideEffects ||
+      this.socket?.readyState !== WebSocket.OPEN
+    )
+      return Promise.resolve(false);
+    const sideEffectId = randomUUID();
+    return new Promise((resolve) => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        this.sideEffectReceipts.delete(sideEffectId);
+        resolve(ok);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, this.options.requestTimeoutMs ?? 2_000);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.sideEffectReceipts.set(sideEffectId, { messageId, attempt, finish });
+      try {
+        if (
+          !this.sendRaw({
+            type: "invocation.report",
+            messageId,
+            attempt,
+            status: "running",
+            sideEffectId,
+            ...protection,
+          })
+        )
+          cancel();
+      } catch {
+        cancel();
+      }
+    });
   }
 
   /** 还在 outbox 里没送达的终态回报：进程退出前由 Bridge 落盘，下次加入时补发 */
@@ -579,6 +639,7 @@ export class RoomClient {
     socket.on("close", () => {
       const wasJoined = this.joined;
       this.joined = false;
+      for (const receipt of this.sideEffectReceipts.values()) receipt.finish(false);
       // 尚未返回的查询只属于旧连接。结果已发出的，重连时凭编号核对，避免确认丢失后补报旧值。
       if (!this.quotaRequest?.quota) this.quotaRequest = undefined;
       this.syncing = undefined;
@@ -654,6 +715,7 @@ export class RoomClient {
       this.serverTracksInvocations = Array.isArray(event.invocations);
       this.serverConfirmsUsage = event.features?.includes("usage-ack") === true;
       this.serverConfirmsReports = event.features?.includes("report-ack") === true;
+      this.serverConfirmsSideEffects = event.features?.includes("side-effect-ack") === true;
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
@@ -735,6 +797,12 @@ export class RoomClient {
       return;
     }
     if (event.type === "invocation.report-ack") {
+      if (event.sideEffectId !== undefined) {
+        const receipt = this.sideEffectReceipts.get(event.sideEffectId);
+        if (receipt?.messageId === event.messageId && receipt.attempt === event.attempt)
+          receipt.finish(true);
+        return;
+      }
       const pending = this.outbox.get(event.messageId);
       if (pending && terminal(pending) && pending.attempt === event.attempt) {
         this.outbox.delete(event.messageId);
@@ -743,6 +811,7 @@ export class RoomClient {
       return;
     }
     if (event.type === "invocation.updated") {
+      if (event.invocation.irreversibleSideEffect) this.handlers.onSideEffect?.(event.invocation);
       this.trackLegacyDispatch(event.invocation);
       return;
     }
@@ -766,6 +835,7 @@ export class RoomClient {
         event.effort,
         event.laneKey,
         attempt,
+        ...(event.failover ? [event.failover] : []),
       );
       return;
     }

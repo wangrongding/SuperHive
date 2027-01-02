@@ -59,6 +59,8 @@ export function traceText(value: string): string {
 export function sanitizeTraceStep(step: TraceStep): TraceStep {
   const reported = { ...step };
   delete reported.hiveProgress;
+  delete reported.hiveGroupSend;
+  delete reported.irreversibleCommand;
   return {
     ...reported,
     id: step.id.slice(0, 120),
@@ -283,7 +285,7 @@ type ShellParse = { segments: string[][]; unsafe: boolean };
  * 按 POSIX shell 的引号规则把一行命令拆成若干段（按未加引号的 ; && || | & 换行 括号分开），每段是去掉引号的词。
  * 引号里的 | ; > 只是普通字符（比如 `rg 'a|b'`）；命令替换、进程替换、heredoc、写文件的重定向直接判为不安全。
  */
-function parseShell(command: string): ShellParse {
+function parseShell(command: string, allowFileOutput = false): ShellParse {
   const segments: string[][] = [];
   let words: string[] = [];
   let word = "";
@@ -354,8 +356,11 @@ function parseShell(command: string): ShellParse {
         continue;
       }
       while (command[j] === " " || command[j] === "\t") j++;
-      if (!command.startsWith("/dev/null", j) || /[^\s;&|)]/.test(command[j + 9] ?? " "))
+      if (!command.startsWith("/dev/null", j) || /[^\s;&|)]/.test(command[j + 9] ?? " ")) {
+        // 判断对外写入时，重定向到本机文件不改变原命令的性质，继续解析其他参数。
+        if (allowFileOutput) continue;
         return unsafe;
+      }
       i = j + 8;
     } else if (c === "&" && command[i + 1] === ">") {
       word = "&";
@@ -461,6 +466,10 @@ const readOnlyHiveTools = new Set([
   "hive_plugin_read",
   "hive_attachment_read",
   "hive_schedule_list",
+  "hive_actions_run_get",
+  "hive_actions_watch_list",
+  "hive_mail_search",
+  "hive_mail_read",
   "hive_wait",
   "hive_worktree_list",
 ]);
@@ -469,24 +478,31 @@ function hiveToolName(name: string): string {
   return name.replace(/^mcp__hive__/, "").replace(/^hive\./, "");
 }
 
-export function isHiveProgress(name: string, input: unknown): boolean {
-  if (hiveToolName(name) !== "hive_message_send") return false;
+/** 只记群投递意图，不把工具参数带进执行过程。即使同时传了 progress 也要优先拦截。 */
+export function hiveMessageTrace(
+  name: string,
+  input: unknown,
+): Pick<TraceStep, "hiveProgress" | "hiveGroupSend"> {
+  if (hiveToolName(name) !== "hive_message_send") return {};
   if (typeof input === "string") {
     try {
       input = JSON.parse(input);
     } catch {
-      return false;
+      return {};
     }
   }
-  return (
-    input !== null &&
-    typeof input === "object" &&
-    !Array.isArray(input) &&
-    (input as Record<string, unknown>).progress === true
-  );
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const { progress, toImGroup } = input as Record<string, unknown>;
+  if (toImGroup !== undefined && toImGroup !== false) return { hiveGroupSend: true };
+  return progress === true ? { hiveProgress: true } : {};
+}
+
+export function isHiveProgress(name: string, input: unknown): boolean {
+  return hiveMessageTrace(name, input).hiveProgress === true;
 }
 
 export function isHandoffSafeStep(step: TraceStep): boolean {
+  if (step.hiveGroupSend) return false;
   if (!isMutatingStep(step)) return true;
   if (step.tool !== "collaboration") return false;
   const name = hiveToolName(step.name ?? "");
@@ -497,30 +513,139 @@ export function isHandoffSafeStep(step: TraceStep): boolean {
   );
 }
 
+/** 识别实际执行的 gh 子命令，不能拿搜索词、评论正文里的命令示例当成操作。 */
+function publishesWithGh(args: string[]): boolean {
+  if (args.includes("--help") || (args.includes("-h") && args[0] !== "api")) return false;
+  // gh -R owner/repo pr comment 和 gh pr --repo=owner/repo comment。
+  const command: string[] = [];
+  for (let i = 0; i < args.length && command.length < 2; i++) {
+    const token = args[i]!;
+    if (token === "-R" || token === "--repo") i++;
+    else if (!token.startsWith("-")) command.push(token);
+  }
+  const [group, action] = command;
+  if (group === "api") {
+    // 只看选项本身，正文里的 "-X GET" 不是请求方法。
+    const index = args.findIndex((arg) => /^(?:-X|--method(?:=|$))/.test(arg));
+    if (index >= 0) {
+      const method = args[index]!.replace(/^(?:-X|--method)=?/, "") || args[index + 1];
+      return !method || !/^(GET|HEAD|OPTIONS)$/i.test(method);
+    }
+    if (action === "graphql") {
+      const query = args.find((arg) => /^(?:-[fF]|--(?:raw-)?field=)?query=/.test(arg));
+      if (query && /=\s*(?:query\b|\{)/.test(query) && !/\bmutation\b/.test(query)) return false;
+    }
+    return args.some((arg) => /^(?:-[fF]|--(?:raw-field|field|input)(?:=|$))/.test(arg));
+  }
+  return (
+    !!group &&
+    !!action &&
+    /^(?:pr|issue|release|repo|gist|label|project|discussion|run|workflow)$/.test(group) &&
+    /^(?:comment|create|merge|close|reopen|edit|delete|review|ready|update-branch|revert|lock|unlock|transfer|pin|unpin|develop|upload|delete-asset|fork|sync|rename|archive|unarchive|cancel|rerun|run|enable|disable|item-add|item-create|item-edit|item-delete)$/.test(
+      action,
+    )
+  );
+}
+
 /**
  * 做过就撤不回、重做一遍会重复生效的对外操作：推代码、发包、部署、数据库迁移、往外发消息或写请求。
- * 只用来决定「中断时这一步正在跑、不知道做没做完」要不要先问人，不决定成败
+ * 对外投递即使工具报告成功也不能自动重放（多个群可能只有一部分成功）。
  */
 export function isIrreversibleStep(step: TraceStep): boolean {
   if (step.kind !== "tool") return false;
   // 非命令类工具（MCP 等）：名字里带 send / post / publish / create 的一律按撤不回处理
   if (step.tool !== "command") {
     const name = (step.name ?? "").replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
-    // hive_message_send 带幂等键，重复调用不会多发
-    if (/hive_message_send$/.test(step.name ?? "")) return false;
+    const hive = hiveToolName(name);
+    if (hive === "hive_message_send") return !!step.hiveGroupSend || !step.hiveProgress;
+    if (hive.startsWith("hive_")) return !readOnlyHiveTools.has(hive);
     return /send|post|publish|create|invoke|ask_human|deploy/i.test(name);
   }
-  const text = step.summary ?? "";
+  // ACP 给了实际命令时，false 也是明确结论，不能再用展示标题覆盖。
+  return step.irreversibleCommand === undefined
+    ? isIrreversibleCommand(step.summary ?? "")
+    : !!step.irreversibleCommand;
+}
+
+/** 只在命令位置展开 shell。env、变量和控制词可以出现在每个管道或 && 分段的开头。 */
+function commandWords(words: string[]) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i]!;
+    if (shellKeywords.has(word) || /^[a-zA-Z_]\w*=/.test(word)) {
+      i++;
+      continue;
+    }
+    if (!/(?:^|\/)(?:env|command|exec|time|nohup)$/.test(word)) break;
+    i++;
+    while (words[i]?.startsWith("-")) {
+      const flag = words[i++]!;
+      if (flag === "--") break;
+      if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(flag)) i++;
+    }
+  }
+  return words.slice(i);
+}
+
+function shellScript(words: string[]): string | undefined {
+  if (!/(?:^|\/)(?:sh|bash|zsh|dash|ksh|ash|fish)(?:\.exe)?$/.test(words[0] ?? "")) return;
+  for (let i = 1; words[i]?.startsWith("-"); i++) {
+    const flag = words[i]!;
+    if (flag === "--") break;
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(flag)) return words[i + (words[i + 1] === "--" ? 2 : 1)];
+    if (/^(?:-o|-O|--rcfile|--init-file)$/.test(flag)) i++;
+  }
+}
+
+/** ACP 有时直接给 argv，不能重新拼成 shell 文本而丢掉参数边界。 */
+export function isIrreversibleCommand(command: string | string[], depth = 0): boolean {
+  const { segments, unsafe } =
+    typeof command === "string"
+      ? parseShell(command, true)
+      : { segments: [command], unsafe: false };
+  if (unsafe && typeof command === "string") {
+    // 命令替换等无法可靠分词的情况仍保守处理。
+    return (
+      /\bgit\b[\s\S]*\bpush\b/.test(command) ||
+      (/\bgh(?:\.exe)?\b/.test(command) &&
+        /\b(?:comment|create|merge|close|review|edit|api|delete|reopen|upload|ready)\b/.test(
+          command,
+        )) ||
+      otherExternalWrite(command)
+    );
+  }
+  return segments.some((segment) => {
+    if (readOnlySegment(segment)) return false;
+    const words = commandWords(segment);
+    if (words.length !== segment.length && readOnlySegment(words)) return false;
+    const script = shellScript(words);
+    if (script !== undefined) return depth >= 16 || isIrreversibleCommand(script, depth + 1);
+    // gh 的搜索词也可能含 deploy、migration 等字样，只按它自己的子命令和选项判断。
+    const gh = words.findIndex((word) => /(?:^|\/)gh(?:\.exe)?$/.test(word));
+    if (gh === 0) return publishesWithGh(words.slice(1));
+    if (gh > 0 && publishesWithGh(words.slice(gh + 1))) return true;
+    const git = words.findIndex((word) => /(?:^|\/)git(?:\.exe)?$/.test(word));
+    if (git < 0) return otherExternalWrite(words.join(" "));
+    let i = git + 1;
+    while (words[i]?.startsWith("-")) {
+      if (
+        /^(?:-[Cc]|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)$/.test(words[i]!)
+      )
+        i++;
+      i++;
+    }
+    return words[i] === "push" || otherExternalWrite(words.join(" "));
+  });
+}
+
+function otherExternalWrite(text: string) {
   return [
-    // git push：全局选项（-C、-c、--no-pager、--git-dir…）夹在中间也认
-    /\bgit(?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+)?|-P))*\s+push\b/,
     /\b(?:npm|pnpm|yarn|bun|changeset)\b[^|;&]*\bpublish\b/,
     /\bdocker\s+push\b|\bvercel\b[^|;&]*--prod\b|\bdeploy\b/,
     /\bmigrat(?:e|ion)\b/,
     /\b(?:kubectl|terraform|helm)\s+(?:apply|upgrade|install|destroy|delete)\b/,
     // curl 带请求体或非 GET 方法
     /\bcurl\b[^|;&]*(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)|\s--request\s+(?:POST|PUT|PATCH|DELETE)|\s(?:-d|-F|--data[\w-]*|--form|--json)\b)/i,
-    /\bgh\s+(?:(?:pr|release|issue)\s+(?:create|merge|edit|close)|api\b[^|;&]*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE))/i,
     /messages?[-_+]send|send[-_]message/,
   ].some((pattern) => pattern.test(text));
 }

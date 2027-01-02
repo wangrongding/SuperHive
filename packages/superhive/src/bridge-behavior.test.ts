@@ -314,6 +314,10 @@ describe("AgentBridge", () => {
     invocations?: Invocation[],
     snapshotMessages: ChatMessage[] = [],
     snapshotSelf: Participant = self,
+    options: Pick<
+      ConstructorParameters<typeof AgentBridge>[0],
+      "access" | "cwd" | "createResponder"
+    > = {},
   ) {
     if (state) await store.save(state);
     bridge = new AgentBridge(
@@ -328,6 +332,7 @@ describe("AgentBridge", () => {
         ...(remote ? { remote } : {}),
         ...(gitProject ? { gitProject } : {}),
         ...(taskWorkspace ? { taskWorkspace, cwd: directory, access: "workspace" as const } : {}),
+        ...options,
         tuning: {
           batchWindowMs: 20,
           offlineRetryIntervalMs: 5,
@@ -411,7 +416,7 @@ describe("AgentBridge", () => {
   afterEach(async () => {
     await bridge?.stop();
     vi.useRealTimers();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
   });
 
   it("只读档在房间工作区里：加入时上报实际目录和房间工作区，规则写明当前工作目录", async () => {
@@ -3599,6 +3604,244 @@ describe("AgentBridge", () => {
       ...extra,
     });
 
+    it.each(["read-only", "workspace"] as const)(
+      "runs a transferred %s task with reduced permissions and restores the normal runtime",
+      async (access) => {
+        const isolated = new ControlledResponder();
+        const close = vi.fn(async () => {});
+        const createResponder = vi.fn(() => Object.assign(isolated, { close }));
+        await startBridge(baseState(), [], [], self, {
+          cwd: directory,
+          access: "full",
+          createResponder,
+        });
+        const message = chat({ content: "@previous check this", mentions: ["previous"] });
+        room.messages.push(message);
+        room.handlers.onMention(
+          message,
+          message.seq,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          undefined,
+          "handoff-lane",
+          1,
+          { from: "previous", reason: "网络异常", hop: 1, steps: "读取完成", access },
+        );
+        await waitUntil(() => isolated.calls.length === 1);
+        expect(createResponder).toHaveBeenCalledWith(directory, "main", access);
+        expect(isolated.calls[0]!.instructions).toContain(
+          access === "read-only" ? "当前为只读权限" : "不要写入工作目录之外",
+        );
+        expect(isolated.calls[0]!.instructions).not.toContain("已授予完全访问权限");
+        expect(isolated.calls[0]!.prompt).toContain("自动转交给你接手");
+        expect(responder.calls).toHaveLength(0);
+        isolated.finish("完成", "transferred-session");
+        await waitUntil(() => close.mock.calls.length === 1);
+        const normal = await completePromptTurn();
+        expect(normal.instructions).toContain("已授予完全访问权限");
+        expect(normal.threadId).not.toBe("transferred-session");
+        expect(normal.prompt).not.toContain("自动转交给你接手");
+      },
+    );
+
+    it.each(["main", "topic", "failed"] as const)(
+      "keeps the terminal session when the temporary %s session reports an ID",
+      async (mode) => {
+        const sessionId = mode === "topic" ? "00000000-0000-4000-8000-000000000123" : undefined;
+        const isolated = new ControlledResponder();
+        const close = vi.spyOn(isolated, "close");
+        const topic = chat({ kind: "topic", content: "new topic", mentions: [] });
+        if (!sessionId) room.messages.push(topic);
+        const base = { threadId: "regular", workspace: directory, topicSeq: topic.seq };
+        const parkedSessions = [
+          {
+            threadId: "parked",
+            lane: "sibling",
+            workspace: directory,
+            seenSeq: topic.seq,
+            parkedAt: topic.createdAt,
+          },
+        ];
+        await startBridge(
+          {
+            ...baseState(),
+            parkedSessions,
+            ...(sessionId ? { sessions: { [sessionId]: base } } : base),
+          },
+          [],
+          [],
+          self,
+          { cwd: directory, access: "full", createResponder: () => isolated },
+        );
+        const message = chat({
+          content: "@previous task",
+          mentions: ["previous"],
+          ...(sessionId ? { sessionId } : {}),
+        });
+        room.messages.push(message);
+        room.handlers.onMention(
+          message,
+          message.seq,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          undefined,
+          "lane",
+          1,
+          {
+            from: "previous",
+            reason: "quota",
+            hop: 1,
+            steps: "",
+            access: "read-only",
+            workspace: directory,
+          },
+        );
+        await waitUntil(() => isolated.calls.length === 1);
+        isolated.calls[0]!.onSession?.("temporary");
+        expect(room.sessions.some((item) => item.sessionId === "temporary")).toBe(false);
+        if (mode === "failed") isolated.fail(new AgentUpstreamError("quota", "temporary", "quota"));
+        else isolated.finish("done", "temporary");
+        await waitUntil(() => close.mock.calls.length === 1);
+        expect(room.sessions.at(-1)?.sessionId).toBe("regular");
+        const stored = await store.load();
+        expect((sessionId ? stored?.sessions?.[sessionId] : stored)?.threadId).toBe("regular");
+        expect(stored?.parkedSessions).toEqual(parkedSessions);
+        expect(JSON.stringify(stored)).not.toContain("temporary");
+      },
+    );
+
+    it("keeps the terminal session after a crash with missing handoff metadata", async () => {
+      const message = chat();
+      room.messages.push(message);
+      await startBridge(
+        {
+          ...baseState(),
+          workspace: directory,
+          threadId: "regular",
+          inflight: crashed([message.id], { handoff: true, threadId: "temporary", cwd: directory }),
+        },
+        [invocationFor(message, "running")],
+        [],
+        self,
+        { cwd: directory, access: "full" },
+      );
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      expect(room.reports.at(-1)?.detailText?.key).toBe("bridge.failoverAccess");
+      expect(responder.calls).toHaveLength(0);
+      expect((await store.load())?.threadId).toBe("regular");
+    });
+
+    it.each(["read-only", "full", "shared", "failed"] as const)(
+      "reports a translated refusal if an isolated runtime is unavailable (%s)",
+      async (mode) => {
+        const access = mode === "read-only" ? mode : "full";
+        await startBridge(baseState(), [], [], self, {
+          cwd: directory,
+          access: "full",
+          ...(mode === "shared"
+            ? { createResponder: () => responder }
+            : mode === "failed"
+              ? {
+                  createResponder: () => {
+                    throw new Error("unavailable");
+                  },
+                }
+              : {}),
+        });
+        const message = chat();
+        room.messages.push(message);
+        room.handlers.onMention(
+          message,
+          message.seq,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          undefined,
+          "lane",
+          1,
+          {
+            from: "previous",
+            reason: "quota",
+            hop: 1,
+            steps: "",
+            access,
+            workspace: directory,
+          },
+        );
+        await waitUntil(() => room.statuses(message.id).includes("failed"));
+        expect(room.reports.at(-1)?.detailText).toMatchObject({
+          key: "bridge.unsafe",
+          params: { reason: { key: "bridge.failoverAccess" } },
+        });
+        expect(responder.calls).toHaveLength(0);
+      },
+    );
+
+    it.each(["first", "reconnect"])(
+      "recovers a private failover outside the snapshot window (%s)",
+      async (mode) => {
+        const message = chat({ content: "@previous 先核对文件", mentions: ["previous"] });
+        room.messages.push(message);
+        const isolated = new ControlledResponder();
+        const failover = {
+          from: "previous",
+          reason: "网络异常",
+          hop: 1,
+          access: "read-only" as const,
+          steps: "写入完成",
+          workspace: directory,
+          branch: "feat/task",
+        };
+        await startBridge(
+          mode === "first" ? undefined : { ...baseState(), lastProcessedSeq: message.seq + 10 },
+          [invocationFor(message, "queued", { failover })],
+          [],
+          self,
+          { cwd: directory, createResponder: () => isolated },
+        );
+        await waitUntil(() => isolated.calls.length === 1);
+        const prompt = isolated.calls[0]!.prompt;
+        expect(prompt).toContain("#" + message.seq + " 自动转交给你接手（1/2）");
+        expect(prompt).toContain("写入完成");
+        expect(prompt).toContain("feat/task");
+        expect(prompt).toContain("原任务只读");
+        expect(prompt).not.toContain("以主 Agent 身份接话");
+        isolated.finish();
+        await waitUntil(() => room.statuses(message.id).includes("completed"));
+      },
+    );
+
+    it("does not auto-resume after a recorded external send even when the step completed", async () => {
+      const message = chat();
+      room.messages.push(message);
+      await startBridge(
+        {
+          ...baseState(),
+          inflight: crashed([message.id], {
+            threadId: "old",
+            mutated: true,
+            irreversibleSideEffect: true,
+            steps: [{ summary: "hive.hive_message_send", done: true, irreversible: true }],
+          }),
+        },
+        [invocationFor(message, "running")],
+      );
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      expect(room.reports.at(-1)).toMatchObject({ irreversibleSideEffect: true });
+      expect(responder.calls).toHaveLength(0);
+    });
+
     it.each(["running", "cancelling", "cancelled"] as const)(
       "uses the reconnect invocation even if the trigger left the message window (%s)",
       async (status) => {
@@ -4244,6 +4487,25 @@ describe("AgentBridge", () => {
       expect(isolated.calls[0]!.prompt).toContain(`在 ${directory} 执行过`);
       isolated.finish("做完了", "new-session");
       await waitUntil(() => room.statuses(mention.id).includes("completed"));
+    });
+
+    it("keeps an unfinished tool for manual confirmation even when the Bridge crashes before a write trace", async () => {
+      const message = chat();
+      room.messages.push(message);
+      await startBridge(
+        {
+          ...baseState(),
+          inflight: crashed([message.id], {
+            pendingTool: true,
+            toolUsed: true,
+            threadId: "previous",
+          }),
+        },
+        [invocationFor(message, "running")],
+      );
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      expect(room.reports.at(-1)?.irreversibleSideEffect).toBe(true);
+      expect(responder.calls).toHaveLength(0);
     });
 
     it("hands an irreversible step that was mid-flight back to a human instead of continuing", async () => {
@@ -5020,6 +5282,7 @@ describe("AgentBridge", () => {
     responder.calls[1]!.onTrace?.({
       id: "r",
       kind: "tool",
+      status: "ok",
       tool: "read",
       summary: "a.ts",
       startedAt: new Date().toISOString(),
@@ -5323,8 +5586,17 @@ describe("AgentBridge", () => {
 
   it("本机 Server 管着的（有设置文件）不声明 settings 能力，声明换新会话和房间子会话", async () => {
     await writeSettings({ model: "gpt-main" });
-    await startBridge(baseState());
-    expect(roomOptions?.features).toEqual(["new-session", "room-sessions", "active-turn"]);
+    await startBridge(baseState(), [], [], self, {
+      cwd: directory,
+      createResponder: () => new ControlledResponder(),
+    });
+    expect(roomOptions?.features).toEqual([
+      "new-session",
+      "room-sessions",
+      "concurrent-sessions",
+      "active-turn",
+      "agent-failover",
+    ]);
   });
 
   it("never switches models on its own; a retired model fails right away with a hint", async () => {
@@ -5784,6 +6056,263 @@ describe("AgentBridge", () => {
     expect(report?.usage?.effort).toBeUndefined();
   });
 
+  it("cancels a pending retry if a group delivery is first visible on reconnect", async () => {
+    extraTuning = { networkRetryDelaysMs: [150] };
+    await startBridge(baseState());
+    const message = chat();
+    room.messages.push(message);
+    room.handlers.onMention(message, message.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail(new AgentUpstreamError("workspace routing discovery timed out", "s", "network"));
+    await waitUntil(() => room.reports.some((event) => event.progress?.includes("自动继续")));
+    const invocation: Invocation = {
+      agentId: SELF,
+      id: "trigger",
+      agentName: self.username,
+      status: "running",
+      attempts: 1,
+      messageId: message.id,
+      roomId: message.roomId,
+      irreversibleSideEffect: true,
+    };
+    await room.handlers.onSnapshot({
+      self,
+      latestSeq: message.seq,
+      messages: [message],
+      participants: [self],
+      invocations: [invocation],
+    });
+    await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(responder.calls).toHaveLength(1);
+    expect(room.reports.at(-1)?.irreversibleSideEffect).toBe(true);
+  });
+
+  it.each(["saving", "queued", "dequeued"] as const)(
+    "stops retry on delayed external receipt while %s",
+    async (phase) => {
+      extraTuning = { networkRetryDelaysMs: [phase === "queued" ? 150 : 10] };
+      await startBridge(baseState());
+      const message = chat();
+      room.messages.push(message);
+      room.handlers.onMention(message, message.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const receipt = () =>
+        room.handlers.onSideEffect?.({
+          id: "trigger",
+          agentId: SELF,
+          agentName: self.username,
+          status: "running",
+          attempts: 1,
+          messageId: message.id,
+          roomId: message.roomId,
+          irreversibleSideEffect: true,
+        });
+      const save = store.save.bind(store);
+      let sent = false;
+      vi.spyOn(store, "save").mockImplementation(async (state) => {
+        await save(state);
+        if (
+          !sent &&
+          ((phase === "saving" && !!state.waitingAttempts?.[message.id]) ||
+            (phase === "dequeued" &&
+              !!state.inflight &&
+              room.reports.some((r) => r.progress?.includes("自动继续"))))
+        ) {
+          sent = true;
+          receipt();
+        }
+      });
+      responder.fail(
+        new AgentUpstreamError("workspace routing discovery timed out", "s", "network"),
+      );
+      if (phase === "queued") {
+        await waitUntil(() => room.reports.some((r) => r.progress?.includes("自动继续")));
+        const next = chat();
+        room.messages.push(next);
+        room.handlers.onMention(next, next.seq, false);
+        await waitUntil(() => responder.calls.length === 2);
+        await waitUntil(() =>
+          room.reports.some((r) => r.messageId === message.id && r.progress?.includes("排在手上")),
+        );
+        receipt();
+        responder.finish();
+        await waitUntil(() => room.statuses(next.id).includes("completed"));
+      }
+      await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+      await flush();
+      expect(room.reports.filter((r) => r.status === "uncertain")).toEqual([
+        expect.objectContaining({ messageId: message.id, irreversibleSideEffect: true }),
+      ]);
+      expect(responder.calls).toHaveLength(phase === "queued" ? 2 : 1);
+      expect((await store.load())?.waitingAttempts).toBeUndefined();
+    },
+  );
+
+  it("does not replay an empty reply while any tool lacks an explicit result", async () => {
+    await startBridge(baseState());
+    const message = chat();
+    room.messages.push(message);
+    room.handlers.onMention(message, message.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    const emit = responder.calls[0]!.onTrace!;
+    const step = {
+      kind: "tool",
+      tool: "other",
+      summary: "unknown",
+      startedAt: new Date().toISOString(),
+    } as const;
+    emit({ ...step, id: "1" });
+    emit({ ...step, id: "2", status: "running" });
+    emit({ ...step, id: "2", status: "ok" });
+    responder.finish("  ");
+    await waitUntil(() => room.statuses(message.id).includes("uncertain"));
+    expect(room.reports.at(-1)?.irreversibleSideEffect).toBe(true);
+    expect(responder.calls).toHaveLength(1);
+  });
+
+  it("does not hold a fresh task when a queued retry gets a late receipt during context fetch", async () => {
+    extraTuning = { networkRetryDelaysMs: [150] };
+    await startBridge(baseState());
+    const enqueue = (content: string) => {
+      const m = chat({ content });
+      room.messages.push(m);
+      room.handlers.onMention(m, m.seq, false);
+      return m;
+    };
+    const a = enqueue("@agent-a retry A");
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail(new AgentUpstreamError("workspace routing discovery timed out", "s", "network"));
+    await waitUntil(() => room.reports.some((r) => r.progress?.includes("自动继续")));
+    const b = enqueue("@agent-a hold B");
+    await waitUntil(() => responder.calls.length === 2);
+    await waitUntil(() =>
+      room.reports.some((r) => r.messageId === a.id && r.progress?.includes("排在手上")),
+    );
+    const c = enqueue("@agent-a fresh C");
+    const original = room.fetchMessages.bind(room);
+    let delivered = false;
+    vi.spyOn(room, "fetchMessages").mockImplementation(async (...args) => {
+      if (!delivered && room.statuses(b.id).includes("completed")) {
+        delivered = true;
+        room.handlers.onSideEffect?.({
+          id: "trigger",
+          agentId: SELF,
+          agentName: self.username,
+          roomId: a.roomId,
+          messageId: a.id,
+          status: "running",
+          attempts: 1,
+          irreversibleSideEffect: true,
+        });
+      }
+      return original(...args);
+    });
+    responder.finish("done B");
+    await waitUntil(() => room.statuses(a.id).includes("uncertain"));
+    await waitUntil(() => responder.calls.length === 3);
+    expect(responder.calls[2]!.prompt.split("<trigger_message").at(-1)).toContain("fresh C");
+    expect(room.reports.filter((r) => r.irreversibleSideEffect).map((r) => r.messageId)).toEqual([
+      a.id,
+    ]);
+    responder.finish("done C");
+    await waitUntil(() => room.statuses(c.id).includes("completed"));
+  });
+
+  it("retries a Codex routing timeout twice on the same thread before reporting failure", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    for (let n = 1; n <= 3; n++) {
+      await waitUntil(() => responder.calls.length === n);
+      if (n > 1) expect(responder.calls[n - 1]!.threadId).toBe("routing");
+      responder.fail(
+        new AgentUpstreamError(
+          "failed to run remote compaction task: workspace routing discovery timed out",
+          "routing",
+          "network",
+        ),
+      );
+    }
+    await waitUntil(() => room.statuses(mention.id).includes("failed"));
+    expect(room.reports.at(-1)).toMatchObject({
+      failure: "network",
+      detailText: { key: "bridge.upstreamFailed" },
+    });
+    expect(room.statuses(mention.id)).not.toContain("uncertain");
+  });
+
+  it.each(["group", "mail", "mark", "push", "pending", "server", "generic"] as const)(
+    "holds an interrupted external action for human confirmation (%s)",
+    async (kind) => {
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const input = responder.calls[0]!;
+      const startedAt = new Date().toISOString();
+      if (kind === "server")
+        room.handlers.onSideEffect?.({
+          id: "id",
+          agentId: SELF,
+          agentName: self.username,
+          roomId: mention.roomId,
+          messageId: mention.id,
+          status: "running",
+          attempts: 1,
+          irreversibleSideEffect: true,
+        });
+      else
+        input.onTrace?.({
+          id: "external",
+          kind: "tool",
+          startedAt,
+          status: kind === "pending" ? "running" : "ok",
+          ...(kind === "push"
+            ? { tool: "command" as const, summary: 'git -C "/path with space" push origin main' }
+            : kind === "group"
+              ? {
+                  tool: "collaboration" as const,
+                  name: "hive.hive_message_send",
+                  hiveGroupSend: true as const,
+                }
+              : {
+                  tool: "collaboration" as const,
+                  name:
+                    kind === "pending"
+                      ? "hive.hive_worktree_create"
+                      : kind === "mark"
+                        ? "hive.hive_mail_mark"
+                        : "mcp__hive__hive_mail_send",
+                }),
+        });
+      for (let n = 0; n < 22; n++)
+        input.onTrace?.({
+          id: String(n),
+          kind: "tool",
+          startedAt,
+          tool: "write",
+          summary: "a.ts",
+          status: "ok",
+        });
+      responder.fail(
+        kind === "generic"
+          ? new Error("failed")
+          : new AgentUpstreamError("workspace routing discovery timed out", "s1", "network"),
+      );
+      await waitUntil(() => room.statuses(mention.id).includes("uncertain"));
+      expect(room.reports.at(-1)).toMatchObject({
+        irreversibleSideEffect: true,
+        detailText: { key: "bridge.uncertain" },
+      });
+      expect(room.reports.some((r) => r.progress?.includes("自动继续"))).toBe(false);
+      expect(responder.calls).toHaveLength(1);
+      expect(JSON.stringify(room.traces)).not.toContain("hiveGroupSend");
+    },
+  );
+
   it("continues automatically on the same session after an upstream failure when nothing was changed", async () => {
     await startBridge(baseState());
     const mention = chat();
@@ -5795,6 +6324,7 @@ describe("AgentBridge", () => {
     responder.calls[0]!.onTrace?.({
       id: "r",
       kind: "tool",
+      status: "ok",
       tool: "read",
       summary: "a.ts",
       startedAt: now,
@@ -5802,6 +6332,7 @@ describe("AgentBridge", () => {
     responder.calls[0]!.onTrace?.({
       id: "c",
       kind: "tool",
+      status: "ok",
       tool: "command",
       summary: "git status && ls -la",
       startedAt: now,
@@ -5834,6 +6365,7 @@ describe("AgentBridge", () => {
       responder.calls[0]!.onTrace?.({
         id: "w",
         kind: "tool",
+        status: "ok",
         tool: progress ? "collaboration" : "write",
         ...(progress ? { name: "hive.hive_message_send", hiveProgress: true as const } : {}),
         summary: "src/a.ts",
@@ -5921,6 +6453,7 @@ describe("AgentBridge", () => {
     responder.calls[0]!.onTrace?.({
       id: "w",
       kind: "tool",
+      status: "ok",
       tool: "command",
       name: "command",
       summary: "pnpm install",

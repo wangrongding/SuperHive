@@ -18,6 +18,7 @@ import {
   AgentUpstreamError,
 } from "./responder.js";
 import type { StdioExit, StdioTransport } from "./stdio-transport.js";
+import { isIrreversibleStep, sanitizeTraceStep } from "./trace.js";
 
 const hive = {
   serverUrl: "http://localhost:8787",
@@ -210,6 +211,233 @@ describe("AcpResponder", () => {
     expect(new Set(thinking.map((step) => step.id)).size).toBe(1);
     expect(thinking.at(-1)).toMatchObject({ status: "ok", text: "先读 README，token=***" });
   });
+
+  it.each([
+    ["late kind", { title: "gh pr merge 3" }, { kind: "execute", title: "Shell" }, true],
+    [
+      "late input",
+      { kind: "execute" },
+      { rawInput: { command: "gh pr comment 4 -b private-body" } },
+      true,
+    ],
+    [
+      "argv",
+      {},
+      { rawInput: { command: ["/bin/sh", "-c", "gh issue comment 1 -b private-body"] } },
+      true,
+    ],
+    [
+      "update only",
+      null,
+      { rawInput: { command: "gh pr comment 5 -b private-body" }, title: "Shell" },
+      true,
+    ],
+    ["query", {}, { rawInput: { command: ["gh", "pr", "list", "--search", "deploy"] } }, false],
+  ] as const)(
+    "classifies an ACP command before completion without publishing raw arguments (%s)",
+    async (_name, first, extra, write) => {
+      const { responder } = setup(
+        defaultHandlers({
+          "session/prompt": (message, agent) => {
+            const session = message.params.sessionId;
+            if (first)
+              agent.update(session, {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc",
+                title: "Shell",
+                ...first,
+              });
+            agent.update(session, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc",
+              status: "in_progress",
+              ...extra,
+            });
+            agent.update(session, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc",
+              status: "completed",
+            });
+            agent.update(session, text("done"));
+            agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+          },
+        }),
+      );
+      const steps: TraceStep[] = [];
+      await responder.reply({
+        instructions: "r",
+        prompt: "p",
+        onTrace: (step) => steps.push(step),
+      });
+      const command = steps.find(
+        (step) =>
+          step.status === "running" &&
+          step.tool === "command" &&
+          step.summary === "Shell" &&
+          isIrreversibleStep(step) === write,
+      );
+      expect(command).toBeDefined();
+      expect(isIrreversibleStep(steps.at(-1)!)).toBe(write);
+      expect(JSON.stringify(steps.map(sanitizeTraceStep))).not.toMatch(
+        /private-body|irreversibleCommand/,
+      );
+      await responder.close();
+    },
+  );
+
+  it.each([
+    ["approved", "yes", true],
+    ["declined", "no", false],
+    ["access denied", "no", false],
+    ["cancelled", undefined, false],
+    ["no allow option", undefined, false],
+    ["other session", undefined, false],
+  ] as const)(
+    "tracks only selected permissions for the active call (%s)",
+    async (scenario, choice, write) => {
+      const ask = scenario === "approved" || scenario === "declined";
+      const { responder, agents } = setup(
+        defaultHandlers({
+          "session/prompt": (message, agent) => {
+            const sessionId = message.params.sessionId;
+            agent.emit({
+              id: "request",
+              method: "session/request_permission",
+              params: {
+                sessionId: scenario === "other session" ? "elsewhere" : sessionId,
+                options: [
+                  { kind: "reject_once", optionId: "no" },
+                  ...(scenario === "no allow option"
+                    ? []
+                    : [{ kind: "allow_once", optionId: "yes" }]),
+                ],
+                toolCall: {
+                  toolCallId: "one",
+                  kind: "execute",
+                  title: "Shell",
+                  rawInput: { command: ["gh", "pr", "comment", "2", "-b", "private-body"] },
+                },
+              },
+            });
+            // 先等审批和写前确认，再让另一个调用与本次调用交错结束。
+            setImmediate(() => {
+              for (const toolCallId of ["two", "one"]) {
+                agent.update(sessionId, {
+                  sessionUpdate: "tool_call",
+                  toolCallId,
+                  kind: "execute",
+                  title: "Shell",
+                });
+                agent.update(sessionId, {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId,
+                  status: "completed",
+                });
+              }
+              agent.update(sessionId, text("done"));
+              agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+            });
+          },
+        }),
+        {
+          access: ask ? "workspace" : "full",
+          decidePermission: () =>
+            scenario === "cancelled"
+              ? "cancel"
+              : ask || scenario === "access denied"
+                ? "reject"
+                : "allow",
+        },
+      );
+      const steps: TraceStep[] = [];
+      const approval = vi.fn(async () => scenario === "approved");
+      const confirm = vi.fn(async () => true);
+      await responder.reply({
+        instructions: "r",
+        prompt: "p",
+        requestApproval: approval,
+        confirmSideEffect: confirm,
+        onTrace: (step) => steps.push(step),
+      });
+      expect(approval).toHaveBeenCalledTimes(ask ? 1 : 0);
+      expect(confirm).toHaveBeenCalledTimes(write ? 1 : 0);
+      expect(agents[0]!.responseTo("request")?.result.outcome).toEqual(
+        choice ? { outcome: "selected", optionId: choice } : { outcome: "cancelled" },
+      );
+      expect(steps.filter((s) => s.status === "ok").map(isIrreversibleStep)).toEqual([
+        false,
+        write,
+      ]);
+      expect(steps.some(isIrreversibleStep)).toBe(write);
+      expect(
+        JSON.stringify([steps.map(sanitizeTraceStep), approval.mock.calls, agents[0]!.sent]),
+      ).not.toMatch(/private-body|irreversibleCommand/);
+      await responder.close();
+    },
+  );
+
+  it.each(["saved", "failed", "threw", "absent", "cancelled", "settled", "read"] as const)(
+    "waits for a current write receipt but never delays a query (%s)",
+    async (mode) => {
+      const { responder, agents } = setup(defaultHandlers({ "session/prompt": () => {} }), {
+        access: "full",
+      });
+      const controller = new AbortController();
+      let release!: (ok: boolean) => void;
+      const receipt = new Promise<boolean>((resolve) => (release = resolve));
+      const confirm = vi.fn(async () => {
+        if (mode === "threw") throw new Error("unwritable");
+        return receipt;
+      });
+      const reply = responder.reply({
+        prompt: "test",
+        instructions: "r",
+        signal: controller.signal,
+        ...(mode !== "absent" ? { confirmSideEffect: confirm } : {}),
+      });
+      await flush();
+      const agent = agents[0]!;
+      const prompt = agent.request("session/prompt")!;
+      const sessionId = prompt.params.sessionId;
+      agent.emit({
+        id: "gate",
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          options: [{ kind: "allow_once", optionId: "yes" }],
+          toolCall: {
+            kind: "execute",
+            title: "Search deploy history",
+            rawInput: { command: mode === "read" ? "gh pr list" : "gh pr comment 4 -b fixture" },
+          },
+        },
+      });
+      if (mode === "read") {
+        expect(confirm).not.toHaveBeenCalled();
+        expect(agent.responseTo("gate")?.result.outcome.optionId).toBe("yes");
+      } else if (mode !== "absent") {
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(agent.responseTo("gate")).toBeUndefined();
+      }
+      const finish = () => {
+        agent.update(sessionId, text("done"));
+        agent.emit({ id: prompt.id, result: { stopReason: "end_turn" } });
+      };
+      if (mode === "cancelled") controller.abort();
+      if (mode === "settled") finish();
+      release(mode !== "failed");
+      await flush();
+      expect(agent.responseTo("gate")?.result.outcome).toEqual(
+        mode === "read" || mode === "saved"
+          ? { outcome: "selected", optionId: "yes" }
+          : { outcome: "cancelled" },
+      );
+      if (mode !== "settled") finish();
+      if (mode === "cancelled") await expect(reply).rejects.toThrow();
+      else await reply;
+      await responder.close();
+    },
+  );
 
   it("returns the final answer after tool calls and reports tool progress", async () => {
     const { responder } = setup(
@@ -1290,7 +1518,8 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
         "session/resume": ok({ modes: modes("default") }),
         "session/set_mode": ok({}),
       }),
-      { sessionMode: "default", idleTimeoutMs: 0 },
+      { sessionMode: "default" },
+      { idleTimeoutMs: 0 },
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     expect(agents[0]!.methods()).toEqual([
@@ -1353,8 +1582,8 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
       {
         sessionMeta: { vendor: { modeId: "hive", agents: ["hive"] }, other: 1 },
         systemPromptMeta: (instructions) => ({ vendor: { steering: instructions } }),
-        idleTimeoutMs: 0,
       },
+      { idleTimeoutMs: 0 },
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     const expected = { vendor: { modeId: "hive", agents: ["hive"], steering: "rules" }, other: 1 };

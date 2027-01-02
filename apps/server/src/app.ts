@@ -1,5 +1,6 @@
 import { GithubConnections } from "./github-connections.js";
 import { ActionsWatches } from "./actions-watch.js";
+import { AgentFailover } from "./agent-failover.js";
 import {
   artifactsQuerySchema,
   connectGithubSchema,
@@ -112,6 +113,7 @@ import {
   type Invocation,
   type InvocationBlockReason,
   type Participant,
+  type LocalAgentAccess,
   type RoomSummary,
   type Schedule,
   type SearchMember,
@@ -177,7 +179,7 @@ import {
 } from "./hive-mcp.js";
 import { pickInbox } from "./inbox.js";
 import { mailNoticeNote, readMessageContent } from "./message-content.js";
-import { gitBranch } from "./git-branch.js";
+import { gitBranch, handoffBranch } from "./git-branch.js";
 import {
   WorktreeManager,
   worktreeGit,
@@ -4239,7 +4241,153 @@ async function configureApp(
     });
   }
 
-  function emitInvocation(invocation: Invocation): Invocation {
+  // 以实际派发时的本机 Bridge、权限和默认目录为准。缺少派发证据（包括旧端和重启前的执行）交人。
+  const dispatches = new Map<
+    string,
+    {
+      attempt: number;
+      launchId: string;
+      agentId: string;
+      workspace: string;
+      roomWorkspace: string | undefined;
+      branch: string | undefined;
+      access: LocalAgentAccess;
+      inboxSeq?: number;
+    }
+  >();
+  function verifiedDirectory(expected: string, cwd: string): boolean {
+    try {
+      return (
+        path.isAbsolute(cwd) &&
+        userFs.realpathSync.native(expected) === cwd &&
+        userFs.statSync(cwd).isDirectory()
+      );
+    } catch {
+      return false;
+    }
+  }
+  function rememberDispatch(item: Invocation, connection: Connection) {
+    if (
+      !localAgents ||
+      item.requesterType !== "human" ||
+      item.parentInvocationId ||
+      item.resolution
+    )
+      return;
+    const previous = dispatches.get(item.id);
+    if (previous && previous.attempt === item.attempts) return;
+    dispatches.delete(item.id);
+    const member = connection.participant;
+    const launchId = connection.localLaunchId;
+    if (
+      !member ||
+      !launchId ||
+      !member.provider ||
+      !connection.workspace?.cwd ||
+      !connection.features?.includes(AGENT_FEATURES.failover) ||
+      !connection.local ||
+      connection.tunnel ||
+      connection.principal?.kind !== "admin"
+    )
+      return;
+    const agentId = database.matchLocalLaunch(member.username, member.provider, launchId);
+    if (!agentId || agentId !== database.getParticipantManagedAgentId(item.agentId)) return;
+    const agent = database.getLocalAgent(agentId);
+    if (!agent) return;
+    const workspace = connection.workspace.cwd;
+    const roomWorkspace = database.getRoom(item.roomId)?.workspace;
+    const expected = roomWorkspace ?? agent.cwd ?? workspace;
+    if (connection.workspace.note || !verifiedDirectory(expected, workspace)) return;
+    const branch = handoffBranch(workspace);
+    if (branch === null) return;
+    dispatches.set(item.id, {
+      attempt: item.attempts,
+      launchId,
+      agentId,
+      workspace,
+      roomWorkspace,
+      access: agent.access,
+      branch,
+    });
+  }
+
+  const failover = new AgentFailover(database, {
+    clock,
+    guest: (member) => !!guestSessionOf(member),
+    local: () => localAgents?.list() ?? [],
+    connected: (member, sessionId, workspace) => {
+      const target = onlineAgent(member.roomId, member.username);
+      return !!(
+        target?.local &&
+        !target.tunnel &&
+        target.principal?.kind === "admin" &&
+        target.localLaunchId &&
+        target.workspace?.cwd === workspace &&
+        !target.workspace?.note &&
+        member.provider &&
+        target.socket.readyState === target.socket.OPEN &&
+        target.features?.includes(AGENT_FEATURES.failover) &&
+        (!sessionId || target.features.includes(AGENT_FEATURES.roomSessions)) &&
+        database.matchLocalLaunch(member.username, member.provider, target.localLaunchId) ===
+          database.getParticipantManagedAgentId(member.id)
+      );
+    },
+    workspace: (item) => {
+      const origin = dispatches.get(item.id);
+      if (
+        !origin ||
+        item.attempts !== origin.attempt ||
+        origin.agentId !== database.getParticipantManagedAgentId(item.agentId) ||
+        origin.access !== database.getLocalAgent(origin.agentId)?.access ||
+        origin.roomWorkspace !== database.getRoom(item.roomId)?.workspace
+      )
+        return;
+      const live = onlineAgent(item.roomId, item.agentName);
+      if (
+        live &&
+        (live.localLaunchId !== origin.launchId ||
+          !live.features?.includes(AGENT_FEATURES.failover))
+      )
+        return;
+      const { workspace, branch } = origin;
+      if (
+        database
+          .connection()
+          .prepare("SELECT 1 FROM managed_worktree_bindings WHERE invocation_id = ?")
+          .get(item.id) ||
+        !verifiedDirectory(origin.roomWorkspace ?? workspace, workspace) ||
+        handoffBranch(workspace) !== branch
+      )
+        return;
+      return { workspace, branch };
+    },
+  });
+
+  // 只有明确的失败出口才能交接。补账、重发终态、人工停止和仍有进程在跑的超时不触发。
+  function emitInvocation(invocation: Invocation, settledFailure = false): Invocation {
+    let transfer: ReturnType<AgentFailover["claim"]>;
+    // Bridge 在工具结束前退出时可能没有终态标记。保留待核对状态，避免后续成功任务将其收起。
+    const steps = settledFailure ? [...(traces.get(invocation.id)?.steps.values() ?? [])] : [];
+    if (
+      !invocation.irreversibleSideEffect &&
+      steps.some((step) => step.kind === "tool" && step.status !== "ok" && step.status !== "error")
+    )
+      invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
+    if (
+      settledFailure &&
+      localAgents &&
+      !shuttingDown &&
+      ![...approvals.values()].some((p) => p.invocationId === invocation.id)
+    ) {
+      try {
+        transfer = failover.claim(invocation, steps);
+        if (transfer) invocation = transfer.resolved;
+      } catch (error) {
+        app.log.warn({ err: error, invocationId: invocation.id }, "agent failover failed");
+      }
+    }
+    if (isTerminal(invocation) || invocation.status === "timed_out" || invocation.resolution)
+      dispatches.delete(invocation.id);
     broadcastAll({ type: "invocation.updated", invocation });
     endTrace(invocation);
     // 这一轮结束了：它还在等的权限申请作废
@@ -4250,7 +4398,20 @@ async function configureApp(
       }
     }
     // 这个 Agent 在房间里正常完成了一次任务：它更早留下的异常多半已经过时，自动收起
-    if (invocation.status === "completed") afterEmit(() => supersedeStale(invocation.roomId));
+    if (invocation.status === "completed") {
+      if (localAgents) failover.succeeded(invocation);
+      afterEmit(() => supersedeStale(invocation.roomId));
+    }
+    if (transfer) {
+      const { agent, notice, queued, message } = transfer;
+      if (invocation.status === "timed_out") {
+        const previous = onlineAgent(invocation.roomId, invocation.agentName);
+        if (previous) send(previous.socket, { type: "agent.cancel", messageId: message.id });
+      }
+      publishMessage(agent, notice);
+      emitInvocation(queued);
+      deliverMention(message, agent);
+    }
     // 任务结果和需要人处理的状态推到房主的 IM（失败、被拦下这些往往没有对应的聊天消息）
     imHub.onInvocationUpdated(invocation);
     scheduleKeepAwake();
@@ -4361,7 +4522,11 @@ async function configureApp(
   }
 
   // 调用者一律取自在线连接，不能从面板参数指定成员、组别或房间。
-  function pluginActor(member: Participant, principal: Principal): PluginActor {
+  function pluginActor(
+    member: Participant,
+    principal: Principal,
+    mode?: LocalAgentAccess,
+  ): PluginActor {
     const agent = member.type === "agent";
     const guest = principal.kind === "guest" ? principal.rooms.get(member.roomId) : undefined;
     const current = database.getParticipant(member.id);
@@ -4375,10 +4540,7 @@ async function configureApp(
       member: current,
       identity: guest ? "guest:" + guest.session.id : member.id,
       group: guest ? (agent ? "guestAgent" : "guest") : agent ? "agent" : "owner",
-      readOnly:
-        agent &&
-        !guest &&
-        localAgents?.list().find((a) => a.name === member.username)?.access === "read-only",
+      readOnly: agent && !guest && mode === "read-only",
     };
   }
 
@@ -4501,7 +4663,7 @@ async function configureApp(
   }
 
   function isTerminal(invocation: Invocation): boolean {
-    return TERMINAL_INVOCATION_STATUSES.includes(invocation.status);
+    return TERMINAL_INVOCATION_STATUSES.includes(invocation.status) || !!invocation.failoverTo;
   }
 
   function deliverMention(
@@ -4538,11 +4700,16 @@ async function configureApp(
       );
       return;
     }
+    const handoff = invocation && failover.handoff(invocation);
+    if (handoff && (!target.localLaunchId || !target.features?.includes(AGENT_FEATURES.failover)))
+      return;
+    if (invocation) rememberDispatch(invocation, target);
     const laneKey = invocation?.laneKey;
     const lead = invocation?.lead ?? legacyLeadDispatch(message, agent);
     send(target.socket, {
       type: "agent.mentioned",
       message,
+      ...(handoff ? { failover: handoff } : {}),
       ...(invocation ? { attempt: invocation.attempts } : {}),
       ...(laneKey ? { laneKey } : {}),
       latestSeq: database.latestSeq(message.roomId),
@@ -4783,7 +4950,7 @@ async function configureApp(
     if (!reply.parentMessageId) return true;
     const invocation = database.getInvocationFor(reply.parentMessageId, agent.id);
     if (!invocation) return true;
-    if (invocation.status === "cancelled") return false;
+    if (invocation.status === "cancelled" || invocation.failoverTo) return false;
     if (options.inferredParent) return invocation.status !== "cancelling";
     if (isTerminal(invocation)) return true;
     // 提过问的调用等人回答才算结束；这一轮的回复只记下来，不把它推进到完成
@@ -6115,7 +6282,7 @@ async function configureApp(
     draft: MailDraft,
     sessionScope?: string,
   ): Promise<{ questionMessageId: string; expiresAt: string }> {
-    const { parent } = mailTask(agent, sessionScope);
+    const { parent, invocation } = mailTask(agent, sessionScope);
     for (const [field, value] of [
       [serverText("mail.field.to"), [...draft.to, ...(draft.cc ?? [])].join(" ")],
       [serverText("mail.field.subject"), draft.subject],
@@ -6128,6 +6295,7 @@ async function configureApp(
         );
       }
     }
+    markExternalAction(invocation);
     // 回复哪封：先读出原邮件的主题写进申请里，id 不对当场报错；主题没有「Re:」就补上，批准时看到的就是发出去的
     const original = draft.replyTo ? await mailHub.read(mailbox, { id: draft.replyTo }) : undefined;
     if (original) draft = { ...draft, subject: replySubject(draft.subject) };
@@ -6300,6 +6468,8 @@ async function configureApp(
       Boolean,
     ).length;
     if (picked !== 1) throw new HiveError("MAIL_MARK_PICK", serverText("error.mail.markPick"));
+    // 包括整箱、批量和撤销审批。在第一次异步查询前就标记，避免断流时再建一张卡。
+    markExternalAction(invocation);
     const direct = async (plan: Parameters<typeof mailHub.mark>[1], action: string) => {
       const result = await mailHub.mark(mailbox, { ...plan, agent: agent.username });
       mailAudit(action, mailbox, result, { agent: agent.username, approval: "direct" });
@@ -7047,13 +7217,38 @@ async function configureApp(
     }
   }
 
-  function localWorktreeAgent(agent: Participant, local: boolean, write: boolean): string {
+  /** 在写入、投递或审批前保护整个执行批次，即使运行时未提供工具记录。 */
+  function markExternalAction(invocation: Invocation): void {
+    for (const item of turnOf(invocation)) {
+      if (!item.irreversibleSideEffect)
+        emitInvocation(database.updateInvocation(item.id, { irreversibleSideEffect: true }));
+    }
+  }
+
+  // 本机权限与任务权限取较小者。并发会话按当前批次取，无法确定批次时保守检查正在执行的全部调用。
+  function effectiveAccess(agent: Participant, batch?: Invocation[]): LocalAgentAccess | undefined {
+    let mode = localAgents?.list().find((a) => a.name === agent.username)?.access;
+    if (!mode || mode === "read-only") return mode;
+    for (const item of batch?.length ? batch : database.listExecutingInvocations(agent.id)) {
+      const limit = failover.handoff(item)?.access;
+      if (limit === "read-only") return limit;
+      if (limit === "workspace") mode = limit;
+    }
+    return mode;
+  }
+
+  function localWorktreeAgent(
+    agent: Participant,
+    local: boolean,
+    write: boolean,
+    mode?: LocalAgentAccess,
+  ): string {
     const configured = localAgents?.list().find((item) => item.name === agent.username);
     if (
       !local ||
       guestSessionOf(agent) ||
       !configured ||
-      (write && configured.access === "read-only")
+      (write && (!mode || mode === "read-only" || configured.access === "read-only"))
     ) {
       throw new HiveError("WORKTREE_LOCAL_ONLY", serverText("error.worktree.localOnly"));
     }
@@ -8264,13 +8459,26 @@ async function configureApp(
       invocation.status === "cancelled" ||
       // 旧版按转交深度拦下的（hop_limit）也能直接重试：深度上限已经取消，重试不会再被拦
       invocation.status === "blocked";
-    if (!retryable) {
+    if (!retryable || invocation.failoverTo) {
       throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.invocation.notRetryable"));
     }
     const agent = database.getParticipant(invocation.agentId);
     if (!message || message.deletedAt || !agent || agent.roomBlocked) {
       throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.invocation.triggerGone"));
     }
+    const target = onlineAgent(agent.roomId, agent.username);
+    if (
+      target &&
+      failover.handoff(invocation) &&
+      !failover.canReconnect(
+        agent.roomId,
+        agent.username,
+        database.getParticipantManagedAgentId(agent.id),
+        target.features,
+        invocation.id,
+      )
+    )
+      throw new HiveError("INVOCATION_NOT_RETRYABLE", serverText("error.failover.required"));
     emitInvocation(
       resetForRedelivery(
         invocation,
@@ -8536,17 +8744,20 @@ async function configureApp(
       }
       invocation = database.createInvocation({ message, agent, status: "queued" }).invocation;
     }
+    if (
+      report.irreversibleSideEffect &&
+      !invocation.irreversibleSideEffect &&
+      !isTerminal(invocation)
+    )
+      invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
     // 检出后断线时，带轮次的终态补报也能还原实际版本。
     if (report.gitHead && !invocation.gitHead && report.gitHead === invocation.gitHandoff?.sha) {
       invocation = database.updateInvocation(invocation.id, { gitHead: report.gitHead });
       emitInvocation(invocation);
     }
     if (report.contextSeq !== undefined) {
-      inboxCursors.set(
-        agent.id,
-        Math.max(inboxCursors.get(agent.id, invocation.sessionId) ?? 0, report.contextSeq),
-        invocation.sessionId,
-      );
+      const inbox = inboxFor(agent.id, invocation.sessionId, invocation);
+      inbox.set(Math.max(inbox.get() ?? 0, report.contextSeq));
     }
     // 用量先记账，与调用后续状态如何落定无关：迟到或已停止的回合同样花了钱
     if (report.usage) {
@@ -8613,8 +8824,18 @@ async function configureApp(
       );
       return;
     }
+    // 终态写入会清理待发提问和停止标记，先检查本轮能否交接。
+    const canTransfer =
+      (report.status === "failed" || report.status === "uncertain") &&
+      !invocation.resolution &&
+      invocation.status !== "waiting_human" &&
+      invocation.status !== "cancelling" &&
+      !invocation.detailText?.key.startsWith("invocation.stopUnconfirmed") &&
+      (report.attempt !== undefined || invocation.attempts === 1) &&
+      !database.questionStopped(invocation) &&
+      !database.deferredQuestion(invocation);
     if (report.status === "uncertain") {
-      if (isTerminal(invocation)) return;
+      if (isTerminal(invocation) || invocation.resolution?.kind === "dismissed") return;
       // 停止中收到结果未知：Agent 这边的回合已经结束（Claude 只能确认主进程停了），不再占着「停止中」
       // 等 10 分钟超时；改为结果未知，照样不允许直接重试，要人核对后再决定
       const stopping = invocation.status === "cancelling";
@@ -8632,8 +8853,10 @@ async function configureApp(
                 },
               )
             : (reportDetail(report) ?? serverText("invocation.unknownNoReplay")),
+          failure: report.failure,
           progress: null,
         }),
+        canTransfer && report.settled === true,
       );
       if (recalled) {
         for (const dismissed of database.dismissInvocations(
@@ -8647,10 +8870,22 @@ async function configureApp(
       return;
     }
     if (report.status === "running") {
-      if (isTerminal(invocation)) return;
+      if (isTerminal(invocation) || invocation.finishedAt) return;
       // 人已收起的结果未知：不让迟到的进度、或 Agent 中断后自动恢复把它冲回执行中（最终结果照常落定）。
       // Server 自己标的「已被取代」（之后的任务做完了）不算：Agent 报了进度就说明它还在做，照常改回执行中
       if (invocation.status === "timed_out" && invocation.resolution?.kind === "dismissed") return;
+      // 恢复执行会清除自动收起记录，必须在同一条 UPDATE 中保存首帧的写入保护。
+      // 恢复帧只能加保护，后续同轮确认只读才可解除。旧版不带轮次的普通心跳照常处理。
+      const pending = report.pendingSideEffect;
+      if (pending !== undefined && report.attempt !== invocation.attempts) return;
+      const resuming =
+        invocation.status === "timed_out" && invocation.resolution?.kind === "superseded";
+      const observation = {
+        runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+        ...(pending !== undefined && (!invocation.resolution || (resuming && pending))
+          ? { pendingSideEffect: pending }
+          : {}),
+      };
       // Agent 收到停止，但这一轮还在处理同轮其它没停的消息（比如只撤回了其中一条）：这一轮没停下，
       // 不能一直显示「停止中」，如实改回执行中并写明原因；这一轮结束时 Agent 再把这条报成已停止
       if (invocation.status === "cancelling" && report.stopDeferred) {
@@ -8658,31 +8893,42 @@ async function configureApp(
           database.updateInvocation(invocation.id, {
             status: "running",
             detail: reportDetail(report) ?? serverText("bridge.stopDeferred"),
-            runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+            ...observation,
           }),
         );
         return;
       }
       // 停止未确认前、或提问后等人回答期间的进度和心跳只更新运行观测，不把调用冲回 running
       if (invocation.status === "cancelling" || invocation.status === "waiting_human") {
-        emitInvocation(
-          database.updateInvocation(invocation.id, {
-            runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
-          }),
-        );
+        emitInvocation(database.updateInvocation(invocation.id, observation));
         return;
       }
-      emitInvocation(
-        database.updateInvocation(invocation.id, {
-          status: "running",
-          receivedAt: invocation.receivedAt ?? now,
-          startedAt: invocation.startedAt ?? now,
-          progress: report.progress ?? invocation.progressText ?? invocation.progress ?? null,
-          runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
-          detail: reportDetail(report) ?? null,
-          failure: report.failure,
-        }),
-      );
+      const running = database.updateInvocation(invocation.id, {
+        status: "running",
+        receivedAt: invocation.receivedAt ?? now,
+        startedAt: invocation.startedAt ?? now,
+        progress: report.progress ?? invocation.progressText ?? invocation.progress ?? null,
+        ...observation,
+        detail: reportDetail(report) ?? null,
+        failure: report.failure,
+      });
+      // updateInvocation 返回 SQLite 回读值。不能把旧轮、已转交或未实际存下的标记确认为成功。
+      if (
+        report.sideEffectId &&
+        report.attempt === running.attempts &&
+        running.status === "running" &&
+        !running.failoverTo &&
+        (report.irreversibleSideEffect
+          ? running.irreversibleSideEffect
+          : report.pendingSideEffect && running.pendingSideEffect)
+      )
+        send(socket, {
+          type: "invocation.report-ack",
+          messageId: running.messageId,
+          attempt: running.attempts,
+          sideEffectId: report.sideEffectId,
+        });
+      emitInvocation(running);
       return;
     }
     if (isTerminal(invocation)) return;
@@ -8731,6 +8977,7 @@ async function configureApp(
             serverText("bridge.worktreeCleaned", { path: cleaned.path }),
           )
         : finished,
+      canTransfer && finished.status === "failed",
     );
   }
 
@@ -8823,7 +9070,16 @@ async function configureApp(
     }
     supersedeStale();
     for (const invocation of database.listStaleInvocations(options.now?.() ?? Date.now())) {
-      if (invocation.status === "running") {
+      const online = onlineAgent(invocation.roomId, invocation.agentName);
+      if (invocation.status === "queued" && !online) {
+        if (
+          sweptAt < staleGraceUntil ||
+          clock() - Date.parse(invocation.updatedAt) < LIMITS.invocationStaleMs ||
+          !failover.lostQueue(invocation)
+        )
+          continue;
+      }
+      if (invocation.status === "running" || invocation.receivedAt) {
         if (sweptAt < staleGraceUntil) continue;
         emitInvocation(
           database.updateInvocation(invocation.id, {
@@ -8832,16 +9088,14 @@ async function configureApp(
               minutes: Math.round(LIMITS.invocationStaleMs / 60_000),
             }),
           }),
+          !online,
         );
         continue;
       }
-      // 只有 Agent 在线却迟迟不确认才算异常；离线时排队等待它上线是正常的
-      if (!onlineAgent(invocation.roomId, invocation.agentName)) continue;
-      // 从没确认收到 = 一定还没开工，重新派发是安全的：先补发一次（连接抖动、事件丢失都能接上），
-      // 补发后仍不确认才判为结果未知
+      // 未回执也可能已经开工。先向同一 Bridge 补发一次，仍在线则只请求停止，不能并行换人。
       const message = database.getMessage(invocation.messageId);
       const agent = database.getParticipant(invocation.agentId);
-      if (invocation.detailText?.key !== "invocation.redelivered" && message && agent) {
+      if (online && invocation.detailText?.key !== "invocation.redelivered" && message && agent) {
         emitInvocation(
           database.updateInvocation(invocation.id, {
             detail: serverText("invocation.redelivered"),
@@ -8855,7 +9109,9 @@ async function configureApp(
           status: "timed_out",
           detail: serverText("invocation.unacknowledged"),
         }),
+        !online,
       );
+      if (online) send(online.socket, { type: "agent.cancel", messageId: invocation.messageId });
     }
   }
 
@@ -8863,17 +9119,32 @@ async function configureApp(
    * Hive MCP 是无状态的，未读游标按 Agent 身份落库：放内存的话服务一重启就丢，
    * 下次调用会把游标重置到最新，重启前后那段消息 Agent 就再也收不到了
    */
-  const inboxCursors = {
-    get: (agentId: string, sessionId?: string) => database.getInboxCursor(agentId, sessionId),
-    set: (agentId: string, seq: number, sessionId?: string) =>
-      database.setInboxCursor(agentId, seq, sessionId),
-  };
+  function inboxFor(agentId: string, sessionId?: string, task?: Invocation) {
+    // 临时接力的未读进度只随本次派发存在。重连丢失派发记录时也不要写常规会话。
+    if (task && failover.handoff(task)) {
+      const dispatch: { inboxSeq?: number } = dispatches.get(task.id) ?? {};
+      return {
+        get: () => dispatch.inboxSeq,
+        set: (seq: number) => {
+          dispatch.inboxSeq = seq;
+        },
+      };
+    }
+    return {
+      get: () => database.getInboxCursor(agentId, sessionId),
+      set: (seq: number) => database.setInboxCursor(agentId, seq, sessionId),
+    };
+  }
 
-  function takeInbox(agent: Participant, sessionId?: string): InboxDigest | undefined {
+  function takeInbox(
+    agent: Participant,
+    sessionId: string | undefined,
+    inbox: ReturnType<typeof inboxFor>,
+  ): InboxDigest | undefined {
     const scope = sessionId ?? "main";
-    const cursor = inboxCursors.get(agent.id, sessionId);
+    const cursor = inbox.get();
     if (cursor === undefined) {
-      inboxCursors.set(agent.id, database.latestSeq(agent.roomId, scope), sessionId);
+      inbox.set(database.latestSeq(agent.roomId, scope));
       return undefined;
     }
     const fresh = database
@@ -8886,12 +9157,12 @@ async function configureApp(
       .filter((message) => !message.deletedAt && message.senderId !== agent.id);
     const latest = database.latestSeq(agent.roomId, scope);
     if (fresh.length === 0) {
-      inboxCursors.set(agent.id, Math.max(cursor, latest), sessionId);
+      inbox.set(Math.max(cursor, latest));
       return undefined;
     }
     // 飞书群刷屏时不让闲聊挤掉 @ 了它的消息：不是闲聊的先列，闲聊只附最近几条
     const picked = pickInbox(fresh)!;
-    inboxCursors.set(agent.id, picked.cursorSeq, sessionId);
+    inbox.set(picked.cursorSeq);
     const name = agent.username.toLocaleLowerCase();
     return {
       messages: picked.messages.map((message) => {
@@ -9018,6 +9289,7 @@ async function configureApp(
       const receiver = onlineAgent(requester.roomId, target.username);
       if (
         !parent ||
+        (parentInvocation && effectiveAccess(requester, [parentInvocation]) === "read-only") ||
         sender?.participant?.id !== requester.id ||
         sender.gitProject !== project ||
         receiver?.participant?.id !== target.id ||
@@ -11664,7 +11936,7 @@ async function configureApp(
         !isLocalNetwork(request.raw).local ||
         guestSessionOf(participant) ||
         !configured ||
-        configured.access === "read-only"
+        (configured.access === "read-only" && messageIds.length !== 1)
       ) {
         reply
           .code(403)
@@ -11678,9 +11950,18 @@ async function configureApp(
         sessionScope: string;
         ancestorIds: string[];
         earlierIds: string[];
+        failover: boolean;
       }> = [];
       for (const messageId of messageIds) {
         const invocation = database.getInvocationFor(messageId, participant.id);
+        const transfer = invocation && failover.handoff(invocation);
+        // 原生只读 Bridge 仅能核实自己接力调用的默认目录，不能查询或沿用任何任务目录。
+        if (configured.access === "read-only" && !transfer) {
+          reply
+            .code(403)
+            .send({ error: "Writable local agent required", code: "LOCAL_AGENT_REQUIRED" });
+          return undefined;
+        }
         // 结果未知（timed_out）还没人收起时，Agent 可能仍在做：比如等模型服务恢复后接着做，
         // 迟到的进度和结果照常落定，这一轮的任务目录也要照常能复核；人收起后才不再替它选目录。
         // 同房间这个 Agent 后来的任务做完时，Server 会自己把结果未知标成「已被取代」：那只是猜它不做了，
@@ -11690,7 +11971,7 @@ async function configureApp(
         // 这时仍按这个 Agent 自己的调用照常回目录，不能因为其中一条已结束就让整轮变成结果未知
         const closed =
           invocation?.status === "timed_out"
-            ? invocation.resolution?.kind === "dismissed"
+            ? invocation.resolution?.kind === "dismissed" || invocation.failoverTo
             : Boolean(invocation?.resolution);
         if (
           !invocation ||
@@ -11702,6 +11983,19 @@ async function configureApp(
           reply.code(409).send({ error: "An active task is required" });
           return undefined;
         }
+        if (
+          transfer &&
+          (!transfer.workspace ||
+            !verifiedDirectory(
+              database.getRoom(invocation.roomId)?.workspace ?? transfer.workspace,
+              transfer.workspace,
+            ) ||
+            handoffBranch(transfer.workspace) !== transfer.branch)
+        ) {
+          reply.code(409).send({ error: "Handoff workspace changed" });
+          return undefined;
+        }
+        if (configured.access === "read-only" || transfer?.access === "read-only") continue;
         const ancestors = database.invocationAncestors(invocation.id);
         // 别的房间替房主转来的任务也算房主的：照样能建任务线（hive_worktree_create 用同一套判断）
         const { requester: owner } = chainOwner([invocation, ...ancestors]);
@@ -11713,6 +12007,7 @@ async function configureApp(
           tasks.push({
             messageId,
             invocationId: invocation.id,
+            failover: !!transfer,
             ownerName: worktreeOwner(invocation, participant, owner).username,
             sessionScope: invocation.sessionId ?? "main",
             ancestorIds: [...work],
@@ -11824,6 +12119,7 @@ async function configureApp(
         ? turnsBySession.get(requestedScope)
         : connection?.turn;
     const batch = executingBatch(participant, requestedScope);
+    const mode = effectiveAccess(participant, batch);
     const trigger = batch && inferExecutingParent(participant, batch);
     const isCurrentTurn = () => {
       if (onlineAgent(participant.roomId, participant.username) !== connection) return false;
@@ -11862,11 +12158,15 @@ async function configureApp(
       request.headers["x-hive-tools"] !== "compact"
         ? github.inRoom(participant.roomId).map((grant) => grant.repository)
         : [];
+    const inbox = inboxFor(participant.id, sessionId, batch?.[0]);
     const mcpServer = createHiveMcpServer({
       compact: request.headers["x-hive-tools"] === "compact",
       roomId: participant.roomId,
       username: participant.username,
       isCurrentTurn,
+      beforeWrite: () => {
+        if (batch?.[0]) markExternalAction(batch[0]);
+      },
       turnRejectionReason: () =>
         !requestedScope && connection?.turnsBySession && connection.turnsBySession.size > 1
           ? zhText(serverText("error.mcp.sessionHeaderRequired"))
@@ -11965,9 +12265,7 @@ async function configureApp(
         )
           throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
         // 发进群：先核对是房主本人发起的任务、房间有现在能发的群，不行就整条都不发（房间里也不出现）
-        const requester = toImGroup
-          ? imGroupPostTask(participant, requestedScope).requester
-          : undefined;
+        const post = toImGroup ? imGroupPostTask(participant, requestedScope) : undefined;
         if (toImGroup) imHub.checkGroupPost(participant.roomId);
         // 重试同一条（同一个 clientMessageId）直接用已发的那条，不再复制附件
         const sent = database.findMessageByClientId(participant.id, input.clientMessageId);
@@ -11989,6 +12287,9 @@ async function configureApp(
           : undefined;
         if (!isCurrentTurn())
           throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
+        // 普通公开消息也可能唤醒其他成员。仅进度更新不触发新任务。
+        if (post) markExternalAction(post.invocation);
+        else if (!progress && batch?.[0]) markExternalAction(batch[0]);
         let message: ChatMessage;
         if (sent) message = sent;
         else if (progress) message = sendProgress(participant, input, requestedScope, forward);
@@ -12008,10 +12309,10 @@ async function configureApp(
             { inferredParent: Boolean(parent), forward },
           ).message;
         }
-        if (!requester) return { message };
+        if (!post) return { message };
         const imGroups = await imHub.postToGroups(message, {
           agent: participant.username,
-          requester: requester.username,
+          requester: post.requester.username,
         });
         return { message, imGroups };
       },
@@ -12031,7 +12332,7 @@ async function configureApp(
                   !ensureActive(connection)
                 )
                   throw new PluginDataError("PERMISSION_DENIED", "Online room agent required");
-                return pluginActor(participant, principal);
+                return pluginActor(participant, principal, mode);
               },
             },
           }
@@ -12085,7 +12386,12 @@ async function configureApp(
         return { entry: result.entry, changed: result.changed };
       },
       createWorktree: async (input) => {
-        const workspace = localWorktreeAgent(participant, isLocalNetwork(request.raw).local, true);
+        const workspace = localWorktreeAgent(
+          participant,
+          isLocalNetwork(request.raw).local,
+          true,
+          mode,
+        );
         const { invocation, requester } = ownerTask(
           participant,
           serverText("action.worktree"),
@@ -12093,16 +12399,14 @@ async function configureApp(
           requestedScope,
         );
         const handoff = worktreeRuntimeAgents.has(participant.id);
-        if (
-          !handoff &&
-          localAgents!.list().find((item) => item.name === participant.username)!.access ===
-            "workspace"
-        )
+        if (!handoff && mode === "workspace")
           throw new HiveError(
             "WORKTREE_RUNTIME_REQUIRED",
             serverText("error.worktree.runtimeRequired"),
           );
         const ids = (batch ?? []).map((item) => item.id);
+        // 已建目录有幂等绑定。旧端无自动接力能力，保留它对已绑定目录的继续和收起语义。
+        if (connection?.features?.includes(AGENT_FEATURES.failover)) markExternalAction(invocation);
         const created = await worktrees.create(
           workspace,
           participant,
@@ -12110,7 +12414,7 @@ async function configureApp(
           worktreeOwner(invocation, participant, requester).username,
           ids,
           input,
-          scope,
+          failover.handoff(invocation) ? null : scope,
         );
         return {
           ...created,
@@ -12123,7 +12427,12 @@ async function configureApp(
       listWorktrees: () =>
         worktrees.list(localWorktreeAgent(participant, isLocalNetwork(request.raw).local, false)),
       removeWorktree: (input) => {
-        const workspace = localWorktreeAgent(participant, isLocalNetwork(request.raw).local, true);
+        const workspace = localWorktreeAgent(
+          participant,
+          isLocalNetwork(request.raw).local,
+          true,
+          mode,
+        );
         const { requester, guest } = ownerTask(
           participant,
           serverText("action.worktree"),
@@ -12144,13 +12453,8 @@ async function configureApp(
         }
         return worktrees.remove(workspace, input);
       },
-      takeInbox: () => takeInbox(participant, sessionId),
-      markRead: (seq) =>
-        inboxCursors.set(
-          participant.id,
-          Math.max(inboxCursors.get(participant.id, sessionId) ?? 0, seq),
-          sessionId,
-        ),
+      takeInbox: () => takeInbox(participant, sessionId, inbox),
+      markRead: (seq) => inbox.set(Math.max(inbox.get() ?? 0, seq)),
       invoke: (input) => invokeOnce(participant, input, requestedScope),
       askHuman: (input) => askHuman(participant, input, requestedScope),
       withdrawQuestion: (input) => withdrawQuestion(participant, input, sessionId),
@@ -13672,6 +13976,23 @@ async function configureApp(
           if (message && legacyLeadDispatch(message, participant)) invocation.lead = true;
         }
       }
+      if (
+        agent &&
+        connection.localLaunchId &&
+        connection.features?.includes(AGENT_FEATURES.failover)
+      ) {
+        for (const item of invocations) {
+          if (
+            item.messageRecalled ||
+            item.resolution ||
+            !["queued", "running", "timed_out"].includes(item.status)
+          )
+            continue;
+          if (item.status === "queued" && !item.receivedAt) rememberDispatch(item, connection);
+          const handoff = failover.handoff(item);
+          if (handoff) item.failover = handoff;
+        }
+      }
       // 访客看不了工作区时，成员里 Agent 的工作目录不给（mac-book #1782）
       const visible = hidesWorkspace(connection.principal, roomId)
         ? participantWithoutWorkspace
@@ -13708,6 +14029,7 @@ async function configureApp(
           "approval-context",
           "usage-ack",
           "report-ack",
+          "side-effect-ack",
           "git-handoff",
           COMPACT_TOOLS_FEATURE,
           "session",
@@ -14038,6 +14360,18 @@ async function configureApp(
             event.localLaunchId
               ? database.matchLocalLaunch(event.username, event.provider, event.localLaunchId)
               : undefined;
+          if (
+            event.participantType === "agent" &&
+            !failover.canReconnect(event.roomId, event.username, managedAgentId, event.features)
+          ) {
+            send(socket, {
+              type: "error",
+              code: "FAILOVER_REQUIRED",
+              ...wsText(serverText("error.failover.required")),
+            });
+            socket.close(1008, "Verified local Bridge required");
+            return;
+          }
           const participant =
             existingParticipant ??
             database.upsertParticipant({
@@ -14678,8 +15012,9 @@ async function configureApp(
         if (participant.type === "agent" && event.requireActiveParent && event.parentMessageId) {
           const invocation = database.getInvocationFor(event.parentMessageId, participant.id);
           if (
-            event.parentAttempt !== undefined &&
-            event.parentAttempt !== (invocation?.attempts ?? 1)
+            invocation?.failoverTo ||
+            (event.parentAttempt !== undefined &&
+              event.parentAttempt !== (invocation?.attempts ?? 1))
           )
             throw new HiveError("REPLY_SUPERSEDED", serverText("error.message.replySuperseded"));
           if (invocation?.status === "cancelling" || invocation?.status === "cancelled")

@@ -40,6 +40,9 @@ export const BRIDGE_TEXTS = {
   "bridge.stopDeferred":
     "已请求停止，但同一轮还在处理其它没停的消息，这一轮会继续；这条不再回复，这一轮结束后标为已停止",
   "bridge.noReply": "无需回复",
+  "bridge.failoverAccess": "接班运行时无法限制到原任务权限",
+  "bridge.failoverWorkspace": "无法确认原任务工作目录",
+  "bridge.externalCheck": "这轮涉及对外操作，请先核对是否已经生效。",
   "bridge.uncertain":
     "这一轮没做完就停了：{reason} 停下前可能已经执行过工具（改文件、跑命令等），所以没有自动重跑。点「继续」会接着原会话，先核对已做的再往下做；不需要了点「忽略」。",
   "bridge.offline": "Agent 已下线，本轮被中断；可在界面中重试",

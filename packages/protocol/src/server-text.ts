@@ -866,6 +866,21 @@ export const serverTexts = {
   "topic.started": { zh: "{name} 开启了新话题", en: "{name} started a new topic" },
 
   /* ---------- 房间提示 ---------- */
+  "error.failover.required": {
+    zh: "有待接手的任务，请用原本机 Agent 更新 Bridge 并确认权限后重连。",
+    en: "A handoff is pending. Reconnect the original local agent with an updated Bridge and the required permissions.",
+  },
+  "notice.failover": {
+    zh: "#{seq} {from} 因{reason}中断，已自动转交 {to} 接手（{hop}/2）。",
+    en: "#{seq} {from} stopped due to {reason}. {to} has taken over automatically ({hop}/2).",
+  },
+  "failover.network": { zh: "网络异常", en: "a network error" },
+  "failover.quota": { zh: "额度不足", en: "insufficient quota" },
+  "failover.auth": { zh: "认证失败", en: "an authentication error" },
+  "failover.model": { zh: "模型不可用", en: "an unavailable model" },
+  "failover.timeout": { zh: "超时或离线", en: "a timeout or disconnection" },
+  "failover.provider": { zh: "模型服务异常", en: "a model service error" },
+  "failover.failed": { zh: "执行失败", en: "an execution error" },
   "notice.leadAuto": {
     zh: "{name} 自动成为这个房间的主 Agent：没有 @ 任何人的消息交给它接话。要换人，点底部状态栏的主 Agent 切换。",
     en: "{name} is now this room's lead agent automatically: messages that don't @ anyone go to it. To change it, click the lead agent in the bottom status bar.",
@@ -1008,6 +1023,18 @@ export const serverTexts = {
     en: "Stop requested, but this turn is still handling other messages that weren't stopped, so it keeps running; this one won't get a reply and will be marked stopped when the turn ends",
   },
   "bridge.noReply": { zh: "无需回复", en: "No reply needed" },
+  "bridge.failoverAccess": {
+    zh: "接班运行时无法限制到原任务权限",
+    en: "The replacement runtime cannot enforce the original task permissions",
+  },
+  "bridge.failoverWorkspace": {
+    zh: "无法确认原任务工作目录",
+    en: "The original task directory could not be verified",
+  },
+  "bridge.externalCheck": {
+    zh: "这轮涉及对外操作，请先核对是否已经生效。",
+    en: "Check whether the external action already took effect before continuing.",
+  },
   "bridge.uncertain": {
     zh: "这一轮没做完就停了：{reason} 停下前可能已经执行过工具（改文件、跑命令等），所以没有自动重跑。点「继续」会接着原会话，先核对已做的再往下做；不需要了点「忽略」。",
     en: "This turn stopped before finishing: {reason} It may already have run tools (edited files, run commands), so it wasn't rerun automatically. Continue picks up the same session, checks what was done, then carries on; Dismiss if it's no longer needed.",

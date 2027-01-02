@@ -598,6 +598,69 @@ describe("RoomClient reports", () => {
     expect(saved.usage.model).toHaveLength(121);
   });
 
+  it.each(["confirmed", "aborted", "offline", "unsupported", "timeout"])(
+    "keeps write receipts separate from terminal reports (%s)",
+    async (mode) => {
+      server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+      const { port } = server.address() as AddressInfo;
+      const controller = new AbortController();
+      const terminalAck = vi.fn();
+      const joined = vi.fn();
+      const received: string[] = [];
+      server.on("connection", (peer) => {
+        const send = (event: object) => peer.send(JSON.stringify(event));
+        peer.on("message", (raw) => {
+          const event = JSON.parse(raw.toString());
+          if (event.type === "participant.join")
+            send({
+              type: "room.snapshot",
+              self: { id: "me" },
+              messages: [],
+              participants: [],
+              invocations: [],
+              features: mode === "unsupported" ? ["report-ack"] : ["report-ack", "side-effect-ack"],
+            });
+          if (event.type !== "invocation.report" || !event.sideEffectId) return;
+          const { messageId, attempt, sideEffectId } = event;
+          received.push(sideEffectId);
+          const ack = { type: "invocation.report-ack", messageId, attempt, sideEffectId };
+          send({ ...ack, attempt: 1 });
+          send({ ...ack, messageId: "other" });
+          send({ ...ack, sideEffectId: "unrelated" });
+          if (mode === "offline") peer.close();
+          if (mode === "aborted") controller.abort();
+          if (mode === "confirmed") send(ack);
+        });
+      });
+      client = new RoomClient(
+        {
+          serverUrl: `http://127.0.0.1:${port}`,
+          roomId: "general",
+          username: "a",
+          token: "t",
+          requestTimeoutMs: mode === "timeout" ? 150 : 2000,
+        },
+        { onSnapshot: joined, onMention: vi.fn(), onReportAck: terminalAck, onError: vi.fn() },
+      );
+      client.start();
+      await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+      const receipt = client.confirmSideEffect(
+        "task",
+        2,
+        { pendingSideEffect: true },
+        controller.signal,
+      );
+      client.report({ status: "cancelled", messageId: "task", attempt: 2 });
+      expect(await receipt).toBe(mode === "confirmed");
+      expect(received).toHaveLength(mode === "unsupported" ? 0 : 1);
+      expect(client.undeliveredReports()).toMatchObject([
+        { messageId: "task", status: "cancelled" },
+      ]);
+      expect(terminalAck).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps an OPEN socket's terminal report through usage and stale acknowledgements until its own retry is confirmed", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

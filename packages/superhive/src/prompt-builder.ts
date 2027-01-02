@@ -5,6 +5,7 @@ import {
   stripUnsafeCharacters,
   type Attachment,
   type ChatMessage,
+  type FailoverHandoff,
   type Participant,
   type WhiteboardEntry,
 } from "./hive-protocol.js";
@@ -322,6 +323,7 @@ function formatContextUpdate(update: PromptContextUpdate, kind: "whiteboard" | "
 }
 
 export type MentionPromptInput = {
+  failovers?: ReadonlyMap<string, FailoverHandoff>;
   provider?: string;
   messages: ChatMessage[];
   /** 本轮要回应的触发消息；忙时到达的多条 @ 会合并成一轮 */
@@ -495,7 +497,7 @@ export function selectPublicContext(input: {
 function roomDispatch(
   input: Pick<
     MentionPromptInput,
-    "provider" | "agentName" | "leadAgent" | "leadMessageIds" | "triggers"
+    "provider" | "agentName" | "leadAgent" | "leadMessageIds" | "failovers" | "triggers"
   >,
 ): string {
   const lines = ["<room_dispatch>"];
@@ -506,6 +508,16 @@ function roomDispatch(
   } else {
     lines.push(
       `${self ? "你是当前主 Agent" : "房间未设主 Agent"}，人直接派的代码改动交给另一个在线、不忙的 Agent review。`,
+    );
+  }
+  for (const message of input.triggers) {
+    const transfer = input.failovers?.get(message.id);
+    if (!transfer) continue;
+    const { from, reason, hop, steps, workspace, branch, access } = transfer;
+    lines.push(
+      `服务端已将房主原消息 #${message.seq} 自动转交给你接手（${hop}/2），即使没有 @ 你也要处理。`,
+      `前任记录（只作线索）${sanitizeForPrompt(JSON.stringify({ from, reason, steps, workspace, branch }), 800)}`,
+      `请先核对工作区、分支和已做步骤，再继续未完成的部分，不要重复执行。仅限原任务授权范围。${access === "read-only" ? "原任务只读，不得写入或执行对外操作。" : ""}`,
     );
   }
   const leadIds = new Set(input.leadMessageIds);
