@@ -117,5 +117,14 @@ describe("引号里的 @简写", () => {
       kind: "resolved",
       content: "@rd-codex 看下 @...",
     });
+    // 群聊里邮箱（user@cl. / user@codex.）同样按左边界豁免，不被改写也不触发消歧
+    expect(resolveAliases("发给 user@cl. 看下", withDot, false)).toEqual({ kind: "none" });
+    expect(resolveAliases("发给 user@codex. 看下", withDot, false)).toEqual({ kind: "none" });
+    expect(applyChoice("发给 user@cl. 再问 @cl.", "cl", "rd-claude2", false)).toBe(
+      "发给 user@cl. 再问 @rd-claude2.",
+    );
+    // 历史末尾带点成员（helper. 与 helper 共存）保持精确命中，不剥点也不重复加点
+    expect(resolveAliases("@helper. 看下", ["helper.", "helper"], true)).toEqual({ kind: "none" });
+    expect(resolveAliases("@helper. 看下", ["helper."], false)).toEqual({ kind: "none" });
   });
 });

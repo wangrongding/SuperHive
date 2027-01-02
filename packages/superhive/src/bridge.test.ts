@@ -107,4 +107,24 @@ describe("shouldProcessMention", () => {
     expect(hasAgentMessage([message({ senderId: "self" })], "self")).toBe(true);
     expect(hasAgentMessage([message({ senderId: "another-agent" })], "self")).toBe(false);
   });
+
+  it("distinguishes legacy trailing-dot usernames from coexisting dotless usernames", () => {
+    const legacyMsg = message({ content: "@worker. please review", mentions: ["worker."] });
+    expect(
+      shouldProcessMention({
+        message: legacyMsg,
+        username: "worker.",
+        ownParticipantId: "dot-id",
+        processedMessageIds: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldProcessMention({
+        message: legacyMsg,
+        username: "worker",
+        ownParticipantId: "plain-id",
+        processedMessageIds: [],
+      }),
+    ).toBe(false);
+  });
 });

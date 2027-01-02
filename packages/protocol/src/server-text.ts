@@ -2418,8 +2418,8 @@ export const serverTexts = {
     en: "Agent names can only contain letters, numbers, dots, underscores, and hyphens, and cannot end with a period.",
   },
   "error.name.format": {
-    zh: "名字只能包含字母、数字、点、下划线和连字符。",
-    en: "Names can only contain letters, numbers, dots, underscores, and hyphens.",
+    zh: "名字只能包含字母、数字、点、下划线和连字符，且不能以句点结尾。",
+    en: "Names can only contain letters, numbers, dots, underscores, and hyphens, and cannot end with a period.",
   },
   "error.name.online": {
     zh: "这个名字已经在房间里在线了。",

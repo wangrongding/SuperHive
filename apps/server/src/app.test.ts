@@ -6253,6 +6253,143 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       real.type === "message.created" ? real.message.id : "",
     ]);
   });
+
+  it("历史末尾带点成员（worker. 与 worker 共存）重连、聊天与显式委派都精确命中 worker.，新建带点名被拒绝", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-legacy-dot-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    try {
+      // 模拟旧版数据库里已存在 worker. 与 worker 两个成员
+      const seed = new HiveDatabase(dbPath);
+      const legacyDot = seed.upsertParticipant({
+        roomId: "general",
+        username: "worker.",
+        type: "agent",
+      });
+      seed.upsertParticipant({ roomId: "general", username: "worker", type: "agent" });
+      seed.close();
+
+      const { app, port, join } = await startRoom(undefined, undefined, false, {
+        databasePath: dbPath,
+      });
+      const { peer: alice } = await join("Alice", "human");
+      const { peer: planner } = await join("planner", "agent");
+      // 历史成员 worker. 允许重连并保留原 ID
+      const { peer: workerDot, snapshot: dotSnap } = await join("worker.", "agent");
+      expect(dotSnap.type === "room.snapshot" && dotSnap.self.id).toBe(legacyDot.id);
+      const { peer: workerPlain } = await join("worker", "agent");
+
+      // 新建末尾带点 Agent 和人类都被 WS participant.join 拒绝
+      for (const participantType of ["agent", "human"] as const) {
+        const rejected = await TestPeer.connect(`ws://127.0.0.1:${port}/ws`);
+        peers.push(rejected);
+        rejected.send({
+          type: "participant.join",
+          username: `new-${participantType}.`,
+          participantType,
+          roomId: "general",
+          token: "test-token",
+        });
+        const err = await rejected.next((event) => event.type === "error");
+        expect(err).toMatchObject({ type: "error", code: "INVALID_NAME" });
+      }
+
+      // 邀请兑换新建访客 Guest. 被 400 拒绝
+      const inviteRes = await app.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: { Authorization: "Bearer test-token" },
+        payload: { expiresInMinutes: 60 },
+      });
+      expect(inviteRes.statusCode).toBe(201);
+      const { token: inviteToken } = inviteRes.json() as { token: string };
+      const redeemRes = await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: inviteToken, username: "Guest." },
+      });
+      expect(redeemRes.statusCode).toBe(400);
+      expect(redeemRes.json()).toMatchObject({ code: "INVALID_NAME" });
+
+      // 房间聊天：@worker. 和 Thanks @worker.. 都精确命中 worker.，不唤醒 worker
+      alice.send({
+        type: "message.send",
+        clientMessageId: "dot-chat-1",
+        content: "@worker. Please review",
+      });
+      const dotMsg = await alice.next(
+        (event) =>
+          event.type === "message.created" && event.message.content === "@worker. Please review",
+      );
+      expect(dotMsg.type === "message.created" && dotMsg.message.mentions).toEqual(["worker."]);
+      await workerDot.next(
+        (event) =>
+          event.type === "agent.mentioned" && event.message.content === "@worker. Please review",
+      );
+
+      alice.send({
+        type: "message.send",
+        clientMessageId: "dot-chat-2",
+        content: "Thanks @worker..",
+      });
+      const dotMsg2 = await alice.next(
+        (event) => event.type === "message.created" && event.message.content === "Thanks @worker..",
+      );
+      expect(dotMsg2.type === "message.created" && dotMsg2.message.mentions).toEqual(["worker."]);
+      await workerDot.next(
+        (event) => event.type === "agent.mentioned" && event.message.content === "Thanks @worker..",
+      );
+
+      // 显式 hive_invoke 委派给 worker.：成功且仅唤醒 worker.，绝不误派给 worker
+      alice.send({ type: "message.send", clientMessageId: "dot-plan", content: "@planner 派活" });
+      const planMention = await planner.next((event) => event.type === "agent.mentioned");
+      const planTrigger = planMention.type === "agent.mentioned" ? planMention.message : undefined;
+      planner.send({ type: "invocation.report", messageId: planTrigger!.id, status: "running" });
+      await alice.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === planTrigger!.id &&
+          event.invocation.status === "running",
+      );
+      const plannerMcp = mcpClient(port, "planner");
+      await plannerMcp.connect();
+      try {
+        const delegated = await plannerMcp.client.callTool({
+          name: "hive_invoke",
+          arguments: {
+            agent: "worker.",
+            task: "check legacy target",
+            clientMessageId: "del-dot-1",
+          },
+        });
+        expect(delegated.isError).not.toBe(true);
+        const delMention = await workerDot.next(
+          (event) =>
+            event.type === "agent.mentioned" &&
+            event.message.content.includes("check legacy target"),
+        );
+        expect(delMention.type === "agent.mentioned" && delMention.message.mentions).toEqual([
+          "worker.",
+        ]);
+      } finally {
+        await plannerMcp.client.close();
+      }
+
+      // 核对权威服务端调用表：所有调用都只落在 worker.，worker 一条都没有
+      const invRes = await app.inject({
+        method: "GET",
+        url: "/api/invocations",
+        headers: { Authorization: "Bearer test-token" },
+      });
+      const allInvocations = (invRes.json() as { invocations: Invocation[] }).invocations;
+      expect(allInvocations.some((inv) => inv.agentName === "worker.")).toBe(true);
+      expect(allInvocations.some((inv) => inv.agentName === "worker")).toBe(false);
+      void workerPlain;
+    } finally {
+      await closeApp?.();
+      closeApp = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("网页安全响应头", () => {

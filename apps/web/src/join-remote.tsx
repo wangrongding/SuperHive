@@ -185,7 +185,7 @@ function DialogFrame({
 
 /** 不沿用本机 Agent，直接用某个运行时（只读） */
 const RUNTIME_PREFIX = "runtime:";
-const AGENT_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+const AGENT_NAME = /^(?=.{1,32}$)[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u;
 
 function useAgentChoices(local: LocalAgentsState, active = true): SelectOption[] {
   const options = useMemo<SelectOption[]>(() => {
@@ -229,7 +229,8 @@ function defaultAgentName(choice: string, local: LocalAgentsState, owner: string
   const fit = (value: string) =>
     Array.from(value.replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^-+|-+$/g, ""))
       .slice(0, 32)
-      .join("");
+      .join("")
+      .replace(/\.+$/, "");
   if (choice.startsWith(RUNTIME_PREFIX)) {
     const runtime = choice.slice(RUNTIME_PREFIX.length);
     return fit(owner ? `${owner}-${runtime}` : runtime);
@@ -326,7 +327,7 @@ function joinErrorText(error: DesktopJoinError, host: string, username: string):
     case "USERNAME_TAKEN":
       return t("{0} 这个名字在对方房间里已经有人用了，换一个吧。", { 0: username });
     case "INVALID_NAME":
-      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。");
     case "INVITE_EXPIRED":
       return t("这个邀请已经过期，请向对方要一个新的。");
     case "INVITE_REVOKED":
@@ -363,7 +364,7 @@ function agentErrorText(error: DesktopJoinError): string {
     case "USERNAME_TAKEN":
       return t("这个名字在对方房间里已经有人用了，换一个再试。");
     case "INVALID_NAME":
-      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。");
     case "UNSUPPORTED":
       return t("对方的 Hive 版本较旧，进房间后用「带入我的 Agent」。");
     case "GUEST_ONLY":
@@ -471,6 +472,7 @@ function PasteDialog({
    * 点了「改名」、名字不合规、对方说名字被占了才展开输入框
    */
   const [editingName, setEditingName] = useState(false);
+  const nameEndsWithDot = name.trim().endsWith(".");
   const nameReady = AGENT_NAME.test(name.trim()) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
   const focusName = useRef(false);
@@ -565,10 +567,16 @@ function PasteDialog({
   const join = async () => {
     if (!roomTarget || !joiner || !view) return;
     const username = name.trim();
+    if (asksName && !AGENT_NAME.test(username)) {
+      setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"));
+      return;
+    }
     const withAgent = bring && canBring && Boolean(selected);
     const agentLabel = effectiveAgentName.trim();
     if (withAgent && !AGENT_NAME.test(agentLabel)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       return;
     }
     const raw = await joiner.join({
@@ -632,7 +640,9 @@ function PasteDialog({
     if (!joiner || !view) return;
     const agentLabel = effectiveAgentName.trim();
     if (!AGENT_NAME.test(agentLabel)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       return;
     }
     const result = sanitizeJoinResult(
@@ -756,7 +766,7 @@ function PasteDialog({
     ? false
     : identity?.kind === "invite" && identity.state !== "valid"
       ? true
-      : loginUnusable || (asksName && (!name.trim() || nameIsGuest));
+      : loginUnusable || (asksName && (!name.trim() || nameIsGuest || nameEndsWithDot));
   const primaryLabel = busy
     ? t("正在加入…")
     : storageFailed
@@ -836,6 +846,7 @@ function PasteDialog({
                     ref={nameRef}
                     value={name}
                     maxLength={32}
+                    invalid={nameEndsWithDot}
                     autoComplete="nickname"
                     spellCheck={false}
                     placeholder={t("例如 alice")}
@@ -846,6 +857,11 @@ function PasteDialog({
                       setError(undefined);
                     }}
                   />
+                  {nameEndsWithDot && (
+                    <span className="room-dialog-error" role="alert">
+                      {t("名字不能以句点 . 结尾。")}
+                    </span>
+                  )}
                   <small>
                     {ownerLogin
                       ? guestName
@@ -1266,7 +1282,9 @@ function BringAgentDialog({
     if (!ready || !remote?.join) return;
     const agentName = name.trim();
     if (!AGENT_NAME.test(agentName)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       nameRef.current?.focus();
       return;
     }

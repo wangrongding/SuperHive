@@ -229,6 +229,7 @@ export function Composer({
     !dragActive &&
     !steerTargets.length &&
     voicePhase === "idle";
+  const { participantNames } = composer;
   const plainComposerInput = (
     <>
       <div
@@ -237,7 +238,7 @@ export function Composer({
         aria-hidden="true"
         hidden={composerPreview}
       >
-        {highlightDraft(draft).map((segment, index) =>
+        {highlightDraft(draft, participantNames).map((segment, index) =>
           segment.kind === "mention" ? (
             <mark key={index}>{segment.text}</mark>
           ) : segment.kind ? (
@@ -277,12 +278,8 @@ export function Composer({
           updateMentionContext(event.currentTarget.value, event.currentTarget.selectionStart);
         }}
         onSelect={(event) => {
-          // 粘贴触发的延迟选区事件可能和 Esc 同批到达，不能把刚关闭的候选再打开。
-          if (
-            studio &&
-            event.nativeEvent instanceof KeyboardEvent &&
-            event.nativeEvent.key === "Escape"
-          )
+          // 粘贴或插入触发的延迟选区事件可能和 Esc 同批到达，不能把刚关闭的候选再打开。
+          if (event.nativeEvent instanceof KeyboardEvent && event.nativeEvent.key === "Escape")
             return;
           // 翻到的旧消息以 @某人 结尾时不弹成员列表，否则方向键会被列表接走
           if (!composingRef.current && event.currentTarget.value !== browsingHistoryRef.current) {
@@ -553,7 +550,7 @@ export function Composer({
               >
                 {draft.trim() ? (
                   <div className="message-body">
-                    <MessageMarkdown content={draft} />
+                    <MessageMarkdown content={draft} mentionNames={participantNames} />
                   </div>
                 ) : (
                   <p className="composer-preview-empty">{t("还没有内容")}</p>
@@ -565,6 +562,7 @@ export function Composer({
             <Suspense fallback={plainComposerInput}>
               <RichComposer
                 value={draft}
+                mentionNames={participantNames}
                 onChange={(value) => setDraft(value)}
                 onMentionContext={(value, context) => {
                   // 翻到的旧消息以 @某人 结尾时不弹成员列表，否则方向键会被列表接走

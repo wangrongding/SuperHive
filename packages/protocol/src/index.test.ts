@@ -12,6 +12,7 @@ import {
   maskQuotedText,
   matchMentions,
   matchMentionTokens,
+  nearbyKnockNameSchema,
   parseMentions,
   stripTrailingMentionDots,
   stripUnsafeCharacters,
@@ -327,6 +328,21 @@ describe("mentions", () => {
     ]);
     expect(matchMentionTokens("`@codex.`")).toEqual([{ index: 1, length: 6, username: "codex" }]);
 
+    // 历史已存成员名以点结尾（worker. 与 worker 共存）时按已知成员最长匹配，不剥点误派给 worker
+    expect(parseMentions("@worker. Please review", ["worker.", "worker"])).toEqual(["worker."]);
+    expect(parseMentions("Thanks @worker..", ["worker.", "worker"])).toEqual(["worker."]);
+    expect(parseMentions("@worker Please review", ["worker.", "worker"])).toEqual(["worker"]);
+    expect(parseMentions("Thanks @codex.", ["worker.", "worker"])).toEqual(["codex"]);
+    expect(matchMentions("Thanks @worker..", ["worker.", "worker"])).toEqual([
+      { index: 7, length: 8, username: "worker." },
+    ]);
+    expect(isMentioned("@worker. Please review", "worker.")).toBe(true);
+    expect(isMentioned("Thanks @worker..", "worker.")).toBe(true);
+    expect(isMentioned("@worker. Please review", "worker", ["worker."])).toBe(false);
+    // 裸点名即使传进 knownNames 也不当合法历史成员
+    expect(parseMentions("just @. and @...", ["."])).toEqual([]);
+    expect(isMentioned("just @.", ".", ["."])).toBe(false);
+
     // 代码、引号、引用块与邮箱里的带句点提及照样忽略
     expect(parseMentions("`@codex.` 「@claude...」\n> @gpt-5.5.\n\na@codex. x.y@codex.")).toEqual(
       [],
@@ -341,6 +357,9 @@ describe("mentions", () => {
     expect(localAgentNameSchema.safeParse("gpt-5.5.").success).toBe(false);
     expect(localAgentNameSchema.safeParse(".").success).toBe(false);
     expect(localAgentNameSchema.safeParse("...").success).toBe(false);
+    expect(nearbyKnockNameSchema.safeParse("alice").success).toBe(true);
+    expect(nearbyKnockNameSchema.safeParse("alice.").success).toBe(false);
+    expect(nearbyKnockNameSchema.safeParse(".").success).toBe(false);
     // 历史已存记录（localAgentSchema）仍能正常读取，避免卡住旧房间数据
     expect(
       localAgentSchema.safeParse({

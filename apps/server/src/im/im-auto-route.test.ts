@@ -143,6 +143,21 @@ describe("开头写明去处", () => {
     expect(parseDirective("@claude2. 看下", ROOMS, "build")).toEqual({ kind: "none" });
     expect(parseDirective("@. 不是指令", ROOMS, "build")).toEqual({ kind: "none" });
     expect(parseDirective("@... 也不是", ROOMS, "build")).toEqual({ kind: "none" });
+    // 超长 65 字符词（codex + 59 个点 + x）半角和全角都不截断成 codex 错投到 zwork
+    const overlong = `codex${".".repeat(59)}x`;
+    expect(parseDirective(`@${overlong} 看下`, ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective(`＠${overlong} 看下`, ROOMS, "build")).toEqual({ kind: "none" });
+    // 历史末尾带点成员优先按完整名字跨房路由，不误判成当前房间的无点同名成员
+    const dotRooms: RouteRoom[] = [
+      { id: "general", name: "general", agents: ["worker"] },
+      { id: "zwork", name: "zwork", agents: ["worker."] },
+    ];
+    expect(parseDirective("@worker. 看下", dotRooms, "general")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "worker.",
+      content: "@worker. 看下",
+    });
   });
 
   it("没写去处", () => {

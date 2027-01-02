@@ -4202,28 +4202,62 @@ export function stripTrailingMentionDots(token: string): string {
   return token.replace(/\.+$/, "");
 }
 
+function normalizeKnownDotNames(knownNames?: Iterable<string>): Set<string> | undefined {
+  if (!knownNames) return undefined;
+  let set: Set<string> | undefined;
+  for (const name of knownNames) {
+    if (name.endsWith(".") && stripTrailingMentionDots(name).length > 0) {
+      set ??= new Set();
+      set.add(name.toLocaleLowerCase());
+    }
+  }
+  return set;
+}
+
+/**
+ * 剥离 @token 末尾的句点；若房间里真实存在以句点结尾的历史成员名（如 worker.），
+ * 按最长匹配优先保留该历史成员名（如 @worker. → worker.、@worker.. → worker.），
+ * 避免历史带点成员被误派给不带点的同名成员。
+ */
+export function resolveMentionToken(token: string, knownDotNames?: ReadonlySet<string>): string {
+  if (knownDotNames && knownDotNames.size > 0 && token.endsWith(".")) {
+    let candidate = token;
+    while (candidate.endsWith(".")) {
+      if (
+        candidate.length <= MENTION_MAX_LENGTH &&
+        knownDotNames.has(candidate.toLocaleLowerCase())
+      ) {
+        return candidate;
+      }
+      candidate = candidate.slice(0, -1);
+    }
+  }
+  return stripTrailingMentionDots(token);
+}
+
 /**
  * 在已经遮掉代码/引号/引用行的文本里找出所有合法 @提及 的位置与用户名。
- * 先按完整字符段匹配、再剥掉末尾句点、最后检查长度 1..32：
+ * 先按完整字符段匹配、再结合已知历史带点成员剥掉末尾句点、最后检查长度 1..32：
  * 既能让 32 字用户名紧跟句点（@<32字>.）正常命中，也不会把超长词（如 @<31字>.b）截断成误提及。
  */
-export function matchMentionTokens(masked: string): MentionMatch[] {
+export function matchMentionTokens(masked: string, knownNames?: Iterable<string>): MentionMatch[] {
+  const knownDotNames = normalizeKnownDotNames(knownNames);
   const matches: MentionMatch[] = [];
   for (const match of masked.matchAll(mentionTokenPattern)) {
-    const username = stripTrailingMentionDots(match[1]!);
+    const username = resolveMentionToken(match[1]!, knownDotNames);
     if (!username || username.length > MENTION_MAX_LENGTH) continue;
     matches.push({ index: match.index, length: 1 + username.length, username });
   }
   return matches;
 }
 
-export function matchMentions(content: string): MentionMatch[] {
-  return matchMentionTokens(maskNonMentionText(content));
+export function matchMentions(content: string, knownNames?: Iterable<string>): MentionMatch[] {
+  return matchMentionTokens(maskNonMentionText(content), knownNames);
 }
 
-export function parseMentions(content: string): string[] {
+export function parseMentions(content: string, knownNames?: Iterable<string>): string[] {
   const mentions = new Map<string, string>();
-  for (const { username } of matchMentions(content)) {
+  for (const { username } of matchMentions(content, knownNames)) {
     const key = username.toLocaleLowerCase();
     if (!mentions.has(key)) {
       mentions.set(key, username);
@@ -4232,9 +4266,16 @@ export function parseMentions(content: string): string[] {
   return [...mentions.values()];
 }
 
-export function isMentioned(content: string, username: string): boolean {
+export function isMentioned(
+  content: string,
+  username: string,
+  knownNames?: Iterable<string>,
+): boolean {
   const normalized = username.toLocaleLowerCase();
-  return parseMentions(content).some((mention) => mention.toLocaleLowerCase() === normalized);
+  const known = knownNames ? [...knownNames, username] : [username];
+  return parseMentions(content, known).some(
+    (mention) => mention.toLocaleLowerCase() === normalized,
+  );
 }
 
 /**

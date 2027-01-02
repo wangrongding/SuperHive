@@ -2171,4 +2171,14 @@ describe("飞书私聊免切房间", () => {
       expect.objectContaining({ id: "zdocs" }),
     );
   });
+
+  it("私聊开头 65 字符超长词（半角和全角）不截断成 @codex 错投到其他房间", async () => {
+    const { fake, db, posted } = await setup({ cards: true });
+    const overlong = `codex${".".repeat(59)}x`;
+    fake.emit({ text: `@${overlong} 看下` });
+    await posted("general", `@${overlong} 看下`);
+    fake.emit({ text: `＠${overlong} 看下` });
+    await posted("general", `@${overlong} 看下`);
+    expect(db.getMessages("zwork")).toHaveLength(0);
+  });
 });

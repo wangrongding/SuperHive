@@ -421,10 +421,16 @@ export function useComposer({
 
   // 有附件在上传或上传失败时不能发：失败的要先重试或移除，避免悄悄丢掉
   const attachmentsBlocking = attachmentQueue.uploading || attachmentQueue.failed;
+  const participantNames = useMemo(
+    () => participants.map((participant) => participant.username),
+    [participants],
+  );
   // 草稿里 @ 到的、正在这个房间执行任务、支持引导的 Agent：可以直接「引导」
   const steerTargets = (() => {
     if (answerId) return [];
-    const named = new Set(parseMentions(draft).map((name) => name.toLocaleLowerCase()));
+    const named = new Set(
+      parseMentions(draft, participantNames).map((name) => name.toLocaleLowerCase()),
+    );
     if (named.size === 0) return [];
     const running = new Set(
       [...invocations.values()]
@@ -875,7 +881,7 @@ export function useComposer({
       selection: options.selection,
       excerpt: options.excerpt,
     });
-    const next = insertQuote(draft, block, options.mention);
+    const next = insertQuote(draft, block, options.mention, participantNames);
     browsingHistoryRef.current = undefined;
     setDraft(next.value);
     setQuoting({ messageId: message.id, seq: message.seq, roomId: message.roomId });
@@ -888,7 +894,7 @@ export function useComposer({
 
   function appendMention(usernameToMention: string) {
     // 已经 @ 过就不再重复追加，只把焦点放回输入框
-    if (draftMentions(draft, usernameToMention)) {
+    if (draftMentions(draft, usernameToMention, participantNames)) {
       setMentionContext(undefined);
       window.requestAnimationFrame(() => textareaRef.current?.focus());
       return;
@@ -950,6 +956,7 @@ export function useComposer({
     addAttachments,
     openFilePicker,
     mentionSuggestions,
+    participantNames,
     draftTooLong,
     steerTargets,
     canSend,

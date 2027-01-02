@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkBreaks from "remark-breaks";
@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import { maskQuotePairs, matchMentionTokens } from "./mention-mask";
-import { MessageMention } from "./message-mention";
+import { MentionMembers, MessageMention } from "./message-mention";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
 import { ExternalImage, useRemoteContent } from "./remote-content";
 import { Checkbox } from "./checkbox";
@@ -22,8 +22,12 @@ interface MdNode {
 }
 
 /** masked 是 text 等长遮掉引号片段后的样子：只在没遮掉的地方找 @（与服务端同规则，不含句末句点） */
-function splitMentionNodes(text: string, masked: string): MdNode[] | null {
-  const matches = matchMentionTokens(masked);
+function splitMentionNodes(
+  text: string,
+  masked: string,
+  knownNames?: readonly string[],
+): MdNode[] | null {
+  const matches = matchMentionTokens(masked, knownNames);
   if (matches.length === 0) {
     return null;
   }
@@ -82,7 +86,11 @@ function quoteMasks(block: MdNode): Map<MdNode, string> {
  * 和服务端一样只高亮真的 @：代码（不是文字节点）、链接里的跳过，引用块是转述别人的话、整块跳过，
  * 引号里举例的不高亮（规则见 mention-mask）
  */
-function visitMentions(node: MdNode, masks?: Map<MdNode, string>): void {
+function visitMentions(
+  node: MdNode,
+  masks?: Map<MdNode, string>,
+  knownNames?: readonly string[],
+): void {
   if (
     !node.children ||
     node.type === "link" ||
@@ -96,14 +104,18 @@ function visitMentions(node: MdNode, masks?: Map<MdNode, string>): void {
   let changed = false;
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
-      const replaced = splitMentionNodes(child.value, blockMasks?.get(child) ?? child.value);
+      const replaced = splitMentionNodes(
+        child.value,
+        blockMasks?.get(child) ?? child.value,
+        knownNames,
+      );
       if (replaced) {
         nextChildren.push(...replaced);
         changed = true;
         continue;
       }
     }
-    visitMentions(child, blockMasks);
+    visitMentions(child, blockMasks, knownNames);
     nextChildren.push(child);
   }
   if (changed) {
@@ -154,8 +166,8 @@ function remarkCjkAutolinks() {
 }
 
 // 将文本节点中的 @提及 渲染为 <mark>，跳过代码、链接、引用块和引号里举例的
-function remarkMentionHighlights() {
-  return (tree: MdNode) => visitMentions(tree);
+function remarkMentionHighlights(knownNames?: readonly string[]) {
+  return (tree: MdNode) => visitMentions(tree, undefined, knownNames);
 }
 
 type HastNode = NonNullable<ExtraProps["node"]>;
@@ -286,6 +298,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   content,
   inert = false,
   deferImages = false,
+  mentionNames,
   onLocateMessage,
 }: {
   content: string;
@@ -293,20 +306,47 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   inert?: boolean;
   /** 预览输出时也要点一下才请求外链图片。 */
   deferImages?: boolean;
+  /** 可选已知成员名（无 MentionMembers 上下文时，如输入框预览，用于保留历史带点成员名） */
+  mentionNames?: readonly string[];
   onLocateMessage?: (target: { messageId: string; messageSeq: number }) => void;
 }) {
   // 别人的房间：外链图片点了才加载（见 remote-content.tsx）
   const remote = useRemoteContent();
+  const members = useContext(MentionMembers);
+  const dotNames = useMemo(() => {
+    const names: string[] = [];
+    if (members) {
+      for (const key of members.keys()) {
+        if (key.endsWith(".")) names.push(key);
+      }
+    }
+    if (mentionNames) {
+      for (const name of mentionNames) {
+        if (name.endsWith(".")) names.push(name.toLocaleLowerCase());
+      }
+    }
+    return names.length ? [...new Set(names)].sort() : undefined;
+  }, [members, mentionNames]);
+  const dotNamesKey = dotNames ? dotNames.join("\0") : "";
+  const remarkPlugins = useMemo(
+    () => [
+      [remarkGfm, { singleTilde: false }] as [typeof remarkGfm, { singleTilde: false }],
+      remarkCjkAutolinks,
+      remarkBreaks,
+      dotNamesKey
+        ? ([remarkMentionHighlights, dotNamesKey.split("\0")] as [
+            typeof remarkMentionHighlights,
+            string[],
+          ])
+        : remarkMentionHighlights,
+      remarkWorkspaceRefs,
+    ],
+    [dotNamesKey],
+  );
   return (
     <ReactMarkdown
       // 只认 ~~ 为删除线：「~100~200 元」这种写法很常见，和输入框保持一致
-      remarkPlugins={[
-        [remarkGfm, { singleTilde: false }],
-        remarkCjkAutolinks,
-        remarkBreaks,
-        remarkMentionHighlights,
-        remarkWorkspaceRefs,
-      ]}
+      remarkPlugins={remarkPlugins}
       // 不开语言自动检测：未标记语言的代码块要用全部语法逐一试探打分，遇到长文本是
       // 主线程热点（实测单块可达数百毫秒）；标记了语言的代码块仍正常高亮
       rehypePlugins={[rehypeHighlight]}

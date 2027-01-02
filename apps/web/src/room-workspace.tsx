@@ -975,7 +975,10 @@ export function useRoomWorkspace({
     // 一条消息分派给多个人时，优先展示这个名字之后的文字。
     const parts =
       trigger && !trigger.deletedAt && !first.messageRecalled
-        ? splitMentions(trigger.content.slice(0, 300))
+        ? splitMentions(
+            trigger.content.slice(0, 300),
+            room.participants.map((participant) => participant.username),
+          )
         : [];
     const index = parts.findIndex(
       (part) => part.mention && part.text.slice(1).toLocaleLowerCase() === name.toLocaleLowerCase(),

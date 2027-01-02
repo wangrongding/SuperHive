@@ -167,8 +167,8 @@ export const USERNAME_KEY = "superhive.username";
 export const STORED_KEYS = [GUEST_TOKEN_KEY, OWNER_TOKEN_KEY, USERNAME_KEY] as const;
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
-/** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字） */
-const NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+/** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字，不能以句点结尾） */
+const NAME = /^(?=.{1,32}$)[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u;
 const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
 /** 房主登录票：扫码的是 hop_ 加一段 base64url，飞书卡片的是 hoi_ 加「载荷.签名」 */
 const LOGIN_TICKET = /^[A-Za-z0-9_.-]{8,1024}$/;

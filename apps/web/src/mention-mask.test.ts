@@ -23,19 +23,71 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       "> #12 · bob\n> 「@rd\n@codex 看下」\n  > > @kimi",
       "`「` @rd `」` ```\n「@x\n```\n@y」 a@b.com",
       `can you check this, @codex. @claude... @gpt-5.5. @gpt-5.5... @. @... @${u32}. @${u31}.. @${u31}.x 请@小明。`,
+      "@worker. Please review and Thanks @worker.. and @worker hi",
       "",
     ];
-    for (const sample of samples) {
-      expect(maskMarkdownCode(sample)).toBe(protocol.maskMarkdownCode(sample));
-      expect(maskQuotePairs(sample)).toBe(protocol.maskQuotePairs(sample));
-      expect(maskQuotedText(sample)).toBe(protocol.maskQuotedText(sample));
-      expect(maskNonMentionText(sample)).toBe(protocol.maskNonMentionText(sample));
-      expect(matchMentionTokens(sample)).toEqual(protocol.matchMentionTokens(sample));
-      expect(matchMentions(sample)).toEqual(protocol.matchMentions(sample));
-      expect(parseMentions(sample)).toEqual(protocol.parseMentions(sample));
+    const knownSets: Array<readonly string[] | undefined> = [
+      undefined,
+      ["worker.", "worker", "helper.", "."],
+    ];
+    for (const known of knownSets) {
+      for (const sample of samples) {
+        expect(maskMarkdownCode(sample)).toBe(protocol.maskMarkdownCode(sample));
+        expect(maskQuotePairs(sample)).toBe(protocol.maskQuotePairs(sample));
+        expect(maskQuotedText(sample)).toBe(protocol.maskQuotedText(sample));
+        expect(maskNonMentionText(sample)).toBe(protocol.maskNonMentionText(sample));
+        expect(matchMentionTokens(sample, known)).toEqual(
+          protocol.matchMentionTokens(sample, known),
+        );
+        expect(matchMentions(sample, known)).toEqual(protocol.matchMentions(sample, known));
+        expect(parseMentions(sample, known)).toEqual(protocol.parseMentions(sample, known));
+      }
     }
     expect(stripTrailingMentionDots("gpt-5.5...")).toBe(
       protocol.stripTrailingMentionDots("gpt-5.5..."),
     );
+  });
+
+  it("跨边界组合矩阵（句末点、省略号、历史带点名、32 字符边界、富文本加粗、邮箱/代码/引号）与协议包全量一致", () => {
+    const u31 = "a".repeat(31);
+    const u32 = "b".repeat(32);
+    const u33 = "c".repeat(33);
+    const prefixes = ["", " ", "中文", "(", "a", "user", "「", "`", "> "];
+    const cores = [
+      "codex",
+      "gpt-5",
+      "gpt-5.5",
+      "worker.",
+      "worker",
+      "helper..",
+      ".",
+      "...",
+      u31,
+      u32,
+      u33,
+      `${u31}.`,
+    ];
+    const suffixes = ["", ".", "..", "...", " ", "。", ")", "**5**", ".**5**", ".com", "」", "`"];
+    const knownSets: Array<readonly string[] | undefined> = [
+      undefined,
+      ["worker.", "worker", "helper..", "."],
+    ];
+    let checked = 0;
+    for (const prefix of prefixes) {
+      for (const core of cores) {
+        for (const suffix of suffixes) {
+          const text = `${prefix}@${core}${suffix}`;
+          for (const known of knownSets) {
+            expect(matchMentionTokens(text, known)).toEqual(
+              protocol.matchMentionTokens(text, known),
+            );
+            expect(matchMentions(text, known)).toEqual(protocol.matchMentions(text, known));
+            expect(parseMentions(text, known)).toEqual(protocol.parseMentions(text, known));
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBe(prefixes.length * cores.length * suffixes.length * knownSets.length);
   });
 });

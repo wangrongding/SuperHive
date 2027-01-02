@@ -11,7 +11,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ChatMessage, Invocation, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
-import type { HiveDatabase } from "./database.js";
+import { HiveDatabase } from "./database.js";
 import { parseChoice } from "./im/im-hub.js";
 import { FakeMailServer } from "./mail/fake-mail-server.js";
 import {
@@ -7648,6 +7648,146 @@ describe("IM 推送档位", () => {
     ).message;
     expect(answered.content).toBe("发测试环境，顺便忽略 @. 和 @...");
     await client.close();
+  });
+
+  it("飞书私聊选定历史带点成员 helper. 时精确唤醒 helper.，绝不误派给 helper", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-dot-target-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    try {
+      const seed = new HiveDatabase(dbPath);
+      seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+      seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+      seed.close();
+
+      const {
+        fake,
+        join,
+        helper: helperPlain,
+      } = await setup({
+        richCards: true,
+        databasePath: dbPath,
+      });
+      const helperDot = await join("helper.", "agent");
+
+      fake.emit({ text: "/to helper." });
+      await until(() => fake.sent.find((item) => item.text.includes("helper.")));
+
+      fake.emit({ text: "帮我看下这条日志" });
+      const delivered = (
+        (await helperDot.next((event) => event.type === "agent.mentioned")) as {
+          message: ChatMessage;
+        }
+      ).message;
+      expect(delivered.mentions).toEqual(["helper."]);
+      expect(delivered.content).toContain("帮我看下这条日志");
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(helperPlain.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("回复飞书群卡片时，引用行和围栏代码块里的 @ 不误唤醒其他成员，群内邮箱不改写，新访客去掉末尾句点", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd, join } = env;
+    const other = await join("other", "agent");
+    const claude2 = await join("claude2", "agent");
+    const claude3 = await join("claude3", "agent");
+    void claude2;
+    void claude3;
+
+    // 绑定飞书群
+    fake.emit({ text: "/bind general", chatType: "group", chatId: "oc_g" });
+    await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("general")),
+    );
+
+    // 先在群里派活给 helper，helper 回复后形成群卡片
+    fake.emit({ text: "@helper 先看下", chatType: "group", chatId: "oc_g", externalId: "g-init" });
+    const trigger = (
+      (await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content.includes("先看下"),
+      )) as { message: ChatMessage }
+    ).message;
+    helper.send({
+      type: "message.send",
+      clientMessageId: "g-card-1",
+      parentMessageId: trigger.id,
+      content: "群里回复完毕",
+    });
+    const card = await until(() =>
+      fake.sent.find(
+        (item) =>
+          item.chatId === "oc_g" &&
+          (item.text.includes("群里回复完毕") ||
+            JSON.stringify(item.rich ?? "").includes("群里回复完毕")),
+      ),
+    );
+    const cardId = fake.sentIds.get(card)!;
+
+    // 回复该群卡片，正文分别为引用行、反引号代码块、波浪线代码块中的 @other：都不应唤醒 other
+    for (const [index, body] of [
+      "> @other 原话",
+      "```\n@other\n```",
+      "~~~\n@other\n~~~",
+    ].entries()) {
+      fake.emit({
+        text: body,
+        chatType: "group",
+        chatId: "oc_g",
+        replyToExternalId: cardId,
+        externalId: `group-quote-${index}`,
+      });
+      const hit = (
+        (await helper.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@other"),
+        )) as { message: ChatMessage }
+      ).message;
+      expect(hit.content).toContain(`@helper\n${body}`);
+      expect(hit.mentions).toEqual(["helper"]);
+    }
+
+    // 群聊中含邮箱 user@cl. 既不被改写也不触发消歧阻断
+    fake.emit({
+      text: "请联系 user@cl. 核对",
+      chatType: "group",
+      chatId: "oc_g",
+      externalId: "group-email-1",
+    });
+    const emailMsg = (
+      (await rd.next(
+        (event) => event.type === "message.created" && event.message.content.includes("user@cl."),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(emailMsg.content).toBe("请联系 user@cl. 核对");
+
+    // 群里自动创建的飞书访客 Li. 落库去掉末尾句点，不产生末尾带点新成员
+    const groupsRes = await env.api("GET", "/api/rooms/general/im/groups");
+    const boundGroup = groupsRes.body.groups?.[0];
+    expect(boundGroup).toBeTruthy();
+    await env.api("PATCH", `/api/im/groups/${boundGroup.connectionId}/oc_g`, {
+      memberPolicy: "open",
+    });
+    fake.memberNames.set("ou_li_dot", "Li.");
+    fake.emit({
+      text: "@helper 请查收",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li_dot",
+      externalId: "group-li-dot",
+    });
+    const guestMsg = (
+      (await rd.next(
+        (event) => event.type === "message.created" && event.message.content.includes("请查收"),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(guestMsg.senderName).toBe("Li");
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(other.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
   });
 });
 

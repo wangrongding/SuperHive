@@ -8,7 +8,7 @@
  *    拿不准、超时或没有可用的 CLI 时退回关键词匹配，再不行就进当前房间。
  * 这里只放纯函数（解析、关键词匹配），读房间、发消息都在 im-hub.ts。
  */
-import { stripTrailingMentionDots } from "@superhive/protocol";
+import { MENTION_MAX_LENGTH, resolveMentionToken } from "@superhive/protocol";
 import { matchAgents } from "./im-routing.js";
 
 /** 可以去的房间：房主在里面、没归档 */
@@ -59,7 +59,8 @@ const MAX_CANDIDATES = 5;
 
 const SEPARATORS = /^[\s,，:：]+/u;
 const ROOM_TOKEN = /^[^\s,，:：#＃@＠]{1,64}/u;
-const AGENT_TOKEN = /^[\p{L}\p{N}_.-]{1,64}/u;
+// 先匹配完整连续 token 再剥离句末句点并校验长度，避免超长词（如 codex + 59 个点 + x）被截断成误路由
+const AGENT_TOKEN = /^[\p{L}\p{N}_.-]+/u;
 
 function lower(value: string): string {
   return value.toLocaleLowerCase();
@@ -166,8 +167,23 @@ function agentDirective(
   humans: string[],
 ): Directive {
   const rawToken = AGENT_TOKEN.exec(rest)?.[0];
-  const token = rawToken ? stripTrailingMentionDots(rawToken) : "";
-  if (!token) return { kind: "none" };
+  let knownDotNames: Set<string> | undefined;
+  for (const room of rooms) {
+    for (const agent of room.agents) {
+      if (agent.endsWith(".") && agent.replace(/\.+$/, "").length > 0) {
+        knownDotNames ??= new Set();
+        knownDotNames.add(lower(agent));
+      }
+    }
+  }
+  for (const human of humans) {
+    if (human.endsWith(".") && human.replace(/\.+$/, "").length > 0) {
+      knownDotNames ??= new Set();
+      knownDotNames.add(lower(human));
+    }
+  }
+  const token = rawToken ? resolveMentionToken(rawToken, knownDotNames) : "";
+  if (!token || token.length > MENTION_MAX_LENGTH) return { kind: "none" };
   const current = rooms.find((room) => room.id === currentRoomId);
   // 当前房间就有：照原来的简写规则在当前房间里处理（对上几个时那边会让人选）
   if (current && matchAgents(token, current.agents, "loose").length) return { kind: "none" };

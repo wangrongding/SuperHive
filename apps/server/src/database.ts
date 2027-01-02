@@ -500,6 +500,8 @@ export type CreateMessageInput = {
   todoHandoff?: NonNullable<ChatMessage["todoHandoff"]>;
   /** kind=mail 的结构化内容（网页画邮件卡片） */
   mail?: NonNullable<ChatMessage["mail"]>;
+  /** 显式指定的目标 Agent 成员 ID（委派、待办派发、IM 选定对象等）：绑定成员 ID，不经正文去尾点重解析 */
+  explicitTargetIds?: string[];
   /** 引用回复的原消息；不在同一房间或已撤回时当作没引用 */
   quotedMessageId?: string;
   /** 与写消息在同一事务里执行（把附件绑定到这条消息）；抛错则整条消息不写入 */
@@ -2842,7 +2844,31 @@ export class HiveDatabase {
         : undefined;
     const id = input.reservedQuestionId ?? randomUUID();
     // 话题分隔只是界面上的分界线，不唤醒任何人
-    const mentions = input.kind === "topic" ? [] : parseMentions(content);
+    const mentions =
+      input.kind === "topic"
+        ? []
+        : (() => {
+            const explicitNames: string[] = [];
+            if (input.explicitTargetIds?.length) {
+              for (const targetId of input.explicitTargetIds) {
+                const target = this.getParticipant(targetId);
+                if (target && target.roomId === sender.roomId) explicitNames.push(target.username);
+              }
+            }
+            const known = [...this.roomTrailingDotNames(sender.roomId), ...explicitNames];
+            const parsed = parseMentions(content, known);
+            if (!explicitNames.length) return parsed;
+            const seen = new Set(parsed.map((name) => name.toLocaleLowerCase()));
+            const merged = [...parsed];
+            for (const name of explicitNames) {
+              const key = name.toLocaleLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
+                merged.push(name);
+              }
+            }
+            return merged;
+          })();
     const createdAt = new Date().toISOString();
     const insert = () =>
       this.db
@@ -2931,6 +2957,16 @@ export class HiveDatabase {
       .prepare("SELECT * FROM participants WHERE room_id = ? AND username_key = ?")
       .get(roomId, username.toLocaleLowerCase()) as ParticipantRow | undefined;
     return row ? mapParticipant(row) : undefined;
+  }
+
+  /** 房间里真实存在的、以句点结尾的历史可见成员名：供 @提及 解析优先精确匹配，避免误派给去掉句点的同名成员 */
+  roomTrailingDotNames(roomId: string): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT username FROM participants WHERE room_id = ? AND hidden = 0 AND room_blocked = 0 AND username LIKE '%.'",
+      )
+      .all(roomId) as Array<{ username: string }>;
+    return rows.map((row) => row.username);
   }
 
   /**

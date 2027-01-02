@@ -20,7 +20,7 @@ export type DraftTokenKind =
 
 export type DraftToken = { text: string; kind?: DraftTokenKind };
 
-export function highlightDraft(value: string): DraftToken[] {
+export function highlightDraft(value: string, knownNames?: Iterable<string>): DraftToken[] {
   const kinds: Array<DraftTokenKind | undefined> = new Array(value.length);
   const paint = (start: number, end: number, kind: DraftTokenKind) => {
     for (let index = start; index < end; index += 1) kinds[index] ??= kind;
@@ -49,7 +49,7 @@ export function highlightDraft(value: string): DraftToken[] {
   }
 
   // 和服务端一样：引号、引用行里举例或转述的 @名字 不是真的 @，句末的句点也不上提及的颜色
-  for (const match of matchMentions(value)) {
+  for (const match of matchMentions(value, knownNames)) {
     if (!kinds[match.index]) paint(match.index, match.index + match.length, "mention");
   }
 

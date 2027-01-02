@@ -1267,4 +1267,28 @@ describe("浏览器里（网页版）：由本机 Hive 代查、代加入，点�
     expect(api.inspect).not.toHaveBeenCalled();
     open.mockRestore();
   });
+
+  it("末尾带句点的用户名禁止提交并给出明确提示，服务端 INVALID_NAME 也提示不能以句点结尾", async () => {
+    const api = guestRooms({
+      join: vi.fn(async () => ({ status: "failed", code: "INVALID_NAME" }) as unknown),
+    });
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(screen.getByRole("button", { name: "改名" }));
+    const nameInput = screen.getByPlaceholderText("例如 alice");
+    fireEvent.change(nameInput, { target: { value: "test." } });
+    expect(await screen.findByText("名字不能以句点 . 结尾。")).toBeTruthy();
+    expect((joinButton() as HTMLButtonElement).disabled).toBe(true);
+    // 改成合规名字后允许提交；若服务端返回 INVALID_NAME，也明确提示不能以句点结尾
+    fireEvent.change(nameInput, { target: { value: "alice" } });
+    expect(screen.queryByText("名字不能以句点 . 结尾。")).toBeNull();
+    expect((joinButton() as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(joinButton());
+    expect(
+      await screen.findByText(
+        "名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。",
+      ),
+    ).toBeTruthy();
+  });
 });

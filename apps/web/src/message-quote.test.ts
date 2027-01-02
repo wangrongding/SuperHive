@@ -61,6 +61,20 @@ describe("放进输入框", () => {
   it("再点一次引用换掉开头旧的引用块，已经 @ 过的不再补", () => {
     const first = insertQuote("草稿", "> #1 · bob\n> 旧", "rd-claude").value;
     expect(insertQuote(first, block, "rd-claude").value).toBe(`${block}\n\n@rd-claude 草稿`);
+    // 句末带句点或省略号已提及时不重复插入
+    expect(insertQuote("thanks @rd-claude.", block, "rd-claude").value).toBe(
+      `${block}\n\nthanks @rd-claude.`,
+    );
+    expect(insertQuote("over to @rd-claude...", block, "rd-claude").value).toBe(
+      `${block}\n\nover to @rd-claude...`,
+    );
+    // 历史带点成员（worker. 与 worker 共存）按真实目标去重，不把 @worker. 误当 @worker
+    expect(insertQuote("@worker. hi", block, "worker.", ["worker.", "worker"]).value).toBe(
+      `${block}\n\n@worker. hi`,
+    );
+    expect(insertQuote("@worker. hi", block, "worker", ["worker.", "worker"]).value).toBe(
+      `${block}\n\n@worker @worker. hi`,
+    );
   });
 
   it("草稿里还留着引用头才算引用", () => {

@@ -16,7 +16,7 @@ export function plainExcept(text: string, tokens: readonly string[] = []): strin
   if (!tokens.length || !text.includes("@")) return text.replace(/@/g, "＠");
   const wanted = new Set(tokens.map((token) => token.toLocaleLowerCase()));
   const keep = new Set<number>();
-  for (const match of matchMentions(text)) {
+  for (const match of matchMentions(text, tokens)) {
     const token = match.username.toLocaleLowerCase();
     if (wanted.has(token) || wanted.has(trimMentionToken(token))) keep.add(match.index);
   }
@@ -31,7 +31,10 @@ export function linkMentions(
 ): string {
   if (!mentions?.length || !text.includes("@")) return text;
   const byToken = new Map(mentions.map((mention) => [mention.token.toLocaleLowerCase(), mention]));
-  const matches = matchMentionTokens(text);
+  const matches = matchMentionTokens(
+    text,
+    mentions.map((mention) => mention.token),
+  );
   if (!matches.length) return text;
   let out = "";
   let cursor = 0;

@@ -4,7 +4,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { findMentionContext, type MentionContext } from "./mention-autocomplete";
-import { editorMarkdown, richComposerExtensions } from "./rich-markdown";
+import { editorMarkdown, refreshMentionHighlights, richComposerExtensions } from "./rich-markdown";
 import { padSpoken } from "./voice/voice-text";
 
 /** App 用来控制输入框的方法；HTMLTextAreaElement 本身也满足，纯文本模式直接用它 */
@@ -42,6 +42,8 @@ type Props = {
   ariaActiveDescendant?: string;
   /** 「换行」用的键：Enter 发送时是 Shift+Enter，组合键发送时 Enter、Shift+Enter 都是换行 */
   newlineOnEnter: boolean;
+  /** 房间成员名：用于识别真实存在的历史带点成员（如 worker.），确保高亮与实际接收者一致 */
+  mentionNames?: readonly string[];
 };
 
 /** 顶层段落里，光标所在「这一行」（上一个软换行之后）的文字 */
@@ -184,7 +186,10 @@ export default function RichComposer(props: Props) {
 
   const editor = useEditor({
     extensions: [
-      ...richComposerExtensions(() => propsRef.current.placeholder),
+      ...richComposerExtensions(
+        () => propsRef.current.placeholder,
+        () => propsRef.current.mentionNames,
+      ),
       Extension.create({
         name: "composerKeys",
         // 先于自带的 Enter（分段）、Shift+Enter（跳出代码块）
@@ -276,6 +281,18 @@ export default function RichComposer(props: Props) {
   });
   const editorRef = useRef(editor);
   editorRef.current = editor;
+
+  const dotNamesKey = (props.mentionNames ?? [])
+    .filter((name) => name.endsWith("."))
+    .map((name) => name.toLocaleLowerCase())
+    .sort()
+    .join("\0");
+  const prevDotNamesKeyRef = useRef(dotNamesKey);
+  useEffect(() => {
+    if (!editor || prevDotNamesKeyRef.current === dotNamesKey) return;
+    prevDotNamesKeyRef.current = dotNamesKey;
+    refreshMentionHighlights(editor);
+  }, [editor, dotNamesKey]);
 
   // 外部改了内容：整体换掉，光标放到末尾
   useEffect(() => {

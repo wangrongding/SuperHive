@@ -4867,6 +4867,25 @@ async function configureApp(
       relay?: boolean;
     } = {},
   ) {
+    const explicitTargets: Participant[] = [];
+    if (input.explicitTargetIds?.length) {
+      const seenTargetIds = new Set<string>();
+      for (const targetId of input.explicitTargetIds) {
+        if (seenTargetIds.has(targetId)) continue;
+        seenTargetIds.add(targetId);
+        const target = database.getParticipant(targetId);
+        if (
+          !target ||
+          target.roomId !== participant.roomId ||
+          target.type !== "agent" ||
+          target.roomBlocked ||
+          (target.id === participant.id && !options.relay)
+        ) {
+          throw new HiveError("AGENT_NOT_FOUND", serverText("error.delegation.noInvocation"));
+        }
+        explicitTargets.push(target);
+      }
+    }
     const answered = answeredQuestion(participant, input);
     const final = options.finalFor;
     const pending =
@@ -4972,11 +4991,29 @@ async function configureApp(
         : undefined;
     const requester = replyRequester(participant, message, parentInvocation, targets, options);
     if (requester) targets.push(requester.username);
-    for (const mention of targets) {
+    const dispatchAgents: Participant[] = [];
+    const seenAgentIds = new Set<string>();
+    const addDispatchAgent = (agent: Participant | undefined) => {
+      if (!agent || agent.type !== "agent" || agent.roomBlocked) return;
+      if (agent.id === participant.id && !options.relay) return;
+      if (seenAgentIds.has(agent.id)) return;
+      seenAgentIds.add(agent.id);
+      dispatchAgents.push(agent);
+    };
+    for (const target of explicitTargets) addDispatchAgent(target);
+    for (const mention of message.mentions) {
       if (mention.toLocaleLowerCase() === "all") continue;
-      const agent = database.findParticipant(participant.roomId, mention);
-      if (!agent || agent.type !== "agent" || agent.roomBlocked) continue;
-      if (agent.id === participant.id && !options.relay) continue;
+      addDispatchAgent(database.findParticipant(participant.roomId, mention));
+    }
+    if (implicit) addDispatchAgent(implicit.agent);
+    if (answered) {
+      addDispatchAgent(
+        database.getParticipant(answered.agentId) ??
+          database.findParticipant(participant.roomId, answered.agentName),
+      );
+    }
+    if (requester) addDispatchAgent(requester);
+    for (const agent of dispatchAgents) {
       // 主 Agent 接手了：@ 到的离线 Agent 不再另外排队，免得它回来后把同一件事再做一遍
       if (implicit && agent.id !== implicit.agent.id && awayAgent(agent)) continue;
       // 访客自己带的 Agent 不用批准；房主的 Agent（本机的、房主接入的远端 Agent）要
@@ -7230,7 +7267,7 @@ async function configureApp(
       }
     }
     if (input.content !== undefined) {
-      const mentions = parseMentions(input.content);
+      const mentions = parseMentions(input.content, database.roomTrailingDotNames(agent.roomId));
       const absent = mentions.filter((name) => {
         if (name.toLocaleLowerCase() === "all") return false;
         const target = database.findParticipant(agent.roomId, name);
@@ -7414,7 +7451,7 @@ async function configureApp(
         throw new HiveError("SAME_SESSION", serverText("error.session.samePost"));
       }
     }
-    const mentions = parseMentions(input.content);
+    const mentions = parseMentions(input.content, database.roomTrailingDotNames(room.id));
     if (mentions.length === 0) {
       throw new HiveError("NO_MENTION", serverText("error.room.postNeedsMention"));
     }
@@ -7653,7 +7690,7 @@ async function configureApp(
       throw new HiveError("NOT_EXECUTING", serverText("error.progress.outsideTask"));
     }
     // 进度不派发 @：@ 到 Agent 看起来像派了活、其实没人接，直接拒绝；@ 人照常（会提醒到他）
-    const agents = parseMentions(input.content).filter(
+    const agents = parseMentions(input.content, database.roomTrailingDotNames(agent.roomId)).filter(
       (name) => database.findParticipant(agent.roomId, name)?.type === "agent",
     );
     if (agents.length > 0) {
@@ -7933,6 +7970,7 @@ async function configureApp(
         message = createAndDispatchMessage(requester, {
           content,
           text,
+          explicitTargetIds: [agent.id],
           clientMessageId,
           kind: "schedule",
           ...(origin && !origin.deletedAt && origin.roomId === schedule.roomId
@@ -8945,7 +8983,10 @@ async function configureApp(
       }
     }
     const name = target.username.toLocaleLowerCase();
-    const mentions = parseMentions(input.task);
+    const mentions = parseMentions(input.task, [
+      ...database.roomTrailingDotNames(requester.roomId),
+      target.username,
+    ]);
     const content = mentions.some((mention) => mention.toLocaleLowerCase() === name)
       ? input.task
       : `@${target.username} ${input.task}`;
@@ -9007,6 +9048,7 @@ async function configureApp(
       requester,
       {
         content,
+        explicitTargetIds: [target.id],
         clientMessageId: input.clientMessageId,
         ...(parent ? { parentMessageId: parent.id } : {}),
         kind: "delegation",
@@ -10577,7 +10619,19 @@ async function configureApp(
     const body = redeemInviteRequestSchema.safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-    if (!/^[\p{L}\p{N}_.-]+$/u.test(body.data.username)) {
+    const keepingLegacyName =
+      Boolean(body.data.currentToken) &&
+      (() => {
+        const current = access.resolveToken(body.data.currentToken!, clock());
+        return (
+          current?.kind === "human" &&
+          current.username.toLocaleLowerCase() === body.data.username.toLocaleLowerCase()
+        );
+      })();
+    if (
+      !/^[\p{L}\p{N}_.-]+$/u.test(body.data.username) ||
+      (!keepingLegacyName && !MENTIONABLE_NAME_PATTERN.test(body.data.username))
+    ) {
       return reply.code(400).send({
         ...errorText(serverText("error.name.format")),
         code: "INVALID_NAME",
@@ -12862,6 +12916,7 @@ async function configureApp(
         const content = `@${agent.username} ${renderServerText(serverText("todo.handoff", { title: todo.title.replaceAll("@", "＠") }), body.data.locale)}`;
         const { message } = createAndDispatchMessage(human, {
           content,
+          explicitTargetIds: [agent.id],
           todoHandoff: { todoId: todo.id, notes: todo.notes },
           clientMessageId,
           ...(source && !source.deletedAt ? { replyToMessageId: source.id } : {}),
@@ -13876,7 +13931,21 @@ async function configureApp(
           }
         }
         connection.principal = principal;
-        if (!/^[\p{L}\p{N}_.-]+$/u.test(event.username) || !/^[A-Za-z0-9_-]+$/.test(event.roomId)) {
+        const keepingLegacyParticipant = (() => {
+          if (
+            principal.kind === "guest" &&
+            principal.access.username.toLocaleLowerCase() === event.username.toLocaleLowerCase()
+          ) {
+            return true;
+          }
+          const existing = database.findParticipant(event.roomId, event.username);
+          return Boolean(existing && existing.type === event.participantType);
+        })();
+        if (
+          !/^[\p{L}\p{N}_.-]+$/u.test(event.username) ||
+          (!keepingLegacyParticipant && !MENTIONABLE_NAME_PATTERN.test(event.username)) ||
+          !/^[A-Za-z0-9_-]+$/.test(event.roomId)
+        ) {
           send(socket, {
             type: "error",
             code: "INVALID_NAME",

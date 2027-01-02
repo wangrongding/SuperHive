@@ -252,9 +252,12 @@ describe("房间 ID 与访客名", () => {
 
   it("飞书名字去掉不能用的字符；同名时加 open_id 末 4 位区分", () => {
     expect(guestBaseName("张 三", "ou_abcd")).toBe("张_三");
+    expect(guestBaseName("Li.", "ou_abcd")).toBe("Li");
+    expect(guestBaseName("...", "ou_abcd")).toBe("feishu-abcd");
     expect(guestBaseName("<>", "ou_abcd")).toBe("feishu-abcd");
     expect(guestBaseName(undefined, "ou_abcd")).toBe("feishu-abcd");
     expect(guestNameCandidates("张三", "ou_9f2e").slice(0, 2)).toEqual(["张三", "张三-9f2e"]);
+    expect(guestNameCandidates("Li.", "ou_9f2e").slice(0, 2)).toEqual(["Li", "Li-9f2e"]);
   });
 
   it("访客频率：每分钟 6 条、每小时 60 条", () => {

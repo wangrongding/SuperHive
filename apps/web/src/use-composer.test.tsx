@@ -435,6 +435,95 @@ describe("引用回复", () => {
     act(() => view.result.current.setDraft("`@codex.` 「@gpt-5.5.」 a@codex.com @."));
     expect(view.result.current.steerTargets).toEqual([]);
   });
+
+  it("房间里真实存在历史带点成员（worker. 与 worker 共存）时，引导对象和去重与接收者一致", () => {
+    const now = "2027-01-01T00:00:00.000Z";
+    const participants = [
+      {
+        id: "u-dot",
+        roomId: "build",
+        username: "worker.",
+        type: "agent" as const,
+        status: "busy" as const,
+        provider: "codex" as const,
+        joinedAt: now,
+        lastSeenAt: now,
+      },
+      {
+        id: "u-plain",
+        roomId: "build",
+        username: "worker",
+        type: "agent" as const,
+        status: "busy" as const,
+        provider: "codex" as const,
+        joinedAt: now,
+        lastSeenAt: now,
+      },
+    ];
+    const invocations = new Map([
+      [
+        "inv-dot",
+        {
+          id: "inv-dot",
+          roomId: "build",
+          messageId: "m-dot",
+          messageSeq: 1,
+          agentId: "u-dot",
+          agentName: "worker.",
+          requesterId: "u-rd",
+          requesterName: "rd",
+          requesterType: "human" as const,
+          status: "running" as const,
+          attempts: 1,
+          traceId: "t-dot",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      [
+        "inv-plain",
+        {
+          id: "inv-plain",
+          roomId: "build",
+          messageId: "m-plain",
+          messageSeq: 2,
+          agentId: "u-plain",
+          agentName: "worker",
+          requesterId: "u-rd",
+          requesterName: "rd",
+          requesterType: "human" as const,
+          status: "running" as const,
+          attempts: 1,
+          traceId: "t-plain",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    ]);
+    const view = renderHook(() =>
+      useComposer({
+        username: "rd",
+        currentRoomId: "build",
+        participants,
+        messages: [],
+        invocations,
+        autoSaveDraft: false,
+        sendShortcut: "enter",
+        richComposer: false,
+        currentLeadAgent: undefined,
+        base: "http://hive",
+        authToken: "t",
+        socketRef: { current: undefined },
+      }),
+    );
+
+    act(() => view.result.current.setDraft("@worker. please check"));
+    expect(view.result.current.steerTargets).toEqual(["worker."]);
+    act(() => view.result.current.appendMention("worker."));
+    expect(view.result.current.draft).toBe("@worker. please check");
+    act(() => view.result.current.appendMention("worker"));
+    expect(view.result.current.draft).toBe("@worker. please check @worker ");
+  });
 });
 
 describe("输入框挂载自动聚焦", () => {

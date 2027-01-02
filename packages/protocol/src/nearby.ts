@@ -347,8 +347,13 @@ export type NearbyOffer = z.infer<typeof nearbyOfferSchema>;
 
 /* ---------- 申请加入（第二步） ---------- */
 
-/** 申请人在对方房间里的名字：和兑换邀请时的名字同一个规则 */
-export const nearbyKnockNameSchema = nearbyUserSchema;
+/** 申请人在对方房间里的名字：和兑换邀请时的名字同一个规则（不能以句点结尾） */
+export const nearbyKnockNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u);
 
 /** POST /api/nearby/peers/:peerId/knock（我的 Hive，只给房主）：替页面去敲对方的门 */
 export const sendNearbyKnockRequestSchema = z

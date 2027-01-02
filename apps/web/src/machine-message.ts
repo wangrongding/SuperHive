@@ -38,10 +38,13 @@ export function machinePreview(message: ChatMessage): { label: string; text: str
 }
 
 /** 把一段纯文本切成普通文字和 @提及，卡片里给 @ 上和正文一样的高亮；引号里举例和句末句点不算（见 mention-mask） */
-export function splitMentions(text: string): Array<{ text: string; mention: boolean }> {
+export function splitMentions(
+  text: string,
+  knownNames?: Iterable<string>,
+): Array<{ text: string; mention: boolean }> {
   const parts: Array<{ text: string; mention: boolean }> = [];
   let cursor = 0;
-  for (const match of matchMentions(text)) {
+  for (const match of matchMentions(text, knownNames)) {
     if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index), mention: false });
     const end = match.index + match.length;
     parts.push({ text: text.slice(match.index, end), mention: true });
