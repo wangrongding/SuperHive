@@ -13,7 +13,7 @@
  * - 附近的 SuperHive（nearby.tsx 的 NearbyKnockSection）：向同一个网络里开着「允许别人申请加入」的 Hive 申请，
  *   对方核对配对码批准后，链接和名字自动填好，接着走上面的一个面板加入。
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import {
   supportsReadOnlyAccess,
   type LocalAgent,
@@ -50,6 +50,32 @@ import { openPendingTab, type PendingTab } from "./pending-tab";
 import { hasOpenConfirmDialog, useConfirmDialogOpen } from "./confirm-dialog";
 
 export { openJoinDialog } from "./join-dialog-events";
+
+/**
+ * 受上层确认框保护的聚焦助手：
+ * - 前台无确认弹窗（!hasOpenConfirmDialog()）时立即聚焦目标元素；
+ * - 前台存在确认弹窗（如退出确认）时仅暂存最新待聚焦目标 ref，绝不抢走前台焦点；
+ * - 当全部上层确认弹窗关闭后，平滑聚焦最后一次请求的待聚焦目标。
+ */
+function useConfirmSafeFocus() {
+  const confirmOpen = useConfirmDialogOpen();
+  const pendingRef = useRef<RefObject<HTMLElement | null> | null>(null);
+  const requestFocus = useCallback((target: RefObject<HTMLElement | null>) => {
+    if (hasOpenConfirmDialog()) {
+      pendingRef.current = target;
+      return;
+    }
+    pendingRef.current = null;
+    target.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (confirmOpen || hasOpenConfirmDialog() || !pendingRef.current) return;
+    const target = pendingRef.current;
+    pendingRef.current = null;
+    target.current?.focus();
+  }, [confirmOpen]);
+  return { confirmOpen, requestFocus };
+}
 
 type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
 type DialogState =
@@ -474,13 +500,13 @@ function PasteDialog({
   const [editingName, setEditingName] = useState(false);
   const nameReady = AGENT_NAME.test(name.trim()) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
-  const confirmOpen = useConfirmDialogOpen();
+  const { confirmOpen, requestFocus } = useConfirmSafeFocus();
   const focusName = useRef(false);
   useEffect(() => {
-    if (!showNameInput || !focusName.current || confirmOpen) return;
+    if (!showNameInput || !focusName.current) return;
     focusName.current = false;
-    nameRef.current?.focus();
-  }, [showNameInput, confirmOpen]);
+    requestFocus(nameRef);
+  }, [showNameInput, requestFocus]);
   const editName = () => {
     focusName.current = true;
     setEditingName(true);
@@ -501,28 +527,17 @@ function PasteDialog({
 
   const needsInitialInputFocus = useRef(!fromLink);
   useEffect(() => {
-    if (fromLink || !needsInitialInputFocus.current || confirmOpen) return;
+    if (fromLink || !needsInitialInputFocus.current) return;
     needsInitialInputFocus.current = false;
-    inputRef.current?.focus();
-  }, [fromLink, confirmOpen]);
+    requestFocus(inputRef);
+  }, [fromLink, requestFocus]);
   // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进。
-  // 前台有上层确认框（如退出确认）时绝不抢焦点，等全部上层确认框关闭后再恢复自动聚焦，避免回车误提交后台加入请求
+  // 前台有上层确认框（如退出确认）时统一由 requestFocus 延后，避免抢焦导致回车误提交后台加入请求
   const primaryRef = useRef<HTMLButtonElement>(null);
-  const pendingLinkFocus = useRef(false);
   useEffect(() => {
     if (!fromLink || !asksName) return;
-    if (hasOpenConfirmDialog()) {
-      pendingLinkFocus.current = true;
-      return;
-    }
-    pendingLinkFocus.current = false;
-    (showNameInput ? nameRef : primaryRef).current?.focus();
-  }, [fromLink, asksName, showNameInput]);
-  useEffect(() => {
-    if (confirmOpen || !pendingLinkFocus.current || !fromLink || !asksName) return;
-    pendingLinkFocus.current = false;
-    (showNameInput ? nameRef : primaryRef).current?.focus();
-  }, [confirmOpen, fromLink, asksName, showNameInput]);
+    requestFocus(showNameInput ? nameRef : primaryRef);
+  }, [fromLink, asksName, showNameInput, requestFocus]);
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
@@ -607,7 +622,7 @@ function PasteDialog({
               : joinErrorText(result, host, username),
         );
         if (result.code === "GUEST_NAME" || result.code === "INVALID_NAME") {
-          if (showNameInput) nameRef.current?.focus();
+          if (showNameInput) requestFocus(nameRef);
           else editName();
         }
         return;
@@ -623,8 +638,8 @@ function PasteDialog({
       setError(joinErrorText(result, host, username));
       if (result.code === "STORAGE") setStorageFailedUrl(roomTarget.url);
       if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME") {
-        // 收着的名字也要展开，好改
-        if (showNameInput) nameRef.current?.focus();
+        // 收着的名字也要展开，好改；前台有确认框时经 requestFocus 延后，避免迟到错误抢焦
+        if (showNameInput) requestFocus(nameRef);
         else editName();
       }
       return;
@@ -757,8 +772,8 @@ function PasteDialog({
     if (!autoJoinReady || confirmOpen) return;
     setAutoJoinUrl(undefined);
     if (panel && joinable && view && !replacesIdentity) void submitRef.current();
-    else primaryRef.current?.focus();
-  }, [autoJoinReady, confirmOpen, panel, joinable, view, replacesIdentity]);
+    else requestFocus(primaryRef);
+  }, [autoJoinReady, confirmOpen, panel, joinable, view, replacesIdentity, requestFocus]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
   // 带着登录票、却没查出能用它（连不上、对方太旧）：不照原来的方式打开，免得票被放进对方页面的地址
@@ -1198,15 +1213,16 @@ export const AGENT_DONE_CLOSE_MS = 2_500;
  */
 function AgentOnItsWay({ text, onClose }: { text: string; onClose: () => void }) {
   const doneRef = useRef<HTMLButtonElement>(null);
+  const { requestFocus } = useConfirmSafeFocus();
   // 上层每次重画都给一个新的 onClose（本机房间有消息、状态在变时很频繁）：放进 ref，计时只在出现时开始一次，
   // 不然每重画一次就从头算、焦点也被拉回「完成」，面板一直关不掉（rd-mini-claude review）
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
-    if (!hasOpenConfirmDialog()) doneRef.current?.focus();
+    requestFocus(doneRef);
     const timer = window.setTimeout(() => closeRef.current(), AGENT_DONE_CLOSE_MS);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [requestFocus]);
   return (
     <div className="room-dialog-body">
       <div className="invite-created" role="status">
@@ -1270,21 +1286,21 @@ function BringAgentDialog({
   const canManage = local.enabled === true && local.canManage;
   const ready = canManage && Boolean(selected) && Boolean(remote?.join) && !fallback;
 
-  const confirmOpen = useConfirmDialogOpen();
-  // 名字是现成的：焦点放在「带进去」上，回车就带（前台有确认框时延后，避免抢焦）
+  const { requestFocus } = useConfirmSafeFocus();
+  // 名字是现成的：焦点放在「带进去」上，回车就带（前台有确认框时经 requestFocus 延后，避免抢焦）
   const focused = useRef(false);
   useEffect(() => {
-    if (focused.current || !ready || confirmOpen) return;
+    if (focused.current || !ready) return;
     focused.current = true;
-    primaryRef.current?.focus();
-  }, [ready, confirmOpen]);
+    requestFocus(primaryRef);
+  }, [ready, requestFocus]);
 
   const submit = async () => {
     if (!ready || !remote?.join) return;
     const agentName = name.trim();
     if (!AGENT_NAME.test(agentName)) {
       setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
-      nameRef.current?.focus();
+      requestFocus(nameRef);
       return;
     }
     setBusy(true);
@@ -1308,7 +1324,7 @@ function BringAgentDialog({
         setError(
           result.agentError ? agentErrorText(result.agentError) : t("没能带进去，请再试一次。"),
         );
-        if (code === "USERNAME_TAKEN" || code === "INVALID_NAME") nameRef.current?.focus();
+        if (code === "USERNAME_TAKEN" || code === "INVALID_NAME") requestFocus(nameRef);
         return;
       }
       try {

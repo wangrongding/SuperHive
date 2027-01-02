@@ -554,6 +554,56 @@ export async function navigateLocalPage(
   return false;
 }
 
+/** 解析本机启动 hash 里附带的 `#local=<密钥>`（与网页 access-api.ts parseLocalHash 对齐） */
+function parseLocalSecretHash(hash: string): { secret?: string; nextHash: string } {
+  const value = hash.replace(/^#/, "");
+  if (!value) return { nextHash: hash };
+  const qIndex = value.indexOf("?");
+  if (qIndex >= 0) {
+    const room = value.slice(0, qIndex);
+    const params = new URLSearchParams(value.slice(qIndex + 1));
+    const secret = params.get("local")?.trim() || undefined;
+    if (!secret) return { nextHash: hash };
+    params.delete("local");
+    const rest = params.toString();
+    const prefix = room ? `#${room}` : "";
+    return { secret, nextHash: rest ? `${prefix}?${rest}` : prefix };
+  }
+  if (value.startsWith("local=") || value.includes("&local=")) {
+    const params = new URLSearchParams(value);
+    const secret = params.get("local")?.trim() || undefined;
+    if (!secret) return { nextHash: hash };
+    params.delete("local");
+    const rest = params.toString();
+    return { secret, nextHash: rest ? `#${rest}` : "" };
+  }
+  return { nextHash: hash };
+}
+
+/**
+ * 把本机启动密钥合入目标地址 hash，与网页 parseLocalHash 格式对齐：
+ * - `#new2` → `#new2?local=<密钥>`
+ * - `#new2?session=abc` → `#new2?session=abc&local=<密钥>`
+ * - 空 hash → `#local=<密钥>`
+ */
+function mergeLocalSecretHash(targetHash: string, secret: string): string {
+  const cleaned = parseLocalSecretHash(targetHash).nextHash.replace(/^#/, "");
+  if (!cleaned) return `#local=${encodeURIComponent(secret)}`;
+  const qIndex = cleaned.indexOf("?");
+  if (qIndex >= 0) {
+    const room = cleaned.slice(0, qIndex);
+    const params = new URLSearchParams(cleaned.slice(qIndex + 1));
+    params.set("local", secret);
+    return `#${room}?${params.toString()}`;
+  }
+  if (cleaned.includes("=")) {
+    const params = new URLSearchParams(cleaned);
+    params.set("local", secret);
+    return `#${params.toString()}`;
+  }
+  return `#${cleaned}?local=${encodeURIComponent(secret)}`;
+}
+
 export type LocalPagePhase = "ready" | "awaiting-load" | "awaiting-commit" | "loading";
 
 /**
@@ -660,13 +710,25 @@ export class LocalPageNavigator {
     this.retryTargetUrl = url;
   }
 
-  /** 加载首页（含出错页重试）时若有尚未落地的最新目标房间且首页不含 #local= 令牌，则沿用该目标房间 */
+  /**
+   * 加载首页（含出错页重试）时若有尚未落地的最新目标房间，则沿用该目标房间：
+   * - 首页无 hash（Cookie 写入正常）时直接落到目标房间的 pathname/search/hash；
+   * - 首页带 `#local=<密钥>`（Cookie 写入失败的备用启动地址）时保留该密钥并合入目标房间 hash
+   *   （如 `#new2?local=<密钥>`、`#new2?session=abc&local=<密钥>`），让网页 parseLocalHash
+   *   清理密钥后仍精准落在目标房间；
+   * - 首页本身已指定非 `#local=` 的具体房间 hash 时不覆盖。
+   */
   resolveHomeUrl(homeUrl: string): string {
-    if (!this.retryTargetUrl || homeUrl.includes("#")) return homeUrl;
+    if (!this.retryTargetUrl) return homeUrl;
     try {
       const home = new URL(homeUrl);
+      const homeLocal = parseLocalSecretHash(home.hash);
+      if (home.hash && (!homeLocal.secret || homeLocal.nextHash)) return homeUrl;
       const target = new URL(this.retryTargetUrl);
-      return new URL(`${target.pathname}${target.search}${target.hash}`, home.origin).href;
+      const mergedHash = homeLocal.secret
+        ? mergeLocalSecretHash(target.hash, homeLocal.secret)
+        : target.hash;
+      return new URL(`${target.pathname}${target.search}${mergedHash}`, home.origin).href;
     } catch {
       return homeUrl;
     }

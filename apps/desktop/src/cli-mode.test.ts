@@ -19,6 +19,7 @@ import { Worker } from "node:worker_threads";
 import { build as esbuild } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JoinRequest, PagePrompt } from "./ipc-contract.js";
+import { localBrowserUrl } from "./local-hive.js";
 import { PagePrompts } from "./page-prompts.js";
 import { parseDeepLink } from "./remote-servers.js";
 import { SplashController } from "./splash.js";
@@ -2182,5 +2183,114 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
       expect(ok3).toBe(true);
       expect(reloadedUrls).toEqual([room3]);
     }
+  });
+
+  it("双次取消后点重试且本机 Cookie 写入失败走 #local= 备用地址时仍保留目标房间 #new2 与会话参数（8/8）", async () => {
+    // 复刻 apps/web/src/access-api.ts:parseLocalHash 验证跨端严格对齐
+    const parseLocalHashLikeWeb = (hash: string): { secret?: string; nextHash: string } => {
+      const value = hash.replace(/^#/, "");
+      if (!value) return { nextHash: hash };
+      const qIndex = value.indexOf("?");
+      if (qIndex >= 0) {
+        const room = value.slice(0, qIndex);
+        const params = new URLSearchParams(value.slice(qIndex + 1));
+        const secret = params.get("local")?.trim() || undefined;
+        if (!secret) return { nextHash: hash };
+        params.delete("local");
+        const rest = params.toString();
+        const prefix = room ? `#${room}` : "";
+        return { secret, nextHash: rest ? `${prefix}?${rest}` : prefix };
+      }
+      if (value.startsWith("local=") || value.includes("&local=")) {
+        const params = new URLSearchParams(value);
+        const secret = params.get("local")?.trim() || undefined;
+        if (!secret) return { nextHash: hash };
+        params.delete("local");
+        const rest = params.toString();
+        return { secret, nextHash: rest ? `#${rest}` : "" };
+      }
+      return { nextHash: hash };
+    };
+
+    for (let round = 0; round < 8; round += 1) {
+      const secret = `sec+ret_${round}&k=v`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      let currentUrl = `http://127.0.0.1:8787/#new1-${round}`;
+      let shouldFailRoom2 = true;
+      const reloadedUrls: string[] = [];
+      const nav = new LocalPageNavigator();
+      nav.markReloadRequired();
+      nav.rememberTargetUrl(room2);
+
+      const webContents = {
+        isDestroyed: () => false,
+        getURL: () => currentUrl,
+        loadURL: async (url: string) => {
+          if (url === room2 && shouldFailRoom2) throw new Error("ERR_ABORTED (-3)");
+          currentUrl = url;
+        },
+        reload: () => {
+          reloadedUrls.push(currentUrl);
+          nav.markNavigationStarted();
+          nav.markNavigationCommitted();
+        },
+      };
+
+      // 1) #new2 连续两次取消进入错误页
+      let failed = false;
+      const ok1 = await navigateLocalPage(webContents, room2, true, () => true, {
+        onAttemptChange: (active, retryAhead) => nav.setAttemptState(active, retryAhead),
+        onFailure: () => {
+          failed = true;
+          nav.markReloadRequired();
+        },
+      });
+      expect(ok1).toBe(false);
+      expect(failed).toBe(true);
+
+      // 2) 点「重试」：模拟 syncLocalCookie 失败 → localBrowserUrl 生成 #local= 备用地址 → resolveHomeUrl 合并 #new2
+      shouldFailRoom2 = false;
+      let loadedFallbackUrl = "";
+      await nav.loadHome(
+        async () => false,
+        (cookieReady, forceReload, isCurrent) => {
+          expect(cookieReady).toBe(false);
+          expect(forceReload).toBe(true);
+          loadedFallbackUrl = nav.resolveHomeUrl(localBrowserUrl("http://127.0.0.1:8787", secret));
+          void navigateLocalPage(webContents, loadedFallbackUrl, forceReload, isCurrent);
+        },
+      );
+      await Promise.resolve();
+      const parsedUrl = new URL(loadedFallbackUrl);
+      const webParsed = parseLocalHashLikeWeb(parsedUrl.hash);
+      expect(webParsed.secret).toBe(secret);
+      expect(webParsed.nextHash).toBe(`#new2-${round}`);
+      expect(reloadedUrls).toEqual([loadedFallbackUrl]);
+      expect(nav.markPageReady()).toBe(true);
+      // 成功后清空记忆目标，下次带 #local= 的首页加载回到纯首页
+      expect(nav.resolveHomeUrl(localBrowserUrl("http://127.0.0.1:8787", secret))).toBe(
+        localBrowserUrl("http://127.0.0.1:8787", secret),
+      );
+    }
+
+    // 带 session 查询、旧 local 参数与换端口（如 Vite 5188）均正确合并，且显式非 #local= hash 不被覆盖
+    const nav = new LocalPageNavigator();
+    nav.rememberTargetUrl(
+      "http://127.0.0.1:8787/#new2?session=00000000-0000-0000-0000-000000000001&local=old",
+    );
+    const mergedSession = new URL(
+      nav.resolveHomeUrl(localBrowserUrl("http://127.0.0.1:5188", "fresh+secret")),
+    );
+    expect(mergedSession.origin).toBe("http://127.0.0.1:5188");
+    expect(parseLocalHashLikeWeb(mergedSession.hash)).toEqual({
+      secret: "fresh+secret",
+      nextHash: "#new2?session=00000000-0000-0000-0000-000000000001",
+    });
+    expect(nav.resolveHomeUrl("http://127.0.0.1:8787/#explicit")).toBe(
+      "http://127.0.0.1:8787/#explicit",
+    );
+    expect(nav.resolveHomeUrl("http://127.0.0.1:8787/#explicit?local=abc")).toBe(
+      "http://127.0.0.1:8787/#explicit?local=abc",
+    );
   });
 });

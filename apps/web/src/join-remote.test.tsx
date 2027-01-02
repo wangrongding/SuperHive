@@ -1089,6 +1089,195 @@ describe("superhive:// 链接唤起", () => {
       trigger.remove();
     }
   });
+
+  it("加入等待期间打开前台退出确认框时，迟到的 USERNAME_TAKEN / INVALID_NAME 绝不抢焦重复提交，关闭后回焦名字框", async () => {
+    const quitTexts = {
+      title: "退出后本机 Hive 会停止",
+      confirmLabel: "退出",
+      cancelLabel: "只关窗口，留在后台",
+    };
+
+    for (const mode of ["rename", "first-time", "collapsed"] as const) {
+      for (const code of ["USERNAME_TAKEN", "INVALID_NAME"] as const) {
+        let resolveJoin!: (value: unknown) => void;
+        const remote = fakeRemote({
+          inspect: vi.fn(async () => ({
+            ...inviteView,
+            lastName: mode === "first-time" ? undefined : "alice",
+          })),
+          join: vi.fn(
+            () =>
+              new Promise((resolve) => {
+                resolveJoin = resolve;
+              }),
+          ),
+        });
+        const prompts = fakePrompts();
+        window.superhiveDesktop = {
+          version: 1,
+          platform: "darwin",
+          terminal,
+          remote,
+          prompts: prompts.api,
+        } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+        const { unmount } = render(<JoinRemoteHost local={fakeLocal()} />);
+        const uninstall = installDesktopPrompts(desktopBridge());
+        try {
+          openJoinDialog(LINK, { fromLink: true });
+          await screen.findByText("# 设计评审");
+
+          if (mode === "rename") {
+            fireEvent.click(screen.getByRole("button", { name: "改名" }));
+            const input = screen.getByPlaceholderText("例如 alice");
+            fireEvent.change(input, { target: { value: "alice2" } });
+          } else if (mode === "first-time") {
+            const input = screen.getByPlaceholderText("例如 alice");
+            fireEvent.change(input, { target: { value: "bob" } });
+          }
+
+          // 提交加入请求（悬停等待回复）
+          fireEvent.click(joinButton());
+          await waitFor(() => expect(remote.join).toHaveBeenCalledTimes(1));
+
+          // 等待期间打开前台退出确认框并聚焦「只关窗口，留在后台」
+          prompts.request({
+            id: 41,
+            kind: "confirm",
+            texts: { zh: quitTexts, en: quitTexts },
+          });
+          const quitDialog = await screen.findByRole("alertdialog", {
+            name: "退出后本机 Hive 会停止",
+          });
+          const keepRunningBtn = within(quitDialog).getByRole("button", {
+            name: "只关窗口，留在后台",
+          });
+          keepRunningBtn.focus();
+          expect(document.activeElement).toBe(keepRunningBtn);
+
+          // 迟到错误回复：绝不能把焦点抢到遮罩后的名字输入框
+          await act(async () => {
+            resolveJoin({ status: "failed", code });
+            await Promise.resolve();
+          });
+          await screen.findByRole("alert");
+          expect(document.activeElement).toBe(keepRunningBtn);
+          expect(remote.join).toHaveBeenCalledTimes(1);
+
+          // 关闭退出确认框（点击「只关窗口，留在后台」模拟回车激活）：不触发二次提交，且平滑把焦点交回名字框
+          fireEvent.click(keepRunningBtn);
+          await waitFor(() => expect(prompts.answers).toEqual([[41, "canceled"]]));
+          await waitFor(() =>
+            expect(document.activeElement).toBe(screen.getByPlaceholderText("例如 alice")),
+          );
+          expect(remote.join).toHaveBeenCalledTimes(1);
+        } finally {
+          uninstall();
+          unmount();
+          cleanup();
+        }
+      }
+    }
+  });
+
+  it("带入 Agent 等待期间打开前台退出确认框时，迟到的 USERNAME_TAKEN 绝不抢焦，关闭后回焦名字框", async () => {
+    const quitTexts = {
+      title: "退出后本机 Hive 会停止",
+      confirmLabel: "退出",
+      cancelLabel: "只关窗口，留在后台",
+    };
+    let onBring: ((req: unknown) => void) | undefined;
+    let resolveJoin!: (value: unknown) => void;
+    const remote = fakeRemote({
+      onBringAgent: (cb: (req: unknown) => void) => {
+        onBring = cb;
+        return () => {
+          onBring = undefined;
+        };
+      },
+      join: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveJoin = resolve;
+          }),
+      ),
+    });
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+    render(
+      <JoinRemoteHost
+        local={fakeLocal({
+          enabled: true,
+          canManage: true,
+          agents: [
+            {
+              id: "a1",
+              name: "rd-claude",
+              provider: "claude",
+              workspace: "/tmp/w",
+              accessMode: "read_only",
+            } as unknown as LocalAgentsState["agents"][number],
+          ],
+        })}
+      />,
+    );
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      act(() => {
+        onBring?.({
+          origin: ORIGIN,
+          host: "10.0.0.2:8787",
+          roomId: "kx001",
+          roomName: "设计评审",
+          username: "alice",
+        });
+      });
+      const submitBtn = await screen.findByRole("button", { name: "带进去" });
+      fireEvent.click(submitBtn);
+      await waitFor(() => expect(remote.join).toHaveBeenCalledTimes(1));
+
+      prompts.request({
+        id: 51,
+        kind: "confirm",
+        texts: { zh: quitTexts, en: quitTexts },
+      });
+      const quitDialog = await screen.findByRole("alertdialog", {
+        name: "退出后本机 Hive 会停止",
+      });
+      const keepRunningBtn = within(quitDialog).getByRole("button", {
+        name: "只关窗口，留在后台",
+      });
+      keepRunningBtn.focus();
+      expect(document.activeElement).toBe(keepRunningBtn);
+
+      await act(async () => {
+        resolveJoin({
+          status: "joined",
+          openUrl: `${ORIGIN}/#kx001`,
+          identity: { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null },
+          agentError: { code: "USERNAME_TAKEN" },
+        });
+        await Promise.resolve();
+      });
+      await screen.findByRole("alert");
+      expect(document.activeElement).toBe(keepRunningBtn);
+      expect(remote.join).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(keepRunningBtn);
+      await waitFor(() => expect(prompts.answers).toEqual([[51, "canceled"]]));
+      await waitFor(() => expect(document.activeElement?.tagName).toBe("INPUT"));
+      expect(remote.join).toHaveBeenCalledTimes(1);
+    } finally {
+      uninstall();
+    }
+  });
 });
 
 describe("加入面板里向附近的 Hive 申请加入", () => {
