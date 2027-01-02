@@ -401,6 +401,43 @@
   }
 }
 
+@media (max-width: 560px) {
+  /* 窄屏下收起桌面快捷键提示与展开文字（保留图标与无障碍标签）并收紧间距，
+     避免 320/390px 中英文纯文本与引导态把发送按钮挤出输入框 */
+  .composer-footer {
+    gap: 4px;
+    padding: 0 6px 6px 6px;
+  }
+
+  .composer-footer > .composer-hint {
+    display: none;
+  }
+
+  .composer-footer > .composer-actions {
+    margin-left: auto;
+    gap: 4px;
+  }
+
+  .composer-footer > .composer-tool {
+    flex-shrink: 0;
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+
+  .composer-footer > .composer-expand {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .composer-footer > .composer-expand > span {
+    display: none;
+  }
+
+  .composer-footer .composer-steer {
+    padding: 0 10px;
+  }
+}
+
 /* 正在回答 Agent 的提问：发送时带上回复关系，服务端据此把答案交回提问的 Agent */
 .composer-answering {
   display: flex;
@@ -664,5 +701,17 @@
   .composer-tool {
     height: 36px;
     min-width: 36px;
+  }
+}
+
+@media (max-width: 360px) {
+  .composer-footer.finger-typing > .composer-actions > .composer-mic,
+  .composer-footer.finger-typing > .composer-actions > .composer-send {
+    width: 40px;
+    height: 40px;
+  }
+
+  .composer-footer > .composer-actions > .composer-steer {
+    padding: 0 8px;
   }
 }

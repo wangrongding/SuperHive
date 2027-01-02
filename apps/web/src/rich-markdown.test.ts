@@ -129,4 +129,35 @@ describe("rich composer mention highlight", () => {
     expect(highlighted("```\n@rd\n```\n\n没闭合「@kimi")).toEqual(["@kimi"]);
     expect(highlighted("原话「@rd 第一行\n第二行」@bob")).toEqual(["@bob"]);
   });
+
+  it("句末句号与省略号不上提及颜色，名字中间的点保留，裸 @. 不高亮", () => {
+    expect(
+      highlighted("Please check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex."),
+    ).toEqual(["@codex", "@claude", "@gpt-5.5"]);
+    expect(highlighted("请@gpt-5.5... 再看看")).toEqual(["@gpt-5.5"]);
+  });
+
+  it("不跨行内格式节点拼接提及，与服务端按原始 Markdown 解析保持一致", () => {
+    expect(highlighted("@gpt-5.**5**")).toEqual(["@gpt-5"]);
+    expect(highlighted("@**codex**")).toEqual([]);
+    expect(highlighted("**@codex** 和 **@codex.**")).toEqual(["@codex", "@codex"]);
+    expect(highlighted("「**@codex**」")).toEqual([]);
+  });
+
+  it("已知历史带点成员名（worker. 与 worker 共存）在富文本里高亮与接收者一致", () => {
+    const known = ["worker.", "worker"];
+    editor = new Editor({
+      extensions: richComposerExtensions(
+        () => "",
+        () => known,
+      ),
+    });
+    editor.commands.setContent("@worker. Please review, Thanks @worker.. and @worker hi", {
+      contentType: "markdown",
+    });
+    const marks = [...editor.view.dom.querySelectorAll(".composer-mention")].map(
+      (element) => element.textContent ?? "",
+    );
+    expect(marks).toEqual(["@worker.", "@worker.", "@worker"]);
+  });
 });

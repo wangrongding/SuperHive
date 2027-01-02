@@ -199,22 +199,28 @@ export function roomIdForGroup(name: string, chatId: string): string {
   return `feishu-${createHash("sha256").update(chatId).digest("hex").slice(0, 8)}`;
 }
 
-/** 房间成员名：飞书名字去掉不能用的字符；空了用「飞书用户-末 4 位」 */
+/** 房间成员名：飞书名字去掉不能用的字符和末尾句点；空了用「飞书用户-末 4 位」 */
 export function guestBaseName(name: string | undefined, openId: string): string {
   const cleaned = (name ?? "")
     .replace(/\s+/g, "_")
     .replace(/[^\p{L}\p{N}_.-]/gu, "")
-    .slice(0, 24);
-  return cleaned || `feishu-${openId.slice(-4)}`;
+    .slice(0, 24)
+    .replace(/\.+$/, "");
+  const tail = openId.replace(/[^\w]/g, "").slice(-4) || "user";
+  return cleaned || `feishu-${tail}`;
 }
 
-/** 同名时区分：加 open_id 末 4 位（还撞就再加序号） */
+/** 同名时区分：加 open_id 末 4 位（还撞就再加序号），保证最终名字不以句点结尾 */
 export function guestNameCandidates(base: string, openId: string): string[] {
+  const safeBase = base.replace(/\.+$/, "") || "feishu";
   const tail = openId.replace(/[^\w]/g, "").slice(-4) || "user";
   return [
-    base,
-    `${base}-${tail}`.slice(0, 32),
-    ...[2, 3, 4, 5].map((n) => `${base}-${tail}${n}`.slice(0, 32)),
+    safeBase,
+    `${safeBase.slice(0, 32 - tail.length - 1)}-${tail}`,
+    ...[2, 3, 4, 5].map((n) => {
+      const suffix = `-${tail}${n}`;
+      return `${safeBase.slice(0, 32 - suffix.length)}${suffix}`;
+    }),
   ];
 }
 

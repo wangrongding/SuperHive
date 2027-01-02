@@ -6,7 +6,12 @@
  * 一层里多个候选就交给人点选，不猜。
  */
 
-import { maskNonMentionText, parseMentions } from "@superhive/protocol";
+import {
+  MENTION_MAX_LENGTH,
+  maskNonMentionText,
+  parseMentions,
+  resolveMentionToken,
+} from "@superhive/protocol";
 
 export type AliasResult =
   | { kind: "none" }
@@ -52,37 +57,61 @@ export function matchAgents(token: string, agents: string[], mode: "exact" | "lo
   return [];
 }
 
-const MENTION = /@([\p{L}\p{N}_.-]+)/gu;
+// 群聊和私聊统一使用协议的提及左边界，避免把邮箱里的域名（如 user@cl.）改写或触发消歧。
+const MENTION = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]+)/gu;
 const LEADING_WORD = /^([A-Za-z][A-Za-z0-9_.-]{1,31})(?=[\s,，:：])/;
 
-// 私聊用协议的提及边界，避免把邮箱里的域名补成 Agent。群聊保留原有解析规则。
-const PRIVATE_MENTION = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]+)/gu;
+function dotNamesOf(names: Iterable<string>): Set<string> | undefined {
+  let set: Set<string> | undefined;
+  for (const name of names) {
+    if (name.endsWith(".") && name.replace(/\.+$/, "").length > 0) {
+      set ??= new Set();
+      set.add(name.toLocaleLowerCase());
+    }
+  }
+  return set;
+}
+
+function needsDotSeparator(
+  agent: string,
+  rest: string,
+  knownDotNames: ReadonlySet<string> | undefined,
+): boolean {
+  if (!rest.startsWith(".")) return false;
+  const trailing = /^[\p{L}\p{N}_.-]+/u.exec(rest)?.[0];
+  if (!trailing) return false;
+  const resolved = resolveMentionToken(`${agent}${trailing}`, knownDotNames);
+  return resolved.toLocaleLowerCase() !== agent.toLocaleLowerCase();
+}
 
 export function resolveAliases(text: string, agents: string[], privateFeishu = false): AliasResult {
   if (!agents.length) return { kind: "none" };
   const exact = new Set(agents.map((name) => name.toLowerCase()));
+  const knownDotNames = dotNamesOf(agents);
   let changed = false;
   let ambiguous: AliasResult | undefined;
   // 引号、代码、引用行里写的 @简写 是举例，服务端不当提及，这里也不补全、不弹卡片问是谁
   const masked = maskNonMentionText(text);
-  const content = text.replace(
-    privateFeishu ? PRIVATE_MENTION : MENTION,
-    (whole, token: string, offset: number) => {
-      if (ambiguous || masked[offset] !== "@" || exact.has(token.toLowerCase())) return whole;
-      const hits = matchAgents(token, agents, "loose");
-      if (hits.length === 1) {
-        changed = true;
-        return `@${hits[0]}`;
-      }
-      if (hits.length > 1) ambiguous = { kind: "ambiguous", token, candidates: hits };
+  const content = text.replace(MENTION, (whole, token: string, offset: number) => {
+    if (ambiguous || masked[offset] !== "@") return whole;
+    const trimmed = resolveMentionToken(token, knownDotNames);
+    if (!trimmed || trimmed.length > MENTION_MAX_LENGTH || exact.has(trimmed.toLowerCase()))
       return whole;
-    },
-  );
+    const suffix = token.slice(trimmed.length);
+    const hits = matchAgents(trimmed, agents, "loose");
+    if (hits.length === 1) {
+      changed = true;
+      const sep = needsDotSeparator(hits[0]!, suffix, knownDotNames) ? " " : "";
+      return `@${hits[0]}${sep}${suffix}`;
+    }
+    if (hits.length > 1) ambiguous = { kind: "ambiguous", token: trimmed, candidates: hits };
+    return whole;
+  });
   if (ambiguous) return ambiguous;
   if (changed) return { kind: "resolved", content };
   // 不带 @ 的开头一个词：只认完全对上的名字，避免把普通英文单词误当成 Agent
-  if (privateFeishu ? parseMentions(text).length : /@[\p{L}\p{N}_.-]/u.test(masked))
-    return { kind: "none" };
+  void privateFeishu;
+  if (parseMentions(text, agents).length > 0) return { kind: "none" };
   const word = LEADING_WORD.exec(text)?.[1];
   if (!word) return { kind: "none" };
   const hits = matchAgents(word, agents, "exact");
@@ -93,26 +122,24 @@ export function resolveAliases(text: string, agents: string[], privateFeishu = f
   return { kind: "none" };
 }
 
-/** 选好之后：把简写换成选中的全名（开头不带 @ 的词也一起换掉） */
+/** 选好之后：把简写换成选中的全名（保留句末的 . / ...，若会与房间内带点成员名碰撞则用空格隔开） */
 export function applyChoice(
   text: string,
   token: string,
   agent: string,
   privateFeishu = false,
+  knownNames?: Iterable<string>,
 ): string {
-  if (privateFeishu) {
-    for (const match of maskNonMentionText(text).matchAll(PRIVATE_MENTION)) {
-      if (match[1] === token)
-        return text.slice(0, match.index) + `@${agent}` + text.slice(match.index + match[0].length);
+  void privateFeishu;
+  const knownDotNames = dotNamesOf(knownNames ? [token, agent, ...knownNames] : [token, agent]);
+  for (const match of maskNonMentionText(text).matchAll(MENTION)) {
+    const trimmed = resolveMentionToken(match[1]!, knownDotNames);
+    if (trimmed === token) {
+      const rest = text.slice(match.index + 1 + trimmed.length);
+      const sep = needsDotSeparator(agent, rest, knownDotNames) ? " " : "";
+      return text.slice(0, match.index) + `@${agent}${sep}` + rest;
     }
-    if (LEADING_WORD.exec(text)?.[1] === token) return `@${agent}${text.slice(token.length)}`;
-    return `@${agent} ${text}`;
   }
-  // u 模式下「-」不能转义，它在字符类外本来就不是元字符
-  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const withAt = new RegExp(`@${escaped}(?![\\p{L}\\p{N}_.-])`, "u");
-  if (withAt.test(text)) return text.replace(withAt, `@${agent}`);
-  const leading = new RegExp(`^${escaped}(?=[\\s,，:：])`, "u");
-  if (leading.test(text)) return text.replace(leading, `@${agent}`);
+  if (LEADING_WORD.exec(text)?.[1] === token) return `@${agent}${text.slice(token.length)}`;
   return `@${agent} ${text}`;
 }

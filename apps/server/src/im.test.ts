@@ -11,7 +11,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ChatMessage, Invocation, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
-import type { HiveDatabase } from "./database.js";
+import { HiveDatabase } from "./database.js";
 import { parseChoice } from "./im/im-hub.js";
 import { FakeMailServer } from "./mail/fake-mail-server.js";
 import {
@@ -111,6 +111,8 @@ class FakeChannel {
   dropImages = false;
   /** 下载这些文件（按 key）时报错：模拟图片过期、没权限 */
   downloadErrors = new Map<string, Error>();
+  /** 可选钩子：模拟附件下载期间并发发生改名/切房 */
+  onDownload: ((key: string) => Promise<void>) | undefined;
   events: ImTransportEvents | undefined;
   login:
     { callbacks: ImLoginCallbacks; resolve: (owner: string, appId?: string) => void } | undefined;
@@ -233,6 +235,7 @@ class FakeChannel {
                   return `out-${this.counter}`;
                 },
                 download: async (_externalId: string, file: { key: string; name?: string }) => {
+                  if (this.onDownload) await this.onDownload(file.key);
                   const error = this.downloadErrors.get(file.key);
                   if (error) throw error;
                   return { name: file.name ?? `${file.key}.png`, data: PNG };
@@ -7609,6 +7612,461 @@ describe("IM 推送档位", () => {
       text: "还有 1 件等你处理：general｜helper 想问你，发「待处理」放到下面",
     });
     await client.close();
+  });
+
+  it("IM 里句末带句号的 @简写 照常路由并唤醒 Agent，裸 @. 不误判成提及也不挡住回答最近提问", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd } = env;
+    // 1. 句末带句号的 @简写（@help.）补全为 @helper. 并唤醒 helper
+    fake.emit({ text: "can you check this, @help." });
+    const routed = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(routed.content).toBe("can you check this, @helper.");
+    expect(routed.mentions).toEqual(["helper"]);
+    helper.send({ type: "invocation.report", messageId: routed.id, status: "running" });
+    helper.send({ type: "invocation.report", messageId: routed.id, status: "completed" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === routed.id &&
+        event.invocation.status === "completed",
+    );
+
+    // 2. 等待回答时回复含裸 @. 的文字：不把 @. 误当成 @提及，照常作为该提问的答案
+    const { client, trigger } = await askFromFeishu(env);
+    const question = (await rd.next(
+      (event) =>
+        event.type === "message.created" &&
+        event.message.kind === "question" &&
+        event.message.parentMessageId === trigger.id,
+    )) as { message: ChatMessage };
+    fake.emit({ text: "发测试环境，顺便忽略 @. 和 @..." });
+    const answered = (
+      (await helper.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          event.message.replyToMessageId === question.message.id,
+      )) as { message: ChatMessage }
+    ).message;
+    expect(answered.content).toBe("发测试环境，顺便忽略 @. 和 @...");
+    await client.close();
+  });
+
+  it("飞书私聊选定历史带点成员 helper. 时精确唤醒 helper.，绝不误派给 helper", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-dot-target-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    try {
+      const seed = new HiveDatabase(dbPath);
+      seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+      seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+      seed.close();
+
+      const {
+        fake,
+        join,
+        helper: helperPlain,
+      } = await setup({
+        richCards: true,
+        databasePath: dbPath,
+      });
+      const helperDot = await join("helper.", "agent");
+
+      fake.emit({ text: "/to helper." });
+      await until(() => fake.sent.find((item) => item.text.includes("helper.")));
+
+      fake.emit({ text: "帮我看下这条日志" });
+      const delivered = (
+        (await helperDot.next((event) => event.type === "agent.mentioned")) as {
+          message: ChatMessage;
+        }
+      ).message;
+      expect(delivered.mentions).toEqual(["helper."]);
+      expect(delivered.content).toContain("帮我看下这条日志");
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(helperPlain.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("helper 与 helper. 共存时，飞书选人卡选无点 helper（纯文本与带附件）仅唤醒 helper，绝不误派给 helper.", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-pick-dot-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    try {
+      const seed = new HiveDatabase(dbPath);
+      seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+      seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+      seed.close();
+
+      const {
+        fake,
+        join,
+        helper: helperPlain,
+      } = await setup({
+        richCards: true,
+        databasePath: dbPath,
+      });
+      const helperDot = await join("helper.", "agent");
+
+      const cases: Array<{ text: string; files?: Array<{ key: string; kind: "image" }> }> = [
+        { text: "Could you check this @hel." },
+        { text: "Could you check this @hel..." },
+        { text: "Could you check this @hel.", files: [{ key: "img_pick_1", kind: "image" }] },
+        { text: "Could you check this @hel...", files: [{ key: "img_pick_2", kind: "image" }] },
+      ];
+      for (const [index, sample] of cases.entries()) {
+        const extId = `pick-dot-${index}`;
+        fake.emit({
+          text: sample.text,
+          externalId: extId,
+          ...(sample.files ? { files: sample.files } : {}),
+        });
+        const card = await until(() =>
+          fake.sent.find(
+            (item) =>
+              item.replyTo === extId &&
+              item.rich?.picker === true &&
+              item.rich.actions?.some((action) => action.label === "helper") &&
+              item.rich.actions?.some((action) => action.label === "helper."),
+          ),
+        );
+        const pickPlain = card.rich!.actions!.find((action) => action.label === "helper")!;
+        expect(fake.click(card, pickPlain.value)).toBeTruthy();
+
+        const delivered = (
+          (await helperPlain.next((event) => event.type === "agent.mentioned")) as {
+            message: ChatMessage;
+          }
+        ).message;
+        expect(delivered.mentions).toEqual(["helper"]);
+        expect(delivered.content).toContain("@helper ");
+        if (sample.files) {
+          expect(delivered.attachments?.length).toBe(1);
+        }
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(helperDot.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("回复飞书群卡片时，引用行和围栏代码块里的 @ 不误唤醒其他成员，群内邮箱不改写，新访客去掉末尾句点", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd, join } = env;
+    const other = await join("other", "agent");
+    const claude2 = await join("claude2", "agent");
+    const claude3 = await join("claude3", "agent");
+    void claude2;
+    void claude3;
+
+    // 绑定飞书群
+    fake.emit({ text: "/bind general", chatType: "group", chatId: "oc_g" });
+    await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("general")),
+    );
+
+    // 先在群里派活给 helper，helper 回复后形成群卡片
+    fake.emit({ text: "@helper 先看下", chatType: "group", chatId: "oc_g", externalId: "g-init" });
+    const trigger = (
+      (await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content.includes("先看下"),
+      )) as { message: ChatMessage }
+    ).message;
+    helper.send({
+      type: "message.send",
+      clientMessageId: "g-card-1",
+      parentMessageId: trigger.id,
+      content: "群里回复完毕",
+    });
+    const card = await until(() =>
+      fake.sent.find(
+        (item) =>
+          item.chatId === "oc_g" &&
+          (item.text.includes("群里回复完毕") ||
+            JSON.stringify(item.rich ?? "").includes("群里回复完毕")),
+      ),
+    );
+    const cardId = fake.sentIds.get(card)!;
+
+    // 回复该群卡片，正文分别为引用行、反引号代码块、波浪线代码块中的 @other：都不应唤醒 other
+    for (const [index, body] of [
+      "> @other 原话",
+      "```\n@other\n```",
+      "~~~\n@other\n~~~",
+    ].entries()) {
+      fake.emit({
+        text: body,
+        chatType: "group",
+        chatId: "oc_g",
+        replyToExternalId: cardId,
+        externalId: `group-quote-${index}`,
+      });
+      const hit = (
+        (await helper.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@other"),
+        )) as { message: ChatMessage }
+      ).message;
+      expect(hit.content).toContain(`@helper\n${body}`);
+      expect(hit.mentions).toEqual(["helper"]);
+    }
+
+    // 群聊中含邮箱 user@cl. 既不被改写也不触发消歧阻断
+    fake.emit({
+      text: "请联系 user@cl. 核对",
+      chatType: "group",
+      chatId: "oc_g",
+      externalId: "group-email-1",
+    });
+    const emailMsg = (
+      (await rd.next(
+        (event) => event.type === "message.created" && event.message.content.includes("user@cl."),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(emailMsg.content).toBe("请联系 user@cl. 核对");
+
+    // 群里自动创建的飞书访客 Li. 落库去掉末尾句点，不产生末尾带点新成员
+    const groupsRes = await env.api("GET", "/api/rooms/general/im/groups");
+    const boundGroup = groupsRes.body.groups?.[0];
+    expect(boundGroup).toBeTruthy();
+    await env.api("PATCH", `/api/im/groups/${boundGroup.connectionId}/oc_g`, {
+      memberPolicy: "open",
+    });
+    fake.memberNames.set("ou_li_dot", "Li.");
+    fake.emit({
+      text: "@helper 请查收",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li_dot",
+      externalId: "group-li-dot",
+    });
+    const guestMsg = (
+      (await rd.next(
+        (event) => event.type === "message.created" && event.message.content.includes("请查收"),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(guestMsg.senderName).toBe("Li");
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(other.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+  });
+
+  it("helper 与 helper. 共存时，附件下载期间 helper. 改名，私聊选人卡 / /to / 群直接提及 / 群回复卡片均绝不误派给 helper", async () => {
+    const renameDot = async (
+      dbPath: string,
+      helperDot: Peer,
+      join: (name: string, type: "human" | "agent") => Promise<Peer>,
+    ) => {
+      helperDot.socket.close();
+      await until(() => {
+        const inspect = new HiveDatabase(dbPath);
+        try {
+          return inspect.findParticipant("general", "helper.")?.status === "offline";
+        } finally {
+          inspect.close();
+        }
+      });
+      const mut = new HiveDatabase(dbPath);
+      try {
+        expect(
+          mut
+            .connection()
+            .prepare(
+              "UPDATE participants SET username = 'renamed', username_key = 'renamed' WHERE room_id = 'general' AND username = 'helper.'",
+            )
+            .run().changes,
+        ).toBe(1);
+      } finally {
+        mut.close();
+      }
+      return join("renamed", "agent");
+    };
+
+    const teardown = async () => {
+      for (const peer of peers.splice(0)) peer.socket.close();
+      await close?.();
+      close = undefined;
+    };
+
+    // 1. 私聊选人卡点选 helper.（句点与省略号，图片与文件）
+    for (const [label, text, kind] of [
+      ["dot-image", "Could you check this @hel.", "image"],
+      ["ellipsis-file", "Could you check this @hel...", "file"],
+    ] as const) {
+      const dir = mkdtempSync(path.join(tmpdir(), `hive-im-rename-pick-${label}-`));
+      const dbPath = path.join(dir, "hive.sqlite");
+      try {
+        const seed = new HiveDatabase(dbPath);
+        seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+        seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+        seed.close();
+
+        const env = await setup({ richCards: true, databasePath: dbPath });
+        const helperDot = await env.join("helper.", "agent");
+        let renamedPeer: Peer | undefined;
+        env.fake.onDownload = async () => {
+          renamedPeer = await renameDot(dbPath, helperDot, env.join);
+        };
+
+        const extId = `rename-pick-${label}`;
+        env.fake.emit({ text, externalId: extId, files: [{ key: `f-${label}`, kind }] });
+        const card = await until(() =>
+          env.fake.sent.find(
+            (item) =>
+              item.replyTo === extId &&
+              item.rich?.picker === true &&
+              item.rich.actions?.some((action) => action.label === "helper."),
+          ),
+        );
+        const pickDot = card.rich!.actions!.find((action) => action.label === "helper.")!;
+        expect(env.fake.click(card, pickDot.value)).toBeTruthy();
+
+        await until(() =>
+          env.fake.sent.find((item) => item.replyTo === extId && item.text.includes("没发出")),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(env.helper.events.filter((e) => e.type === "agent.mentioned")).toEqual([]);
+        expect(renamedPeer?.events.filter((e) => e.type === "agent.mentioned") ?? []).toEqual([]);
+        const inv = (await env.api("GET", "/api/invocations")).body.invocations as Invocation[];
+        expect(inv).toEqual([]);
+      } finally {
+        await teardown();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // 2. 私聊 /to helper. 带附件下载中改名
+    {
+      const dir = mkdtempSync(path.join(tmpdir(), "hive-im-rename-to-"));
+      const dbPath = path.join(dir, "hive.sqlite");
+      try {
+        const seed = new HiveDatabase(dbPath);
+        seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+        seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+        seed.close();
+
+        const env = await setup({ richCards: true, databasePath: dbPath });
+        const helperDot = await env.join("helper.", "agent");
+        env.fake.emit({ text: "/to helper.", externalId: "set-to-dot" });
+        await until(() =>
+          env.fake.sent.find(
+            (item) => item.replyTo === "set-to-dot" && item.text.includes("helper."),
+          ),
+        );
+
+        let renamedPeer: Peer | undefined;
+        env.fake.onDownload = async () => {
+          renamedPeer = await renameDot(dbPath, helperDot, env.join);
+        };
+        env.fake.emit({
+          text: "请查收附件",
+          externalId: "to-dot-file",
+          files: [{ key: "to-file-1", kind: "file", name: "spec.txt" }],
+        });
+        await until(() =>
+          env.fake.sent.find(
+            (item) => item.replyTo === "to-dot-file" && item.text.includes("没发出"),
+          ),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(env.helper.events.filter((e) => e.type === "agent.mentioned")).toEqual([]);
+        expect(renamedPeer?.events.filter((e) => e.type === "agent.mentioned") ?? []).toEqual([]);
+        const inv = (await env.api("GET", "/api/invocations")).body.invocations as Invocation[];
+        expect(inv).toEqual([]);
+      } finally {
+        await teardown();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // 3 & 4. 群聊直接提及 @helper. 与群聊回复 helper. 卡片，带附件下载中改名
+    for (const mode of ["direct", "reply"] as const) {
+      const dir = mkdtempSync(path.join(tmpdir(), `hive-im-rename-group-${mode}-`));
+      const dbPath = path.join(dir, "hive.sqlite");
+      try {
+        const seed = new HiveDatabase(dbPath);
+        seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+        seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+        seed.close();
+
+        const env = await setup({ richCards: true, databasePath: dbPath });
+        const helperDot = await env.join("helper.", "agent");
+        env.fake.emit({ text: "/bind general", chatType: "group", chatId: "oc_g" });
+        await until(() =>
+          env.fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("general")),
+        );
+
+        let replyCardId: string | undefined;
+        if (mode === "reply") {
+          env.fake.emit({
+            text: "@helper. 初始化群卡片",
+            chatType: "group",
+            chatId: "oc_g",
+            externalId: "g-dot-init",
+          });
+          const trigger = (
+            (await helperDot.next((e) => e.type === "agent.mentioned")) as {
+              message: ChatMessage;
+            }
+          ).message;
+          helperDot.send({
+            type: "message.send",
+            clientMessageId: "g-dot-reply",
+            parentMessageId: trigger.id,
+            content: "带点成员群卡已就绪",
+          });
+          const card = await until(() =>
+            env.fake.sent.find(
+              (item) =>
+                item.chatId === "oc_g" &&
+                (item.text.includes("带点成员群卡已就绪") ||
+                  JSON.stringify(item.rich ?? "").includes("带点成员群卡已就绪")),
+            ),
+          );
+          replyCardId = env.fake.sentIds.get(card)!;
+        }
+        const beforeInvCount = (
+          (await env.api("GET", "/api/invocations")).body.invocations as Invocation[]
+        ).length;
+
+        let renamedPeer: Peer | undefined;
+        env.fake.onDownload = async () => {
+          renamedPeer = await renameDot(dbPath, helperDot, env.join);
+        };
+        const extId = `g-rename-${mode}`;
+        env.fake.emit({
+          text: mode === "direct" ? "Could you check this @helper." : "补充附件请核对",
+          chatType: "group",
+          chatId: "oc_g",
+          externalId: extId,
+          ...(replyCardId ? { replyToExternalId: replyCardId } : {}),
+          files: [{ key: `g-file-${mode}`, kind: "image" }],
+        });
+
+        await until(() =>
+          env.fake.sent.find(
+            (item) =>
+              item.chatId === "oc_g" && item.replyTo === extId && item.text.includes("没发出"),
+          ),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(env.helper.events.filter((e) => e.type === "agent.mentioned")).toEqual([]);
+        expect(renamedPeer?.events.filter((e) => e.type === "agent.mentioned") ?? []).toEqual([]);
+        const afterInv = (await env.api("GET", "/api/invocations")).body
+          .invocations as Invocation[];
+        expect(afterInv).toHaveLength(beforeInvCount);
+      } finally {
+        await teardown();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 });
 

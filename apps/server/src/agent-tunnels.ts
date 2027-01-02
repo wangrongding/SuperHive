@@ -20,6 +20,7 @@ import type { TLSSocket } from "node:tls";
 import type Database from "better-sqlite3";
 import WebSocket from "ws";
 import {
+  MENTIONABLE_NAME_PATTERN,
   serverText,
   zhText,
   type AgentTunnel,
@@ -280,7 +281,13 @@ export class AgentTunnelManager {
     }
 
     const name = input.name ?? paired.welcome.agent.name;
-    if (!NAME_PATTERN.test(name) || !this.options.nameAvailable(input.roomId, name, ownSession)) {
+    const keepingLegacyName = Boolean(existing && existing.name === name);
+    if (!NAME_PATTERN.test(name) || (!keepingLegacyName && !MENTIONABLE_NAME_PATTERN.test(name))) {
+      void closeSocket(paired.socket, 1000, "invalid name");
+      if (existing?.enabled && !existing.halted) this.connect(this.link(existing.id));
+      throw new HiveError("INVALID_NAME", serverText("error.name.agentFormat"));
+    }
+    if (!this.options.nameAvailable(input.roomId, name, ownSession)) {
       void closeSocket(paired.socket, 1000, "name taken");
       if (existing?.enabled && !existing.halted) this.connect(this.link(existing.id));
       throw new HiveError(

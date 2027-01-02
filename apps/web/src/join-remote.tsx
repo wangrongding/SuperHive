@@ -45,6 +45,8 @@ import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
+import { trapTab } from "./app-dialog";
+import { returnFocus } from "./focus-return";
 import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
 import { openPendingTab, type PendingTab } from "./pending-tab";
 
@@ -80,24 +82,50 @@ export function JoinRemoteHost({
   nearby?: { base: string; authToken: string };
 }) {
   const [state, setState] = useState<DialogState>();
+  const openerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const openWith = useCallback((next: DialogState) => {
+    setState((current) => {
+      if (!current && !openerRef.current) {
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        openerRef.current = active instanceof HTMLElement ? active : null;
+      }
+      return next;
+    });
+  }, []);
   useEffect(() => {
-    const offDialog = onJoinDialogRequest((request) => setState({ kind: "paste", ...request }));
+    if (state) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    const active = document.activeElement;
+    if ((!active || active === document.body) && opener?.isConnected) {
+      returnFocus(opener);
+    }
+  }, [state]);
+  useEffect(() => {
+    const offDialog = onJoinDialogRequest((request) => openWith({ kind: "paste", ...request }));
     const remote = desktopBridge()?.remote;
     const off = remote?.onJoinRequest((request) => {
       const next = fromDesktop(request);
-      if (next) setState(next);
+      if (next) openWith(next);
     });
     // 登记了桌面端才让嵌着的对方页面把「带入我的 Agent」交过来（见 preload 的 onBringAgent）
     const offBring = remote?.onBringAgent?.((value) => {
       const request = sanitizeBringAgentRequest(value);
-      if (request) setState({ kind: "bring", request });
+      if (request) openWith({ kind: "bring", request });
     });
     return () => {
       offDialog();
       off?.();
       offBring?.();
     };
-  }, []);
+  }, [openWith]);
   if (!state) return null;
   const close = () => setState(undefined);
   if (state.kind === "bring")
@@ -131,6 +159,9 @@ export function JoinRemoteHost({
   );
 }
 
+const DIALOG_FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])';
+
 function DialogFrame({
   title,
   subtitle,
@@ -146,12 +177,33 @@ function DialogFrame({
   children: React.ReactNode;
 }) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const dismiss = useCallback(() => {
     if (!busy) onClose();
   }, [busy, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        dismiss();
+        return;
+      }
+      if (event.key === "Tab" && event.target === document.body) {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+        if (top !== dialog) return;
+        const items = [...dialog.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)].filter(
+          (element) =>
+            element.tabIndex >= 0 &&
+            !element.closest("[inert], [hidden], details:not([open]) > :not(summary)"),
+        );
+        const target = event.shiftKey ? items.at(-1) : items[0];
+        if (target) {
+          event.preventDefault();
+          target.focus();
+        }
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -160,11 +212,18 @@ function DialogFrame({
     <div className="room-dialog-layer">
       <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={dismiss} />
       <div
+        ref={dialogRef}
         className="room-dialog invite-dialog join-remote-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-busy={busy || undefined}
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === "Tab" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+            trapTab(event, dialogRef.current);
+          }
+        }}
       >
         <header className="room-dialog-header">
           <div>
@@ -185,7 +244,7 @@ function DialogFrame({
 
 /** 不沿用本机 Agent，直接用某个运行时（只读） */
 const RUNTIME_PREFIX = "runtime:";
-const AGENT_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+const AGENT_NAME = /^(?=.{1,32}$)[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u;
 
 function useAgentChoices(local: LocalAgentsState, active = true): SelectOption[] {
   const options = useMemo<SelectOption[]>(() => {
@@ -229,7 +288,8 @@ function defaultAgentName(choice: string, local: LocalAgentsState, owner: string
   const fit = (value: string) =>
     Array.from(value.replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^-+|-+$/g, ""))
       .slice(0, 32)
-      .join("");
+      .join("")
+      .replace(/\.+$/, "");
   if (choice.startsWith(RUNTIME_PREFIX)) {
     const runtime = choice.slice(RUNTIME_PREFIX.length);
     return fit(owner ? `${owner}-${runtime}` : runtime);
@@ -326,7 +386,7 @@ function joinErrorText(error: DesktopJoinError, host: string, username: string):
     case "USERNAME_TAKEN":
       return t("{0} 这个名字在对方房间里已经有人用了，换一个吧。", { 0: username });
     case "INVALID_NAME":
-      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。");
     case "INVITE_EXPIRED":
       return t("这个邀请已经过期，请向对方要一个新的。");
     case "INVITE_REVOKED":
@@ -363,7 +423,7 @@ function agentErrorText(error: DesktopJoinError): string {
     case "USERNAME_TAKEN":
       return t("这个名字在对方房间里已经有人用了，换一个再试。");
     case "INVALID_NAME":
-      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。");
     case "UNSUPPORTED":
       return t("对方的 Hive 版本较旧，进房间后用「带入我的 Agent」。");
     case "GUEST_ONLY":
@@ -466,12 +526,18 @@ function PasteDialog({
     : "";
   const name = typedName ?? defaultName;
   const nameIsGuest = ownerLogin !== undefined && isGuestName(name);
+  // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份（兼容历史带点旧身份）
+  const keepsIdentity = Boolean(
+    previous?.multiRoom &&
+    name.trim().toLocaleLowerCase() === previous.username.toLocaleLowerCase(),
+  );
   /**
    * 名字默认不出输入框，只写「用 xx 加入」和「改名」：现成的名字能用就不用再确认一遍。
    * 点了「改名」、名字不合规、对方说名字被占了才展开输入框
    */
   const [editingName, setEditingName] = useState(false);
-  const nameReady = AGENT_NAME.test(name.trim()) && !nameIsGuest;
+  const nameEndsWithDot = !keepsIdentity && name.trim().endsWith(".");
+  const nameReady = (keepsIdentity || AGENT_NAME.test(name.trim())) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
   const focusName = useRef(false);
   useEffect(() => {
@@ -565,10 +631,16 @@ function PasteDialog({
   const join = async () => {
     if (!roomTarget || !joiner || !view) return;
     const username = name.trim();
+    if (asksName && !keepsIdentity && !AGENT_NAME.test(username)) {
+      setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"));
+      return;
+    }
     const withAgent = bring && canBring && Boolean(selected);
     const agentLabel = effectiveAgentName.trim();
     if (withAgent && !AGENT_NAME.test(agentLabel)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       return;
     }
     const raw = await joiner.join({
@@ -632,7 +704,9 @@ function PasteDialog({
     if (!joiner || !view) return;
     const agentLabel = effectiveAgentName.trim();
     if (!AGENT_NAME.test(agentLabel)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       return;
     }
     const result = sanitizeJoinResult(
@@ -720,11 +794,6 @@ function PasteDialog({
     );
   };
 
-  // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份
-  const keepsIdentity = Boolean(
-    previous?.multiRoom &&
-    name.trim().toLocaleLowerCase() === previous.username.toLocaleLowerCase(),
-  );
   /** 这台电脑在对方那边已经有别的名字的身份：加入就换成新身份，原来进过的房间要重新要邀请 */
   const replacesIdentity = canJoinWithName && previous !== undefined && !keepsIdentity;
 
@@ -756,7 +825,7 @@ function PasteDialog({
     ? false
     : identity?.kind === "invite" && identity.state !== "valid"
       ? true
-      : loginUnusable || (asksName && (!name.trim() || nameIsGuest));
+      : loginUnusable || (asksName && (!name.trim() || nameIsGuest || nameEndsWithDot));
   const primaryLabel = busy
     ? t("正在加入…")
     : storageFailed
@@ -836,6 +905,7 @@ function PasteDialog({
                     ref={nameRef}
                     value={name}
                     maxLength={32}
+                    invalid={nameEndsWithDot}
                     autoComplete="nickname"
                     spellCheck={false}
                     placeholder={t("例如 alice")}
@@ -846,6 +916,11 @@ function PasteDialog({
                       setError(undefined);
                     }}
                   />
+                  {nameEndsWithDot && (
+                    <span className="room-dialog-error" role="alert">
+                      {t("名字不能以句点 . 结尾。")}
+                    </span>
+                  )}
                   <small>
                     {ownerLogin
                       ? guestName
@@ -1266,7 +1341,9 @@ function BringAgentDialog({
     if (!ready || !remote?.join) return;
     const agentName = name.trim();
     if (!AGENT_NAME.test(agentName)) {
-      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(
+        t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"),
+      );
       nameRef.current?.focus();
       return;
     }

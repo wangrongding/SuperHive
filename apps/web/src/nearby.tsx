@@ -1894,8 +1894,8 @@ function NearbyKnockCard({
 
 /* ---------- 加入面板：向附近的 Hive 申请加入 ---------- */
 
-/** 名字只能用字母、数字、下划线、点和短横线，和兑换邀请一样 */
-const KNOCK_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+/** 名字只能用字母、数字、下划线、点和短横线，不能以句点结尾，和兑换邀请一样 */
+const KNOCK_NAME = /^(?=.{1,32}$)[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u;
 
 /**
  * 「加入别人的房间」面板里的「附近的 SuperHive」：开着「允许别人申请加入」的显示「申请加入」，没开的写「只接受邀请」。
@@ -1994,7 +1994,7 @@ export function NearbyKnockSection({
   const send = async (peer: NearbyPeer, quick?: string) => {
     const trimmed = quick ?? name.trim();
     if (!KNOCK_NAME.test(trimmed)) {
-      setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。"));
       return;
     }
     setSending(peer.id);
@@ -2170,7 +2170,7 @@ export function NearbyKnockSection({
                       autoComplete="nickname"
                       spellCheck={false}
                       autoFocus
-                      invalid={Boolean(error)}
+                      invalid={Boolean(error || name.trim().endsWith("."))}
                       placeholder={t("例如 alice")}
                       onChange={(event) => {
                         setName(event.target.value);
@@ -2185,9 +2185,9 @@ export function NearbyKnockSection({
                     />
                     <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
                   </label>
-                  {error && (
+                  {(error || name.trim().endsWith(".")) && (
                     <small className="nearby-peer-error" role="alert">
-                      {error}
+                      {error ?? t("名字不能以句点 . 结尾。")}
                     </small>
                   )}
                   <div className="nearby-knock-form-foot">
@@ -2206,7 +2206,7 @@ export function NearbyKnockSection({
                         size="sm"
                         variant="primary"
                         loading={sending === peer.id}
-                        disabled={!name.trim()}
+                        disabled={!name.trim() || name.trim().endsWith(".")}
                         aria-label={t("发送申请")}
                         onClick={() => void send(peer)}
                       >

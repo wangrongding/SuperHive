@@ -1748,14 +1748,21 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
     }
   });
 
-  it("名字不合规不发", async () => {
+  it("名字不合规不发，末尾带句点时实时提示并禁用发送按钮", async () => {
     const user = userEvent.setup();
     const calls = server();
     render(
       <NearbyKnockSection base="http://hive" authToken="t" defaultName="" onApproved={vi.fn()} />,
     );
     await user.click(await screen.findByRole("button", { name: "申请加入" }));
-    await user.type(screen.getByLabelText(/^你在对方房间里的名字/), "a b");
+    const nameInput = screen.getByLabelText(/^你在对方房间里的名字/);
+    await user.type(nameInput, "alice.");
+    expect((await screen.findByRole("alert")).textContent).toBe("名字不能以句点 . 结尾。");
+    expect((screen.getByRole("button", { name: "发送申请" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.clear(nameInput);
+    await user.type(nameInput, "a b");
     await user.click(screen.getByRole("button", { name: "发送申请" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(calls.some((call) => call.method === "POST")).toBe(false);

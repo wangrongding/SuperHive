@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  isMentioned as protocolIsMentioned,
   maskNonMentionText as protocolMask,
   maskQuotePairs as protocolPairs,
+  matchMentions as protocolMatchMentions,
+  parseMentions as protocolParseMentions,
 } from "../../protocol/src/index.js";
 import {
   isMentioned,
   maskNonMentionText,
   maskQuotePairs,
+  matchMentions,
+  parseMentions,
   type ChatMessage,
 } from "./hive-protocol.js";
 import {
@@ -603,6 +608,24 @@ describe("prompt hardening and throttling", () => {
   });
 });
 
+describe("isMentioned 不把句末的点算进名字", () => {
+  it("句号、省略号前的名字照样认得，名字中间的点保留，32 字边界与空点不误判", () => {
+    const u32 = "a".repeat(32);
+    const u31 = "b".repeat(31);
+    expect(isMentioned("please review this, @agent-a.", "agent-a")).toBe(true);
+    expect(isMentioned("@agent-a... 还在吗", "agent-a")).toBe(true);
+    expect(isMentioned("try @gpt-5.5.", "gpt-5.5")).toBe(true);
+    expect(isMentioned("try @gpt-5.5...", "gpt-5.5")).toBe(true);
+    expect(isMentioned("try @gpt-5.5", "gpt-5")).toBe(false);
+    expect(isMentioned("bare @. and @...", ".")).toBe(false);
+    expect(isMentioned(`check @${u32}.`, u32)).toBe(true);
+    expect(isMentioned(`check @${u31}..`, u31)).toBe(true);
+    expect(isMentioned(`check @${u31}.x`, u31)).toBe(false);
+    expect(isMentioned("请@agent-a.", "agent-a")).toBe(true);
+    expect(isMentioned("a@agent-a.", "agent-a")).toBe(false);
+  });
+});
+
 describe("isMentioned 跳过代码", () => {
   it("代码里的提及不唤醒，与服务端解析一致", () => {
     expect(isMentioned("正文写了 `@agent-a`", "agent-a")).toBe(false);
@@ -622,7 +645,9 @@ describe("isMentioned 跳过引号和引用行", () => {
     expect(isMentioned("> 引用\n\n中文后直接@agent-a", "agent-a")).toBe(true);
   });
 
-  it("Bridge 自带的遮挡规则和协议包逐字一致", () => {
+  it("Bridge 自带的遮挡和提及解析规则和协议包逐字一致", () => {
+    const u32 = "a".repeat(32);
+    const u31 = "b".repeat(31);
     const samples = [
       "开头写「@rd-claude2 …」就行，@bob 你来",
       "他说「先找『@rd』再找 @codex」\n\n「a「@rd」b」",
@@ -630,11 +655,125 @@ describe("isMentioned 跳过引号和引用行", () => {
       "原话：「@rd 第一行\n第二行」\n\n左引号「\n\n@rd 右引号」",
       "> #12 · bob\n> 「@rd\n@codex 看下」\n  > > @kimi",
       "`「` @rd `」` ```\n「@x\n```\n@y」 a@b.com",
+      `can you check this, @codex. @claude... @gpt-5.5. @gpt-5.5... @. @... @${u32}. @${u31}.. @${u31}.x 请@小明。`,
+      "@worker. Please review, Thanks @worker.. and @worker hi",
+      "```console\n```~\n@codex.\n```",
+      "```console\n```~\n@codex.\n```\n@bob.",
+      "~~~console\n~~~`\n@codex.\n~~~\n@bob.",
+      "````md\n```ts\n@codex.\n```\n````\n@bob",
+      "```@codex.",
+      "~~~ @codex.",
+      "```@codex.``` @bob.",
+      "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.",
+      "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "请检查以下示例\r\n\r\n- 示例\r\n\r\n\t```text\r\n   @codex.\r\n   ```\r\n\r\n@jade.",
+      "```console\n\t```\n@codex.\n```\n@jade.",
+      "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade.",
+      "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "Check\n\n9. first\n10. second\n\n   ~~~text\n@codex.\n~~~\n\n@jade.",
+      "Check\r\n\r\n1. first\r\n2.  second\r\n\r\n   ```text\r\n@codex.\r\n```\r\n\r\n@jade.",
+      "Check\n\n9. first\n10.\n   ~~~text\n@codex.\n~~~\n\n@jade.",
+      "Check\n\n- \n   ~~~text\n  @codex.\n  ~~~\n\n@jade.",
+      "Check\n\n* \n   ```text\n  @codex.\n  ```\n\n@jade.",
+      "Check\n\n- first\n  1. one\n  2. ```text\n     @codex.\n     ```\n\n@jade.",
+      "Check\r\n\r\n- first\r\n  1. one\r\n  2. ~~~text\r\n     @codex.\r\n     ~~~\r\n\r\n@jade.",
+      "Title\n===\n    @codex.\n\n@jade.",
+      "10. item\n    > @codex.\n    > @alice.\n\n@jade.",
+      "Check\n\n> quote\n\t> @codex.\n\n@jade.",
+      "Check\r\n\r\n> quote\r\n \t> @codex.\r\n\r\n@jade.",
+      "Check\n\n10. > quote\n\t\t> @codex.\n\n@jade.",
+      "Check\n\n> - item\n\t> @codex.\n\n@jade.",
+      "Check\n\npara\n\t> @codex.\n\n@jade.",
+      "Check\n\n- first\n100. second\n    > @codex.\n\n@jade.",
+      "Check\r\n\r\n1. first\r\n100) second\r\n    > @codex.\r\n\r\n@jade.",
+      "Check\n\n- first\n2.   second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n2.   second\n     > @codex.\n\n@jade.",
+      "Check\n\n> quote\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\npara\n100. second\n    > @codex.\n\n@jade.",
+      "Check\n\n- first\n  para\n  2. second\n    > @codex.\n\n@jade.",
     ];
-    for (const sample of samples) {
-      expect(maskNonMentionText(sample)).toBe(protocolMask(sample));
-      expect(maskQuotePairs(sample)).toBe(protocolPairs(sample));
+    const knownSets: Array<readonly string[] | undefined> = [
+      undefined,
+      ["worker.", "worker", "helper.", "."],
+    ];
+    for (const known of knownSets) {
+      for (const sample of samples) {
+        expect(maskNonMentionText(sample)).toBe(protocolMask(sample));
+        expect(maskQuotePairs(sample)).toBe(protocolPairs(sample));
+        expect(matchMentions(sample, known)).toEqual(protocolMatchMentions(sample, known));
+        expect(parseMentions(sample, known)).toEqual(protocolParseMentions(sample, known));
+        for (const target of [
+          "codex",
+          "claude",
+          "gpt-5.5",
+          "bob",
+          "worker.",
+          "worker",
+          u32,
+          u31,
+          ".",
+        ]) {
+          expect(isMentioned(sample, target, known)).toBe(
+            protocolIsMentioned(sample, target, known),
+          );
+        }
+      }
     }
+  });
+
+  it("跨边界组合矩阵（句末点、省略号、历史带点名、32 字符边界、富文本加粗、邮箱/代码/引号）与协议包全量一致", () => {
+    const u31 = "a".repeat(31);
+    const u32 = "b".repeat(32);
+    const u33 = "c".repeat(33);
+    const prefixes = [
+      "",
+      " ",
+      "中文",
+      "(",
+      "a",
+      "user",
+      "「",
+      "`",
+      "> ",
+      "```console\n```~\n",
+      "~~~console\n~~~`\n",
+      "````md\n```ts\n",
+      "```",
+      "~~~ ",
+    ];
+    const cores = [
+      "codex",
+      "gpt-5",
+      "gpt-5.5",
+      "worker.",
+      "worker",
+      "helper..",
+      ".",
+      "...",
+      u31,
+      u32,
+      u33,
+      `${u31}.`,
+    ];
+    const suffixes = ["", ".", "..", "...", " ", "。", ")", "**5**", ".**5**", ".com", "」", "`"];
+    const knownSets: Array<readonly string[] | undefined> = [
+      undefined,
+      ["worker.", "worker", "helper..", "."],
+    ];
+    let checked = 0;
+    for (const prefix of prefixes) {
+      for (const core of cores) {
+        for (const suffix of suffixes) {
+          const text = `${prefix}@${core}${suffix}`;
+          for (const known of knownSets) {
+            expect(matchMentions(text, known)).toEqual(protocolMatchMentions(text, known));
+            expect(parseMentions(text, known)).toEqual(protocolParseMentions(text, known));
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBe(prefixes.length * cores.length * suffixes.length * knownSets.length);
   });
 });
 

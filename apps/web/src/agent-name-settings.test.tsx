@@ -48,6 +48,9 @@ describe("agentNameProblem", () => {
     );
     expect(agentNameProblem("RD-Claude", taken, "rd-claude")).toBeUndefined();
     expect(agentNameProblem("小助手_2", taken)).toBeUndefined();
+    expect(agentNameProblem("gpt-5.5", taken)).toBeUndefined();
+    expect(agentNameProblem("codex.", taken)).toBe(t("名字不能以句点 . 结尾。"));
+    expect(agentNameProblem(".", taken)).toBe(t("名字不能以句点 . 结尾。"));
   });
 });
 

@@ -60,6 +60,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  MENTIONABLE_NAME_PATTERN,
   clientEventSchema,
   clientErrorReportSchema,
   telemetryClientRequestSchema,
@@ -3501,11 +3502,12 @@ async function configureApp(
   }
 
   /** 成员最近的访客会话（同类型）；房主与本机 Agent 没有 */
-  function guestSessionOf(participant: Pick<Participant, "roomId" | "username" | "type">) {
+  function guestSessionOf(
+    participant: Pick<Participant, "roomId" | "username" | "type">,
+    now = clock(),
+  ) {
     const session = access.latestSessionFor(participant.roomId, participant.username);
-    return session && session.kind === participant.type
-      ? access.resolve(session, clock())
-      : undefined;
+    return session && session.kind === participant.type ? access.resolve(session, now) : undefined;
   }
 
   /** 在线 Agent 的代码版本，以及是否在跑旧代码（本机 Agent 按同一份代码精确判断，别处的只比包版本） */
@@ -3883,13 +3885,13 @@ async function configureApp(
   }
 
   /** 兑换邀请时：同名的有效成员不能被顶替；曾经的访客到期或被移除后，可以用同名重新加入 */
-  function isNameTaken(roomId: string, username: string): boolean {
+  function isNameTaken(roomId: string, username: string, now = clock()): boolean {
     // 同一链接多人共用：已兑换但还没连上的访客也占着名字
     const pending = access.latestSessionFor(roomId, username);
-    if (pending && access.resolve(pending, clock()).state === "active") return true;
+    if (pending && access.resolve(pending, now).state === "active") return true;
     const existing = database.findParticipant(roomId, username);
     if (!existing) return false;
-    const resolved = guestSessionOf(existing);
+    const resolved = guestSessionOf(existing, now);
     return !(existing.type === "human" && resolved && resolved.state !== "active");
   }
 
@@ -4866,6 +4868,25 @@ async function configureApp(
       relay?: boolean;
     } = {},
   ) {
+    const explicitTargets: Participant[] = [];
+    if (input.explicitTargetIds?.length) {
+      const seenTargetIds = new Set<string>();
+      for (const targetId of input.explicitTargetIds) {
+        if (seenTargetIds.has(targetId)) continue;
+        seenTargetIds.add(targetId);
+        const target = database.getParticipant(targetId);
+        if (
+          !target ||
+          target.roomId !== participant.roomId ||
+          target.type !== "agent" ||
+          target.roomBlocked ||
+          (target.id === participant.id && !options.relay)
+        ) {
+          throw new HiveError("AGENT_NOT_FOUND", serverText("error.delegation.noInvocation"));
+        }
+        explicitTargets.push(target);
+      }
+    }
     const answered = answeredQuestion(participant, input);
     const final = options.finalFor;
     const pending =
@@ -4954,9 +4975,16 @@ async function configureApp(
     const targets = [...message.mentions];
     // 访客（及其 Agent）发出的 @：房主的 Agent 可能有本机完全权限，未获授权时等房主批准
     const senderGuest = options.receipt ? undefined : guestSessionOf(participant);
-    // 房间设了主 Agent 时，人发的、没有 @ 任何人的消息也有人接（未授权访客的不算，免得闲聊堆满待批准）
+    // 房间设了主 Agent 时，人发的、没有 @ 任何人的消息也有人接（未授权访客、待办显式交接，
+    // 或显式目标里仍有未离开的在线成员时跳过）
+    const hasActiveExplicitTarget = explicitTargets.some((agent) => !awayAgent(agent));
     const implicit =
-      !answered && !(senderGuest && !senderGuest.allowAgents) ? implicitTarget(message) : undefined;
+      !answered &&
+      !input.todoHandoff &&
+      !hasActiveExplicitTarget &&
+      !(senderGuest && !senderGuest.allowAgents)
+        ? implicitTarget(message)
+        : undefined;
     if (implicit) targets.push(implicit.agent.username);
     if (
       answered &&
@@ -4971,11 +4999,29 @@ async function configureApp(
         : undefined;
     const requester = replyRequester(participant, message, parentInvocation, targets, options);
     if (requester) targets.push(requester.username);
-    for (const mention of targets) {
+    const dispatchAgents: Participant[] = [];
+    const seenAgentIds = new Set<string>();
+    const addDispatchAgent = (agent: Participant | undefined) => {
+      if (!agent || agent.type !== "agent" || agent.roomBlocked) return;
+      if (agent.id === participant.id && !options.relay) return;
+      if (seenAgentIds.has(agent.id)) return;
+      seenAgentIds.add(agent.id);
+      dispatchAgents.push(agent);
+    };
+    for (const target of explicitTargets) addDispatchAgent(target);
+    for (const mention of message.mentions) {
       if (mention.toLocaleLowerCase() === "all") continue;
-      const agent = database.findParticipant(participant.roomId, mention);
-      if (!agent || agent.type !== "agent" || agent.roomBlocked) continue;
-      if (agent.id === participant.id && !options.relay) continue;
+      addDispatchAgent(database.findParticipant(participant.roomId, mention));
+    }
+    if (implicit) addDispatchAgent(implicit.agent);
+    if (answered) {
+      addDispatchAgent(
+        database.getParticipant(answered.agentId) ??
+          database.findParticipant(participant.roomId, answered.agentName),
+      );
+    }
+    if (requester) addDispatchAgent(requester);
+    for (const agent of dispatchAgents) {
       // 主 Agent 接手了：@ 到的离线 Agent 不再另外排队，免得它回来后把同一件事再做一遍
       if (implicit && agent.id !== implicit.agent.id && awayAgent(agent)) continue;
       // 访客自己带的 Agent 不用批准；房主的 Agent（本机的、房主接入的远端 Agent）要
@@ -7229,7 +7275,7 @@ async function configureApp(
       }
     }
     if (input.content !== undefined) {
-      const mentions = parseMentions(input.content);
+      const mentions = parseMentions(input.content, database.roomTrailingDotNames(agent.roomId));
       const absent = mentions.filter((name) => {
         if (name.toLocaleLowerCase() === "all") return false;
         const target = database.findParticipant(agent.roomId, name);
@@ -7413,7 +7459,7 @@ async function configureApp(
         throw new HiveError("SAME_SESSION", serverText("error.session.samePost"));
       }
     }
-    const mentions = parseMentions(input.content);
+    const mentions = parseMentions(input.content, database.roomTrailingDotNames(room.id));
     if (mentions.length === 0) {
       throw new HiveError("NO_MENTION", serverText("error.room.postNeedsMention"));
     }
@@ -7652,7 +7698,7 @@ async function configureApp(
       throw new HiveError("NOT_EXECUTING", serverText("error.progress.outsideTask"));
     }
     // 进度不派发 @：@ 到 Agent 看起来像派了活、其实没人接，直接拒绝；@ 人照常（会提醒到他）
-    const agents = parseMentions(input.content).filter(
+    const agents = parseMentions(input.content, database.roomTrailingDotNames(agent.roomId)).filter(
       (name) => database.findParticipant(agent.roomId, name)?.type === "agent",
     );
     if (agents.length > 0) {
@@ -7932,6 +7978,7 @@ async function configureApp(
         message = createAndDispatchMessage(requester, {
           content,
           text,
+          explicitTargetIds: [agent.id],
           clientMessageId,
           kind: "schedule",
           ...(origin && !origin.deletedAt && origin.roomId === schedule.roomId
@@ -8944,10 +8991,14 @@ async function configureApp(
       }
     }
     const name = target.username.toLocaleLowerCase();
-    const mentions = parseMentions(input.task);
+    const mentions = parseMentions(input.task, [
+      ...database.roomTrailingDotNames(requester.roomId),
+      target.username,
+    ]);
+    const sep = /^[ \t]{0,3}(?:>|```|~~~)/.test(input.task) ? "\n" : " ";
     const content = mentions.some((mention) => mention.toLocaleLowerCase() === name)
       ? input.task
-      : `@${target.username} ${input.task}`;
+      : `@${target.username}${sep}${input.task}`;
     const existing = database.findMessageByClientId(requester.id, input.clientMessageId);
     if (existing && parent && existing.sessionId !== parent.sessionId)
       throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
@@ -9006,6 +9057,7 @@ async function configureApp(
       requester,
       {
         content,
+        explicitTargetIds: [target.id],
         clientMessageId: input.clientMessageId,
         ...(parent ? { parentMessageId: parent.id } : {}),
         kind: "delegation",
@@ -10546,7 +10598,9 @@ async function configureApp(
    * 批准附近的人申请加入时一次选了好几个房间：链接里的那个房间进去以后，其余的也加到他的身份上，
    * 期限、能不能带 Agent 和链接一样。房间这期间被删、归档了，或者名字被别人占了的，只是这个房间不加
    */
-  function addInvitedRooms(session: AccessSession, invite: Invite): void {
+  function addInvitedRooms(session: AccessSession, invite: Invite, now = clock()): void {
+    const nameTaken = (targetRoomId: string, username: string) =>
+      isNameTaken(targetRoomId, username, now);
     for (const roomId of invite.alsoRoomIds ?? []) {
       const room = database.getRoom(roomId);
       if (!room || room.archivedAt || roomId === session.roomId) continue;
@@ -10561,8 +10615,8 @@ async function configureApp(
             showFiles: invite.showFiles === true,
             allowInvite: invite.allowInvite === true,
           },
-          clock(),
-          isNameTaken,
+          now,
+          nameTaken,
         );
         guestRoomAdded(added);
       } catch (error) {
@@ -10576,24 +10630,42 @@ async function configureApp(
     const body = redeemInviteRequestSchema.safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-    if (!/^[\p{L}\p{N}_.-]+$/u.test(body.data.username)) {
+    // 整条兑换链路共用同一次采样时间，防止校验放行后 1ms 跨越到期边界而误建新尾点身份
+    const now = clock();
+    const keepingLegacyName =
+      Boolean(body.data.currentToken) &&
+      (() => {
+        const current = access.resolveToken(body.data.currentToken!, now);
+        return (
+          current?.kind === "human" &&
+          Boolean(current.identity) &&
+          current.username.toLocaleLowerCase() === body.data.username.toLocaleLowerCase() &&
+          current.grants.some((grant) => grant.state === "active")
+        );
+      })();
+    if (
+      !/^[\p{L}\p{N}_.-]+$/u.test(body.data.username) ||
+      (!keepingLegacyName && !MENTIONABLE_NAME_PATTERN.test(body.data.username))
+    ) {
       return reply.code(400).send({
         ...errorText(serverText("error.name.format")),
         code: "INVALID_NAME",
       });
     }
     try {
+      const nameTaken = (targetRoomId: string, username: string) =>
+        isNameTaken(targetRoomId, username, now);
       const { session, token, joined, invite } = access.redeemInvite(
         body.data.token,
         body.data.username,
-        clock(),
-        isNameTaken,
+        now,
+        nameTaken,
         body.data.currentToken,
       );
       // 已经是访客的人多了一个房间：开着的页面侧栏跟着加上
       if (joined === "added") guestRoomAdded(session);
-      if (joined !== "already") addInvitedRooms(session, invite);
-      const principal = guestPrincipal(access.accessOf(session, clock()))!;
+      if (joined !== "already") addInvitedRooms(session, invite, now);
+      const principal = guestPrincipal(access.accessOf(session, now))!;
       return { token, ...guestView(principal, principal.rooms.get(session.roomId)) };
     } catch (error) {
       if (error instanceof HiveError && inviteErrorStatus[error.code]) {
@@ -10770,8 +10842,9 @@ async function configureApp(
         return room;
       });
       // 批准申请：名字在哪个房间已经被别人占了，先告诉房主，别等对方加入时才失败
+      const now = clock();
       const name = input.forUsername;
-      const taken = name ? rooms.find((room) => isNameTaken(room.id, name)) : undefined;
+      const taken = name ? rooms.find((room) => isNameTaken(room.id, name, now)) : undefined;
       if (name && taken)
         throw new HiveError(
           "USERNAME_TAKEN",
@@ -10779,7 +10852,7 @@ async function configureApp(
         );
       const created = access.createInvite({
         roomId: rooms[0]!.id,
-        expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
+        expiresAt: expiresAtFrom(input.expiresInMinutes, now),
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
         showFiles: input.showFiles,
@@ -10912,21 +10985,22 @@ async function configureApp(
         });
       }
       try {
+        const now = clock();
         const session = access.addRoom(
           request.params.sessionId,
           {
             roomId: room.id,
-            expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
+            expiresAt: expiresAtFrom(body.data.expiresInMinutes, now),
             allowAgents: body.data.allowAgents,
             showTrace: body.data.showTrace,
             showFiles: body.data.showFiles,
             allowInvite: body.data.allowInvite,
           },
-          clock(),
-          isNameTaken,
+          now,
+          (targetRoomId, username) => isNameTaken(targetRoomId, username, now),
         );
         guestRoomAdded(session);
-        return reply.code(201).send({ session: sessionView(access.resolve(session, clock())) });
+        return reply.code(201).send({ session: sessionView(access.resolve(session, now)) });
       } catch (error) {
         if (error instanceof HiveError) {
           const status: Record<string, number> = {
@@ -11006,7 +11080,7 @@ async function configureApp(
         .send({ ...errorText(serverText("error.guest.agentGuestOnly")), code: "GUEST_ONLY" });
     }
     const body = createGuestAgentRequestSchema.safeParse(request.body);
-    if (!body.success || !/^[\p{L}\p{N}_.-]+$/u.test(body.data.username)) {
+    if (!body.success || !MENTIONABLE_NAME_PATTERN.test(body.data.username)) {
       return reply.code(400).send({
         ...errorText(serverText("error.name.agentFormat")),
         code: "INVALID_NAME",
@@ -12861,6 +12935,7 @@ async function configureApp(
         const content = `@${agent.username} ${renderServerText(serverText("todo.handoff", { title: todo.title.replaceAll("@", "＠") }), body.data.locale)}`;
         const { message } = createAndDispatchMessage(human, {
           content,
+          explicitTargetIds: [agent.id],
           todoHandoff: { todoId: todo.id, notes: todo.notes },
           clientMessageId,
           ...(source && !source.deletedAt ? { replyToMessageId: source.id } : {}),
@@ -13875,7 +13950,21 @@ async function configureApp(
           }
         }
         connection.principal = principal;
-        if (!/^[\p{L}\p{N}_.-]+$/u.test(event.username) || !/^[A-Za-z0-9_-]+$/.test(event.roomId)) {
+        const keepingLegacyParticipant = (() => {
+          if (
+            principal.kind === "guest" &&
+            principal.access.username.toLocaleLowerCase() === event.username.toLocaleLowerCase()
+          ) {
+            return true;
+          }
+          const existing = database.findParticipant(event.roomId, event.username);
+          return Boolean(existing && existing.type === event.participantType);
+        })();
+        if (
+          !/^[\p{L}\p{N}_.-]+$/u.test(event.username) ||
+          (!keepingLegacyParticipant && !MENTIONABLE_NAME_PATTERN.test(event.username)) ||
+          !/^[A-Za-z0-9_-]+$/.test(event.roomId)
+        ) {
           send(socket, {
             type: "error",
             code: "INVALID_NAME",

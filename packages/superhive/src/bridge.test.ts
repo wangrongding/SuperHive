@@ -31,6 +31,14 @@ describe("shouldProcessMention", () => {
     ).toBe(true);
     expect(
       shouldProcessMention({
+        message: message({ content: "can you check this, @agent-a.", mentions: ["agent-a"] }),
+        username: "agent-a",
+        ownParticipantId: "self",
+        processedMessageIds: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldProcessMention({
         message: message({ content: "hello everyone", mentions: [] }),
         username: "agent-a",
         ownParticipantId: "self",
@@ -98,5 +106,25 @@ describe("shouldProcessMention", () => {
   it("detects when the Agent already sent through the Hive MCP tool", () => {
     expect(hasAgentMessage([message({ senderId: "self" })], "self")).toBe(true);
     expect(hasAgentMessage([message({ senderId: "another-agent" })], "self")).toBe(false);
+  });
+
+  it("distinguishes legacy trailing-dot usernames from coexisting dotless usernames", () => {
+    const legacyMsg = message({ content: "@worker. please review", mentions: ["worker."] });
+    expect(
+      shouldProcessMention({
+        message: legacyMsg,
+        username: "worker.",
+        ownParticipantId: "dot-id",
+        processedMessageIds: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldProcessMention({
+        message: legacyMsg,
+        username: "worker",
+        ownParticipantId: "plain-id",
+        processedMessageIds: [],
+      }),
+    ).toBe(false);
   });
 });

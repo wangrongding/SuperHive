@@ -6,9 +6,15 @@ import {
   matchesArtifactFilter,
   roomWorkspaceSchema,
   isMentioned,
+  localAgentNameSchema,
+  localAgentSchema,
   maskNonMentionText,
   maskQuotedText,
+  matchMentions,
+  matchMentionTokens,
+  nearbyKnockNameSchema,
   parseMentions,
+  stripTrailingMentionDots,
   stripUnsafeCharacters,
   whiteboardArchiveRequestSchema,
   whiteboardRemovedEventSchema,
@@ -287,6 +293,93 @@ describe("mentions", () => {
     ]);
   });
 
+  it("leaves a sentence's period out of the name but keeps dots inside it", () => {
+    expect(parseMentions("can you check this, @codex.")).toEqual(["codex"]);
+    expect(parseMentions("over to you @claude... and @gpt-5.5.")).toEqual(["claude", "gpt-5.5"]);
+    expect(parseMentions("try @gpt-5.5... please")).toEqual(["gpt-5.5"]);
+    expect(parseMentions("ask @codex. Then ask @Codex")).toEqual(["codex"]);
+    expect(parseMentions("an @. on its own, @... too")).toEqual([]);
+    expect(isMentioned("thanks @codex.", "codex")).toBe(true);
+    expect(isMentioned("use @gpt-5.5", "gpt-5")).toBe(false);
+    expect(isMentioned("use @gpt-5.5...", "gpt-5.5")).toBe(true);
+    expect(isMentioned("just @.", ".")).toBe(false);
+    expect(stripTrailingMentionDots("gpt-5.5...")).toBe("gpt-5.5");
+    expect(stripTrailingMentionDots("...")).toBe("");
+  });
+
+  it("handles 32-char boundaries, spans, code/quote/email exclusions, and CJK punctuation", () => {
+    const u32 = "a".repeat(32);
+    const u31 = "b".repeat(31);
+    const u33 = "c".repeat(33);
+    expect(parseMentions(`check @${u32}. and @${u32}...`)).toEqual([u32]);
+    expect(parseMentions(`check @${u31}.. done`)).toEqual([u31]);
+    // 33 字（含中间点或纯字母）不能被截断成前 31/32 字误匹配
+    expect(parseMentions(`@${u31}.x and @${u33}.`)).toEqual([]);
+    expect(isMentioned(`@${u31}.x`, u31)).toBe(false);
+    expect(isMentioned(`@${u33}.`, u33.slice(0, 32))).toBe(false);
+
+    // 精确位置：句末句点留在提及范围外
+    const text = "hi @codex. @gpt-5.5... @. a@b.com 请@小明。请@小红.";
+    expect(matchMentions(text)).toEqual([
+      { index: 3, length: 6, username: "codex" },
+      { index: 11, length: 8, username: "gpt-5.5" },
+      { index: 35, length: 3, username: "小明" },
+      { index: 40, length: 3, username: "小红" },
+    ]);
+    expect(matchMentionTokens("`@codex.`")).toEqual([{ index: 1, length: 6, username: "codex" }]);
+
+    // 历史已存成员名以点结尾（worker. 与 worker 共存）时按已知成员最长匹配，不剥点误派给 worker
+    expect(parseMentions("@worker. Please review", ["worker.", "worker"])).toEqual(["worker."]);
+    expect(parseMentions("Thanks @worker..", ["worker.", "worker"])).toEqual(["worker."]);
+    expect(parseMentions("@worker Please review", ["worker.", "worker"])).toEqual(["worker"]);
+    expect(parseMentions("Thanks @codex.", ["worker.", "worker"])).toEqual(["codex"]);
+    expect(matchMentions("Thanks @worker..", ["worker.", "worker"])).toEqual([
+      { index: 7, length: 8, username: "worker." },
+    ]);
+    expect(isMentioned("@worker. Please review", "worker.")).toBe(true);
+    expect(isMentioned("Thanks @worker..", "worker.")).toBe(true);
+    expect(isMentioned("@worker. Please review", "worker", ["worker."])).toBe(false);
+    // 裸点名即使传进 knownNames 也不当合法历史成员
+    expect(parseMentions("just @. and @...", ["."])).toEqual([]);
+    expect(isMentioned("just @.", ".", ["."])).toBe(false);
+
+    // 代码、引号、引用块与邮箱里的带句点提及照样忽略
+    expect(parseMentions("`@codex.` 「@claude...」\n> @gpt-5.5.\n\na@codex. x.y@codex.")).toEqual(
+      [],
+    );
+  });
+
+  it("rejects trailing dots for new or renamed local agents while keeping stored records readable", () => {
+    expect(localAgentNameSchema.safeParse("codex").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("gpt-5.5").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("小助手_2").success).toBe(true);
+    expect(localAgentNameSchema.safeParse("codex.").success).toBe(false);
+    expect(localAgentNameSchema.safeParse("gpt-5.5.").success).toBe(false);
+    expect(localAgentNameSchema.safeParse(".").success).toBe(false);
+    expect(localAgentNameSchema.safeParse("...").success).toBe(false);
+    expect(nearbyKnockNameSchema.safeParse("alice").success).toBe(true);
+    expect(nearbyKnockNameSchema.safeParse("alice.").success).toBe(false);
+    expect(nearbyKnockNameSchema.safeParse(".").success).toBe(false);
+    // 历史已存记录（localAgentSchema）仍能正常读取，避免卡住旧房间数据
+    expect(
+      localAgentSchema.safeParse({
+        id: "00000000-0000-4000-8000-000000000001",
+        provider: "codex",
+        name: "legacy.",
+        access: "read-only",
+        cwd: null,
+        model: null,
+        status: "stopped",
+        pid: null,
+        startedAt: null,
+        lastExitCode: null,
+        lastError: null,
+        restarts: 0,
+        createdAt: "2026-12-01T00:00:00.000Z",
+      }).success,
+    ).toBe(true);
+  });
+
   it("matches an exact username", () => {
     expect(isMentioned("hello @agent-a", "agent-a")).toBe(true);
     expect(isMentioned("hello @agent-ab", "agent-a")).toBe(false);
@@ -309,6 +402,220 @@ describe("parseMentions 跳过代码", () => {
     expect(parseMentions("~~~\n@rd\n")).toEqual([]);
     expect(parseMentions("未闭合的 ` 反引号 @carol")).toEqual(["carol"]);
     expect(parseMentions("邮件 me@example.com 与中文后直接@小明")).toEqual(["小明"]);
+  });
+
+  it("围栏代码块按 CommonMark 逐行记录符号与长度，混合围栏不提前闭合、信息串提及不误唤醒", () => {
+    // 混合符号行 ```~ / ~~~` 不能提前闭合围栏
+    expect(parseMentions("```console\n```~\n@codex.\n```")).toEqual([]);
+    expect(parseMentions("```console\n```~\n@codex.\n```\n@bob.")).toEqual(["bob"]);
+    expect(parseMentions("~~~console\n~~~`\n@codex.\n~~~")).toEqual([]);
+    expect(parseMentions("~~~console\n~~~`\n@codex.\n~~~\n@bob.")).toEqual(["bob"]);
+    // 更长开启围栏不能被短围栏闭合，可被更长同符号围栏闭合
+    expect(parseMentions("````md\n```ts\n@codex.\n```\n````\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("```md\n@codex.\n````\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("```md\n    ```\n@codex.\n```")).toEqual([]);
+    expect(parseMentions("```md\n``` trailing\n@codex.\n```")).toEqual([]);
+    // 单行围栏起始信息串里的 @ 不误唤醒；含反引号的同行 ```code``` 仍按行内代码遮罩
+    expect(parseMentions("```@codex.")).toEqual([]);
+    expect(parseMentions("```console @codex.")).toEqual([]);
+    expect(parseMentions("~~~ @codex.")).toEqual([]);
+    expect(parseMentions("~~~ @codex. ~~~")).toEqual([]);
+    expect(parseMentions("```@codex.``` @bob.")).toEqual(["bob"]);
+    // CRLF 换行下围栏遮罩与位置偏移保持等长
+    const crlf = "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.";
+    expect(maskNonMentionText(crlf)).toHaveLength(crlf.length);
+    expect(parseMentions(crlf)).toEqual(["bob"]);
+  });
+
+  it("列表容器内相对缩进与 CommonMark 4 列 Tab 展开围栏（含 24+ 组组合与顶层 Tab 伪结束符）", () => {
+    // #30783 原复现用例：列表内 Tab 开启围栏 + 3 空格正文/结束符 + 块外正文提及
+    const repro = "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.";
+    expect(maskNonMentionText(repro)).toHaveLength(repro.length);
+    expect(parseMentions(repro)).toEqual(["jade"]);
+
+    // 顶层代码块中的 Tab 缩进伪结束符仍属于代码内容，不能提前闭合
+    expect(parseMentions("```console\n\t```\n@codex.\n```\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("~~~console\n\t~~~\n@codex.\n~~~\n@jade.")).toEqual(["jade"]);
+
+    // 有序/无序列表 × LF/CRLF × 反引号/波浪线 × 多种 Tab/空格缩进组合全量校验
+    for (const marker of ["1.", "-", "10.", "*"]) {
+      for (const eol of ["\n", "\r\n"]) {
+        for (const fence of ["```", "~~~"]) {
+          for (const [openInd, bodyInd, closeInd] of [
+            ["\t", "   ", "   "],
+            ["\t", "\t", "\t"],
+            ["   ", "\t", "\t"],
+            ["   ", "   ", "   "],
+            ["    ", "    ", "    "],
+            ["    ", "   ", "   "],
+            ["\t", "    ", "    "],
+          ]) {
+            const text = [
+              "请检查以下示例",
+              "",
+              `${marker} 示例`,
+              "",
+              `${openInd}${fence}text`,
+              `${bodyInd}@codex.`,
+              `${closeInd}${fence}`,
+              "",
+              "@jade.",
+            ].join(eol);
+            expect(maskNonMentionText(text)).toHaveLength(text.length);
+            // 10. 列表内容列宽为 4：body/close 若仅 3 空格会退出列表，结果与 ReactMarkdown 一致
+            const expected =
+              marker !== "10."
+                ? ["jade"]
+                : openInd === "   "
+                  ? closeInd === "   "
+                    ? ["jade"]
+                    : []
+                  : bodyInd === "   "
+                    ? ["codex"]
+                    : closeInd === "   "
+                      ? []
+                      : ["jade"];
+            expect(parseMentions(text)).toEqual(expected);
+          }
+        }
+      }
+    }
+
+    // 列表首行同起围栏、嵌套列表围栏、退出列表闭合内层围栏、懒惰续行后 Tab 围栏与缩进代码块
+    expect(parseMentions("1. ```text\n   @codex.\n   ```\n\n@jade.")).toEqual(["jade"]);
+    expect(
+      parseMentions("1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade."),
+    ).toEqual(["jade"]);
+    expect(parseMentions("1. 示例\n\n   ~~~text\n   @codex.\n  ~~~\n\n@jade.")).toEqual([]);
+    expect(parseMentions("1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.")).toEqual([
+      "bob",
+      "jade",
+    ]);
+    expect(parseMentions("1. 示例\n\t@codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+    expect(parseMentions("示例\n\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+  });
+
+  it("连续编号同级项、空列表项、嵌套列表第二项开围栏、Setext 标题后缩进代码与列表内显式 > 引用块", () => {
+    // #30804：连续编号 9.→10.、双空格、空项与带尾空格空项（5 类 × 2 围栏 × LF/CRLF）
+    for (const eol of ["\n", "\r\n"]) {
+      for (const fence of ["```", "~~~"]) {
+        const samples = [
+          [
+            "Check",
+            "",
+            "9. first",
+            "10. second",
+            "",
+            `   ${fence}text`,
+            "@codex.",
+            fence,
+            "",
+            "@jade.",
+          ].join(eol),
+          [
+            "Check",
+            "",
+            "1. first",
+            "2.  second",
+            "",
+            `   ${fence}text`,
+            "@codex.",
+            fence,
+            "",
+            "@jade.",
+          ].join(eol),
+          ["Check", "", "9. first", "10.", `   ${fence}text`, "@codex.", fence, "", "@jade."].join(
+            eol,
+          ),
+          ["Check", "", "- ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(eol),
+          ["Check", "", "* ", `   ${fence}text`, "  @codex.", `  ${fence}`, "", "@jade."].join(eol),
+          [
+            "Check",
+            "",
+            "- first",
+            "  1. one",
+            `  2. ${fence}text`,
+            "     @codex.",
+            `     ${fence}`,
+            "",
+            "@jade.",
+          ].join(eol),
+        ];
+        for (const text of samples) {
+          expect(maskNonMentionText(text)).toHaveLength(text.length);
+          expect(parseMentions(text)).toEqual(["jade"]);
+        }
+      }
+    }
+
+    // Setext 标题下划线后的 4 空格缩进代码（非懒续行结束段落；懒续行 === 不算 Setext）
+    expect(parseMentions("Title\n===\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("Title\n-\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. Title\n   ===\n       @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. Title\n===\n    @codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+    expect(parseMentions("Title\n\n===\n    @codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+
+    // 列表内显式 > 引用块被 maskNonMentionText 遮罩，且无 > 的下一行继续保留既有约定
+    expect(parseMentions("- > @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("1. > @codex.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("10. item\n    > @codex.\n    > @alice.\n\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("10. item\n    > 「原话\n    @jade 看下」")).toEqual(["jade"]);
+    expect(maskNonMentionText("10. item\n    > @codex.\n\n@jade.")).toHaveLength(
+      "10. item\n    > @codex.\n\n@jade.".length,
+    );
+  });
+
+  it("引用容器懒续行缩进后显式 > 照常遮罩（非引用段与无 > 下一行不误遮），切换列表标记按新项重算缩进", () => {
+    // #30843 阻塞 1：引用续行经 Tab/空格缩进后仍带显式 > 时遮罩引用内提及（覆盖 LF/CRLF）
+    for (const eol of ["\n", "\r\n"]) {
+      const maskedCases = [
+        ["Check", "", "> quote", "\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", " \t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "10. > quote", "\t\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- item", "  > quote", "\t> @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> - item", "\t> @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of maskedCases) {
+        expect(maskNonMentionText(text)).toHaveLength(text.length);
+        expect(parseMentions(text)).toEqual(["jade"]);
+      }
+      // 不在引用容器内的普通段落缩进 Tab + > 不被误遮
+      expect(parseMentions(["Check", "", "para", "\t> @codex.", "", "@jade."].join(eol))).toEqual([
+        "codex",
+        "jade",
+      ]);
+    }
+    // 既有产品契约：无 > 的下一行继续照常识别提及
+    expect(parseMentions(">@rd\n  > > @kimi\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("> 「原话\n@rd 看下」")).toEqual(["rd"]);
+
+    // #30843 阻塞 2：切换列表标记时结束旧容器并重算新项缩进，不再漏派正文提及
+    for (const eol of ["\n", "\r\n"]) {
+      const literalQuoteCases = [
+        ["Check", "", "- first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "* first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "+ first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "1. first", "100) second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "1) first", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "2.   second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "> quote", "100. second", "    > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "para", "100. second", "    > @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of literalQuoteCases) {
+        expect(maskNonMentionText(text)).toHaveLength(text.length);
+        expect(parseMentions(text)).toEqual(["codex", "jade"]);
+      }
+      // 达到新项缩进列宽或仍在当前列表段落内时，> 为真引用块被遮罩
+      const realQuoteCases = [
+        ["Check", "", "- first", "100. second", "     > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "2.   second", "     > @codex.", "", "@jade."].join(eol),
+        ["Check", "", "- first", "  para", "  2. second", "    > @codex.", "", "@jade."].join(eol),
+      ];
+      for (const text of realQuoteCases) {
+        expect(parseMentions(text)).toEqual(["jade"]);
+      }
+    }
   });
 });
 

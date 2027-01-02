@@ -89,6 +89,7 @@ export function useRoomConnection({
   upsertRoom,
   removeRoom,
   onAccessLost,
+  onInvalidName,
   setConnectionState,
   setError,
   setArtifactsEpoch,
@@ -130,6 +131,8 @@ export function useRoomConnection({
   upsertRoom: (event: Extract<ServerEvent, { type: "rooms.changed" | "room.activity" }>) => void;
   removeRoom: (roomId: string) => void;
   onAccessLost: ((reason: "expired" | "revoked") => void) | undefined;
+  /** 首次加入被服务端 INVALID_NAME 拒绝：停止无效重连并交回登录页改名 */
+  onInvalidName?: ((message: string) => void) | undefined;
   setConnectionState: Dispatch<SetStateAction<"connecting" | "online" | "offline">>;
   setError: Dispatch<SetStateAction<string | undefined>>;
   setArtifactsEpoch: Dispatch<SetStateAction<number>>;
@@ -211,6 +214,7 @@ export function useRoomConnection({
     onAttachmentSpace,
     onRoomCleared,
     onAccessLost,
+    onInvalidName,
     roomName,
   });
   callbacksRef.current = {
@@ -223,6 +227,7 @@ export function useRoomConnection({
     onRoomCleared,
     upsertRoom,
     onAccessLost,
+    onInvalidName,
     roomName,
   };
   const remoteCallbacksRef = useRef({ onRemoteError, onClosed, onRoomGone });
@@ -802,6 +807,15 @@ export function useRoomConnection({
             callbacksRef.current.onAccessLost?.(
               event.code === "SESSION_EXPIRED" ? "expired" : "revoked",
             );
+          } else if (event.code === "INVALID_NAME") {
+            reconnectAllowed = false;
+            setConnectionState("offline");
+            socket.close();
+            if (callbacksRef.current.onInvalidName) {
+              callbacksRef.current.onInvalidName(event.message);
+            } else {
+              setError(event.message);
+            }
           } else if (event.code === "USERNAME_TAKEN") {
             reconnectAllowed = false;
             setConnectionState("offline");

@@ -2259,7 +2259,7 @@ function MessageItem({
                 >
                   <span className="message-machine-label">
                     <span>
-                      {splitMentions(preview.label).map((part, index) =>
+                      {splitMentions(preview.label, membersByName.keys()).map((part, index) =>
                         part.mention ? <mark key={index}>{part.text}</mark> : part.text,
                       )}
                     </span>
@@ -2267,7 +2267,7 @@ function MessageItem({
                   </span>
                   {preview.text && (
                     <span className="message-machine-text">
-                      {splitMentions(preview.text).map((part, index) =>
+                      {splitMentions(preview.text, membersByName.keys()).map((part, index) =>
                         part.mention ? <mark key={index}>{part.text}</mark> : part.text,
                       )}
                     </span>

@@ -5,6 +5,7 @@ import path from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Participant } from "@superhive/protocol";
 import { MessageMarkdown } from "./message-markdown";
 import { MentionMembers } from "./message-mention";
 
@@ -122,6 +123,77 @@ describe("MessageMarkdown", () => {
     expect(marks("原话「@rd 第一行\n第二行」@bob")).toEqual(["@bob"]);
     expect(marks("> #3 · bob\n> @rd 说的\n\n@codex 看下")).toEqual(["@codex"]);
     expect(marks("没闭合「@kimi 也算，it’s @rd’s")).toEqual(["@kimi", "@rd"]);
+  });
+
+  it("句末句号和省略号留在 @高亮 外，名字中间的点保留，同时仍匹配成员头像", () => {
+    const now = new Date().toISOString();
+    const members = new Map(
+      (["codex", "claude", "gpt-5.5"] as const).map((username) => [
+        username,
+        {
+          id: username,
+          roomId: "general",
+          username,
+          type: "agent" as const,
+          status: "online" as const,
+          joinedAt: now,
+          lastSeenAt: now,
+        },
+      ]),
+    );
+    const { container } = render(
+      <MentionMembers.Provider value={members}>
+        <MessageMarkdown
+          content={"Check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex."}
+        />
+      </MentionMembers.Provider>,
+    );
+    const marks = [...container.querySelectorAll("mark.message-mention")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["@codex", "@claude", "@gpt-5.5"]);
+    expect(container.querySelectorAll(".mention-avatar")).toHaveLength(3);
+    expect(container.textContent).toBe(
+      "Check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex.",
+    );
+  });
+
+  it("房间里真实存在历史带点成员（worker. 与 worker 共存）时，精确高亮并挂对应头像", () => {
+    const members = new Map<string, Participant>([
+      [
+        "worker.",
+        {
+          id: "u-dot",
+          roomId: "general",
+          username: "worker.",
+          type: "agent",
+          status: "online",
+          provider: "claude",
+          joinedAt: "2026-01-01T00:00:00.000Z",
+          lastSeenAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      [
+        "worker",
+        {
+          id: "u-plain",
+          roomId: "general",
+          username: "worker",
+          type: "agent",
+          status: "online",
+          provider: "codex",
+          joinedAt: "2026-01-01T00:00:00.000Z",
+          lastSeenAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    ]);
+    const { container } = render(
+      <MentionMembers.Provider value={members}>
+        <MessageMarkdown content={"@worker. Please review, Thanks @worker.. and @worker hi"} />
+      </MentionMembers.Provider>,
+    );
+    const marks = [...container.querySelectorAll("mark.message-mention")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["@worker.", "@worker.", "@worker"]);
+    expect(container.querySelectorAll(".mention-avatar")).toHaveLength(3);
+    expect(container.textContent).toBe("@worker. Please review, Thanks @worker.. and @worker hi");
   });
 
   it("链接在新标签页打开并带安全属性，裸 URL 自动成链", () => {

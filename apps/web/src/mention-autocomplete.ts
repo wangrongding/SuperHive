@@ -1,5 +1,5 @@
 import type { Participant } from "@superhive/protocol";
-import { maskNonMentionText } from "./mention-mask";
+import { matchMentions } from "./mention-mask";
 import { customPersona } from "./persona";
 
 export type MentionContext = {
@@ -130,30 +130,32 @@ export function applyMention(
   };
 }
 
-// 与消息正文的高亮规则一致：@ 前不能紧贴 ASCII 字母数字（邮箱），中文后可以直接 @
-const mentionTokenPattern = /(?<![A-Za-z0-9_.])@[\p{L}\p{N}_.-]+/gu;
-
 export type DraftSegment = { text: string; mention: boolean };
 
-/** 把草稿切成普通文本与 @提及 片段，供输入框背后的高亮层渲染；代码、引号、引用行里的不算（见 mention-mask） */
-export function splitDraftMentions(value: string): DraftSegment[] {
+/** 把草稿切成普通文本与 @提及 片段，供输入框背后的高亮层渲染；代码、引号、引用行和句末句点不算（见 mention-mask） */
+export function splitDraftMentions(value: string, knownNames?: Iterable<string>): DraftSegment[] {
   const segments: DraftSegment[] = [];
   let cursor = 0;
-  for (const match of maskNonMentionText(value).matchAll(mentionTokenPattern)) {
+  for (const match of matchMentions(value, knownNames)) {
     if (match.index > cursor)
       segments.push({ text: value.slice(cursor, match.index), mention: false });
-    segments.push({ text: match[0], mention: true });
-    cursor = match.index + match[0].length;
+    const end = match.index + match.length;
+    segments.push({ text: value.slice(match.index, end), mention: true });
+    cursor = end;
   }
   if (cursor < value.length) segments.push({ text: value.slice(cursor), mention: false });
   return segments;
 }
 
-/** 草稿里是否已经 @ 了这个人（大小写不敏感，@bob 不算 @bobby；引号里举例的不算） */
-export function draftMentions(value: string, username: string): boolean {
-  const normalized = `@${username}`.toLocaleLowerCase();
-  for (const match of maskNonMentionText(value).matchAll(mentionTokenPattern)) {
-    if (match[0].toLocaleLowerCase() === normalized) return true;
-  }
-  return false;
+/** 草稿里是否已经 @ 了这个人（大小写不敏感，@bob 不算 @bobby；句末句点、引号里举例的不算） */
+export function draftMentions(
+  value: string,
+  username: string,
+  knownNames?: Iterable<string>,
+): boolean {
+  const normalized = username.toLocaleLowerCase();
+  const known = knownNames ? [...knownNames, username] : [username];
+  return matchMentions(value, known).some(
+    (match) => match.username.toLocaleLowerCase() === normalized,
+  );
 }

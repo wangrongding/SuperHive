@@ -10,6 +10,7 @@
 
 import { plainPreview } from "./activity";
 import { t } from "./i18n";
+import { parseMentions } from "./mention-mask";
 
 /** 摘要最多几行、每行多少字；选中引用整段放进去，但也有上限 */
 const EXCERPT_LINES = 3;
@@ -101,14 +102,15 @@ export function insertQuote(
   draft: string,
   block: string,
   mention?: string,
+  knownNames?: Iterable<string>,
 ): { value: string; cursor: number } {
   const rest = stripLeadingQuote(draft).replace(/^\s+/, "");
+  const known = mention ? (knownNames ? [...knownNames, mention] : [mention]) : undefined;
   const mentioned =
-    mention &&
-    new RegExp(
-      `(?<![A-Za-z0-9_.])@${mention.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_.-])`,
-      "iu",
-    ).test(rest);
+    Boolean(mention) &&
+    parseMentions(rest, known).some(
+      (name) => name.toLocaleLowerCase() === mention!.toLocaleLowerCase(),
+    );
   const prefix = mention && !mentioned ? `@${mention} ` : "";
   const value = `${block}\n\n${prefix}${rest}`;
   return { value, cursor: value.length };

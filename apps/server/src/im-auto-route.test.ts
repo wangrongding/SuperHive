@@ -2171,4 +2171,37 @@ describe("飞书私聊免切房间", () => {
       expect.objectContaining({ id: "zdocs" }),
     );
   });
+
+  it("私聊开头 65 字符超长词（半角和全角）在模型不可用回退关键词及连续会话时均不错投到其他房间", async () => {
+    const { fake, db, posted, join, guesser } = await setup({ cards: true });
+    await join("codex", "agent", "zwork");
+    const overlong = `codex${".".repeat(59)}x`;
+
+    // 1. 模型返回 unsure（半角 / 全角）
+    guesser.answer = async () => "unsure";
+    for (const prefix of ["@", "＠"]) {
+      const content = `${prefix}${overlong} 看下`;
+      fake.emit({ text: content });
+      await posted("general", content.replace(/^＠/, "@"));
+    }
+
+    // 2. 模型不可用退回关键词兜底（半角 / 全角）
+    guesser.answer = async () => undefined;
+    for (const prefix of ["@", "＠"]) {
+      const content = `${prefix}${overlong} 回退`;
+      fake.emit({ text: content });
+      await posted("general", content.replace(/^＠/, "@"));
+    }
+
+    // 3. 在 general 发 hi 建立连续会话（sticky）后再发 65 字符超长词（半角 / 全角）
+    fake.emit({ text: "hi" });
+    await posted("general", "hi");
+    for (const prefix of ["@", "＠"]) {
+      const content = `${prefix}${overlong} 连续`;
+      fake.emit({ text: content });
+      await posted("general", content.replace(/^＠/, "@"));
+    }
+
+    expect(db.getMessages("zwork")).toHaveLength(0);
+  });
 });

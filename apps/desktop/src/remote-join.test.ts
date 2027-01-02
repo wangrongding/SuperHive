@@ -842,6 +842,128 @@ describe("runJoin", () => {
     });
     expect(storage.write).not.toHaveBeenCalled();
   });
+
+  it("兼容有效历史带点访客 Guest. 的四种远端加入场景，并继续拒绝新建或过期带点名字", async () => {
+    const legacyGuest = (rooms: string[] = ["kx001"]) => ({
+      status: 200,
+      body: {
+        role: "guest",
+        kind: "human",
+        sessionId: "s-legacy",
+        roomId: rooms[0],
+        username: "Guest.",
+        expiresAt: null,
+        allowAgents: true,
+        showTrace: true,
+        rooms: rooms.map((roomId) => ({ roomId })),
+      },
+    });
+    const storage = fakeStorage({
+      [GUEST_TOKEN_KEY]: "hvs_legacy_guest_1",
+      [USERNAME_KEY]: "Guest.",
+    });
+
+    // 1. 直接重进原房
+    const directRemote = fakeRemote({ "GET /api/access": legacyGuest(["kx001"]) });
+    expect(await inspectJoin(deps(directRemote, storage), `${ORIGIN}/#kx001`)).toMatchObject({
+      identity: { kind: "guest", username: "Guest.", roomId: "kx001" },
+    });
+    expect(await runJoin(deps(directRemote, storage), { url: `${ORIGIN}/#kx001` })).toMatchObject({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+      identity: { kind: "guest", username: "Guest.", roomId: "kx001" },
+    });
+
+    // 2. 过期邀请回原房
+    const expiredInviteRemote = fakeRemote({
+      "GET /api/access": legacyGuest(["kx001"]),
+      "GET /api/invites/preview": {
+        status: 200,
+        body: { roomId: "kx001", expiresAt: "2020-01-01T00:00:00.000Z", state: "expired" },
+      },
+    });
+    expect(await inspectJoin(deps(expiredInviteRemote, storage), LINK)).toMatchObject({
+      identity: { kind: "guest", username: "Guest.", roomId: "kx001" },
+    });
+    expect(await runJoin(deps(expiredInviteRemote, storage), { url: LINK })).toMatchObject({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+      identity: { kind: "guest", username: "Guest.", roomId: "kx001" },
+    });
+
+    // 3. 历史 Guest. 带入合规 Agent（带点 Agent 名仍被拒）
+    const agentRemote = fakeRemote({
+      "GET /api/access": legacyGuest(["kx001"]),
+      "POST /api/guest-agents": {
+        status: 201,
+        body: { username: "claude", roomId: "kx001", token: "hvs_agent_token_1" },
+      },
+    });
+    expect(
+      await runJoin(deps(agentRemote, storage), { url: `${ORIGIN}/#kx001`, agentName: "claude" }),
+    ).toMatchObject({
+      status: "joined",
+      identity: { kind: "guest", username: "Guest.", roomId: "kx001" },
+      agent: { name: "claude", roomId: "kx001", token: "hvs_agent_token_1" },
+    });
+    expect(
+      await runJoin(deps(agentRemote, storage), { url: `${ORIGIN}/#kx001`, agentName: "bot." }),
+    ).toMatchObject({
+      status: "joined",
+      agentError: { code: "INVALID_NAME" },
+    });
+
+    // 4. 同身份加入第二房：保持 Guest. 令牌不变；无有效身份时新建 Guest. 仍返回 INVALID_NAME
+    const secondRoomLink = `${ORIGIN}/#design?invite=${INVITE}`;
+    const secondRoomRemote = fakeRemote({
+      "GET /api/access": legacyGuest(["kx001"]),
+      "GET /api/invites/preview": {
+        status: 200,
+        body: { roomId: "design", expiresAt: null, state: "valid", roomName: "设计" },
+      },
+      "POST /api/invites/redeem": (init) => {
+        expect(JSON.parse(init.body ?? "{}")).toEqual({
+          token: INVITE,
+          username: "Guest.",
+          currentToken: "hvs_legacy_guest_1",
+        });
+        return {
+          status: 200,
+          body: {
+            token: "hvs_legacy_guest_1",
+            ...legacyGuest(["kx001", "design"]).body,
+            roomId: "design",
+          },
+        };
+      },
+    });
+    expect(await inspectJoin(deps(secondRoomRemote, storage), secondRoomLink)).toMatchObject({
+      lastName: "Guest.",
+      identity: {
+        kind: "invite",
+        state: "valid",
+        previous: { username: "Guest.", roomId: "kx001", multiRoom: true },
+      },
+    });
+    expect(
+      await runJoin(deps(secondRoomRemote, storage), { url: secondRoomLink, username: "Guest." }),
+    ).toMatchObject({
+      status: "joined",
+      openUrl: `${ORIGIN}/#design`,
+      identity: { kind: "guest", username: "Guest.", roomId: "design" },
+    });
+
+    const expiredRemote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+    });
+    expect(
+      await runJoin(deps(expiredRemote, fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_expired_1" })), {
+        url: LINK,
+        username: "Guest.",
+      }),
+    ).toEqual({ status: "failed", code: "INVALID_NAME" });
+  });
 });
 
 describe("读写对方存储的脚本", () => {

@@ -50,4 +50,14 @@ describe("输入框 Markdown 着色", () => {
     expect(kinds("> @rd 说的\n@bob")).toEqual(["mark:> ", "quote:@rd 说的", "mention:@bob"]);
     expect(kinds("没闭合「@rd")).toEqual(["mention:@rd"]);
   });
+
+  it("句末句号与省略号不上提及颜色，名字中间的点保留，裸 @. 不高亮", () => {
+    const value = "Please check @codex. Also @claude... and @gpt-5.5. Not @. or @... or a@codex.";
+    expect(kinds(value)).toEqual(["mention:@codex", "mention:@claude", "mention:@gpt-5.5"]);
+    expect(
+      highlightDraft(value)
+        .map((token) => token.text)
+        .join(""),
+    ).toBe(value);
+  });
 });

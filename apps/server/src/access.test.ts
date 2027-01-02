@@ -996,6 +996,13 @@ describe("限时邀请与访客会话", () => {
       guestHeaders(guestToken),
     );
     expect(created.status).toBe(201);
+    expect(
+      (await api("POST", "/api/guest-agents", { username: "alice-bot." }, guestHeaders(guestToken)))
+        .status,
+    ).toBe(400);
+    expect(
+      (await api("POST", "/api/guest-agents", { username: "." }, guestHeaders(guestToken))).status,
+    ).toBe(400);
     expect(created.body.command).toContain("--room general --name alice-bot");
     expect(created.body.expiresAt).toBeNull();
     const agentToken = created.body.token as string;

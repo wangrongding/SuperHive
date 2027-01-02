@@ -9,11 +9,8 @@ import { TableKit } from "@tiptap/extension-table";
 import StarterKit from "@tiptap/starter-kit";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import type { Node as ProseNode } from "@tiptap/pm/model";
-import { maskQuotedText } from "./mention-mask";
-
-/** 和 draft-highlight.ts、服务端一致：邮箱里的 @ 不算提及 */
-const mentionPattern = /(?<![A-Za-z0-9_.])@[\p{L}\p{N}_.-]+/gu;
+import { Mark, type Node as ProseNode } from "@tiptap/pm/model";
+import { maskQuotedText, matchMentionTokens } from "./mention-mask";
 
 /**
  * 输入框里写的就是要发出去的 Markdown，不做「防误解析」的转义：
@@ -89,53 +86,81 @@ function createMarked() {
 const mentionHighlightKey = new PluginKey("mentionHighlight");
 
 /**
- * 按段落找 @：一段里的文字连起来看，引号才能跨加粗、链接配对；行内代码、换行等占同样宽度，
- * 下标就是段内位置。代码块、引用块里的不算，引号里举例的也不算，和服务端一致（见 mention-mask）。
+ * 按段落找 @：一段里的文字连起来遮掉引号，引号才能跨加粗、链接配对；
+ * 再按连续相同 inline mark 分段匹配提及，避免跨加粗/斜体等格式边界拼出服务端不会唤醒的名字
+ * （例如 @gpt-5.**5** 只高亮 @gpt-5，**@codex** 仍完整高亮 @codex）。
+ * 行内代码、换行等占同样宽度，下标就是段内位置。
  */
-function mentionDecorations(doc: ProseNode): DecorationSet {
+function mentionDecorations(doc: ProseNode, knownNames?: Iterable<string>): DecorationSet {
   const decorations: Decoration[] = [];
   doc.descendants((node, position) => {
     if (node.type.name === "blockquote") return false;
     if (!node.isTextblock) return true;
     if (node.type.spec.code) return false;
     let text = "";
+    const runs: Array<{ start: number; end: number; marks: readonly Mark[] }> = [];
+    let offset = 0;
     node.forEach((child) => {
-      if (child.isText && !child.marks.some((mark) => mark.type.spec.code)) text += child.text;
-      else if (child.type.name === "hardBreak") text += "\n";
-      else text += " ".repeat(child.nodeSize);
+      const size = child.nodeSize;
+      if (child.isText && !child.marks.some((mark) => mark.type.spec.code)) {
+        text += child.text;
+        const previous = runs[runs.length - 1];
+        if (previous && previous.end === offset && Mark.sameSet(previous.marks, child.marks)) {
+          previous.end = offset + size;
+        } else {
+          runs.push({ start: offset, end: offset + size, marks: child.marks });
+        }
+      } else if (child.type.name === "hardBreak") {
+        text += "\n";
+      } else {
+        text += " ".repeat(size);
+      }
+      offset += size;
     });
-    for (const match of maskQuotedText(text).matchAll(mentionPattern)) {
-      const from = position + 1 + match.index;
-      decorations.push(
-        Decoration.inline(from, from + match[0].length, { class: "composer-mention" }),
-      );
+    const masked = maskQuotedText(text);
+    for (const run of runs) {
+      for (const match of matchMentionTokens(masked.slice(run.start, run.end), knownNames)) {
+        const from = position + 1 + run.start + match.index;
+        decorations.push(
+          Decoration.inline(from, from + match.length, { class: "composer-mention" }),
+        );
+      }
     }
     return false;
   });
   return DecorationSet.create(doc, decorations);
 }
 
+/** 房间成员里的历史带点名字变化时，重新计算富文本中的 @提及 高亮 */
+export function refreshMentionHighlights(editor: Editor): void {
+  editor.view.dispatch(editor.state.tr.setMeta(mentionHighlightKey, true));
+}
+
 /** 给正文里的 @成员 上色，和发出去后的样子一致 */
-const MentionHighlight = Extension.create({
-  name: "mentionHighlight",
-  addProseMirrorPlugins() {
-    return [
-      new Plugin({
-        key: mentionHighlightKey,
-        state: {
-          init: (_, state) => mentionDecorations(state.doc),
-          apply: (transaction, current) =>
-            transaction.docChanged ? mentionDecorations(transaction.doc) : current,
-        },
-        props: {
-          decorations(state) {
-            return mentionHighlightKey.getState(state) as DecorationSet;
+function createMentionHighlight(knownNames?: () => Iterable<string> | undefined) {
+  return Extension.create({
+    name: "mentionHighlight",
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          key: mentionHighlightKey,
+          state: {
+            init: (_, state) => mentionDecorations(state.doc, knownNames?.()),
+            apply: (transaction, current) =>
+              transaction.docChanged || transaction.getMeta(mentionHighlightKey)
+                ? mentionDecorations(transaction.doc, knownNames?.())
+                : current,
           },
-        },
-      }),
-    ];
-  },
-});
+          props: {
+            decorations(state) {
+              return mentionHighlightKey.getState(state) as DecorationSet;
+            },
+          },
+        }),
+      ];
+    },
+  });
+}
 
 /**
  * 粘贴时只把写明协议或以 www. 开头的识别成链接。默认连 div.chat、config.app 这种
@@ -153,7 +178,10 @@ function isExplicitUrl(url: string): boolean {
  */
 const InlineCode = Code.extend({ excludes: "code", priority: 99 });
 
-export function richComposerExtensions(placeholder: () => string): AnyExtension[] {
+export function richComposerExtensions(
+  placeholder: () => string,
+  knownNames?: () => Iterable<string> | undefined,
+): AnyExtension[] {
   return [
     StarterKit.configure({
       // 链接只在发出去后可点；输入框里点链接会跳走，正在写的内容就丢了
@@ -182,7 +210,7 @@ export function richComposerExtensions(placeholder: () => string): AnyExtension[
     Placeholder.configure({ placeholder }),
     Markdown.configure({ marked: createMarked() as never }),
     PlainMarkdownText,
-    MentionHighlight,
+    createMentionHighlight(knownNames),
   ];
 }
 

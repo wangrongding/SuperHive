@@ -127,6 +127,39 @@ describe("开头写明去处", () => {
     });
   });
 
+  it("开头 @Agent 带句号或省略号照常路由，裸 @. / @... 不当指令", () => {
+    expect(parseDirective("@codex. check logs", ROOMS, "build")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "rd-codex",
+      content: "@rd-codex. check logs",
+    });
+    expect(parseDirective("@codex... 还在吗", ROOMS, "build")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "rd-codex",
+      content: "@rd-codex... 还在吗",
+    });
+    expect(parseDirective("@claude2. 看下", ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective("@. 不是指令", ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective("@... 也不是", ROOMS, "build")).toEqual({ kind: "none" });
+    // 超长 65 字符词（codex + 59 个点 + x）半角和全角都不截断成 codex 错投到 zwork
+    const overlong = `codex${".".repeat(59)}x`;
+    expect(parseDirective(`@${overlong} 看下`, ROOMS, "build")).toEqual({ kind: "none" });
+    expect(parseDirective(`＠${overlong} 看下`, ROOMS, "build")).toEqual({ kind: "none" });
+    // 历史末尾带点成员优先按完整名字跨房路由，不误判成当前房间的无点同名成员
+    const dotRooms: RouteRoom[] = [
+      { id: "general", name: "general", agents: ["worker"] },
+      { id: "zwork", name: "zwork", agents: ["worker."] },
+    ];
+    expect(parseDirective("@worker. 看下", dotRooms, "general")).toEqual({
+      kind: "agent",
+      roomId: "zwork",
+      agent: "worker.",
+      content: "@worker. 看下",
+    });
+  });
+
   it("没写去处", () => {
     expect(parseDirective("帮我看下 #zwork 的日志", ROOMS, "build")).toEqual({ kind: "none" });
     expect(parseDirective("", ROOMS, "build")).toEqual({ kind: "none" });
@@ -157,5 +190,16 @@ describe("关键词兜底", () => {
     expect(keywordGuess("rd-claude 看下", ROOMS, "zwork")).toBeUndefined();
     expect(keywordGuess("zworking on it", ROOMS, "build")).toBeUndefined();
     expect(keywordGuess("zwork 看下", ROOMS.slice(1, 2), "build")).toBeUndefined();
+    // 65 字符超长 @/＠ 提及词（codex + 59 个点 + x）不按点切开把前缀 codex 当成关键词跨房路由
+    const simpleRooms: RouteRoom[] = [
+      { id: "general", name: "general", agents: ["claude"] },
+      { id: "zwork", name: "zwork", agents: ["codex"] },
+    ];
+    const overlong = `codex${".".repeat(59)}x`;
+    expect(keywordGuess(`@${overlong} 看下`, simpleRooms, "general")).toBeUndefined();
+    expect(keywordGuess(`＠${overlong} 看下`, simpleRooms, "general")).toBeUndefined();
+    expect(keywordGuess(`请看 @${overlong}`, simpleRooms, "general")).toBeUndefined();
+    // 正常句末句点的关键词照常生效
+    expect(keywordGuess("ask codex.", simpleRooms, "general")).toMatchObject({ roomId: "zwork" });
   });
 });

@@ -41,6 +41,7 @@ beforeAll(async () => {
 class FakeListener {
   readonly hellos: Extract<DialerMessage, { type: "hello" }>[] = [];
   readonly controls: DialerMessage[] = [];
+  agentName = "cloud-claude";
   code: string | undefined = "pair-code-0123456789";
   keyHash: string | undefined;
   socket: WebSocket | undefined;
@@ -132,7 +133,7 @@ class FakeListener {
       type: "welcome",
       protocol: TUNNEL_PROTOCOL,
       agent: {
-        name: "cloud-claude",
+        name: this.agentName,
         provider: "claude",
         access: "workspace",
         model: "opus",
@@ -687,5 +688,20 @@ describe("agent tunnels", () => {
     });
     expect(again).toEqual(grant);
     expect((await second.tunnels())[0]).toMatchObject({ state: "connected", roomId: "general" });
+  });
+
+  it("rejects omitted tunnel names inherited from remote agents ending with a period", async () => {
+    const { app, owner, tunnels } = await setup();
+    const listener = await startListener();
+    listener.agentName = "cloud-claude.";
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/local/agent-tunnels",
+      headers: owner,
+      payload: { connection: listener.connection({ name: "cloud-claude." }), roomId: "general" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "INVALID_NAME" });
+    expect(await tunnels()).toEqual([]);
   });
 });

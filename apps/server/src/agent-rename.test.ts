@@ -350,8 +350,10 @@ describe("renaming over the local route", () => {
         headers: owner,
         payload: { name },
       });
-    // 不合格式、和人重名：不改
+    // 不合格式（含以句点结尾）、和人重名：不改
     expect((await rename("有 空格")).json().code).toBe("LOCAL_AGENT_NAME_INVALID");
+    expect((await rename("rd-old.")).json().code).toBe("LOCAL_AGENT_NAME_INVALID");
+    expect((await rename(".")).json().code).toBe("LOCAL_AGENT_NAME_INVALID");
     const taken = await rename("alice");
     expect(taken.statusCode).toBe(409);
     expect(taken.json().code).toBe("LOCAL_AGENT_NAME_TAKEN");

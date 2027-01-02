@@ -2281,8 +2281,8 @@ export const serverTexts = {
     en: "{name} is already used by another member. Pick another.",
   },
   "error.localAgent.nameInvalid": {
-    zh: "名字只能用字母、数字和 _ . -，1 到 32 个字符，不能有空格。",
-    en: "Names can only use letters, digits, _ . and -, 1 to 32 characters, no spaces.",
+    zh: "名字只能用字母、数字和 _ . -，1 到 32 个字符，不能有空格，也不能以句点结尾。",
+    en: "Names can only use letters, digits, _ . and -, 1 to 32 characters, no spaces, and cannot end with a period.",
   },
   "error.localAgent.renameTaken": {
     zh: "名称 {name} 已被使用（其他成员、本机 Agent，或房间里留下的旧成员记录），请换一个。",
@@ -2414,12 +2414,12 @@ export const serverTexts = {
     en: "There's no readable message like that in this room or topic (it may have been unsent).",
   },
   "error.name.agentFormat": {
-    zh: "Agent 名字只能包含字母、数字、点、下划线和连字符。",
-    en: "Agent names can only contain letters, numbers, dots, underscores, and hyphens.",
+    zh: "Agent 名字只能包含字母、数字、点、下划线和连字符，且不能以句点结尾。",
+    en: "Agent names can only contain letters, numbers, dots, underscores, and hyphens, and cannot end with a period.",
   },
   "error.name.format": {
-    zh: "名字只能包含字母、数字、点、下划线和连字符。",
-    en: "Names can only contain letters, numbers, dots, underscores, and hyphens.",
+    zh: "名字只能包含字母、数字、点、下划线和连字符，且不能以句点结尾。",
+    en: "Names can only contain letters, numbers, dots, underscores, and hyphens, and cannot end with a period.",
   },
   "error.name.online": {
     zh: "这个名字已经在房间里在线了。",
