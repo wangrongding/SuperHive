@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -215,6 +224,46 @@ describe("IncidentsPanel", () => {
     expect(calls.onDecide).toHaveBeenCalledWith("p1", decision);
     expect(calls.onAction).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["忽略", "ignore"],
+    ["恢复待批", "restore"],
+    ["批准", "approve"],
+    ["拒绝", "reject"],
+  ])(
+    "does not apply a second click at the same position to the next proposal: %s",
+    async (name, decision) => {
+      const calls = handlers();
+      const list = ["first", "second", "third", "fourth"].map((id) =>
+        proposal({ id, status: decision === "restore" ? "ignored" : "pending" }),
+      );
+      const panel = (proposals: RuleProposal[]) => (
+        <IncidentsPanel data={response({ proposals })} {...calls} />
+      );
+      const view = render(panel(list));
+      if (decision === "restore")
+        fireEvent.click(screen.getByRole("button", { name: /已忽略的提议/ }));
+      // 换到另一个 DOM 节点时浏览器可能重新从 detail=1 计数。
+      const click = async (index: number, time: number, init: MouseEventInit) => {
+        const button = screen.getAllByRole("button", { name })[index]!;
+        const event = createEvent.click(button, init);
+        Object.defineProperty(event, "timeStamp", { value: time });
+        await act(async () => {
+          fireEvent(button, event);
+        });
+      };
+      const here = { detail: 1, clientX: 240, clientY: 120 };
+      await click(0, 1000, here);
+      view.rerender(panel(list.slice(1)));
+      await click(0, 1100, here);
+      await click(0, 1650, { ...here, detail: 2 });
+      expect(calls.onDecide.mock.calls).toEqual([["first", decision]]);
+      await click(0, 1800, here);
+      await click(1, 1900, { ...here, clientY: 220 });
+      await click(2, 2000, { detail: 0 });
+      expect(calls.onDecide.mock.calls).toEqual(list.map(({ id }) => [id, decision]));
+    },
+  );
 
   it("keeps dismissed proposals separate and allows only restore when a slot is available", async () => {
     const calls = handlers();
@@ -561,6 +610,84 @@ describe("IncidentsDialog", () => {
     { id: "ops", name: "运维" },
   ];
 
+  const proposalDialog = (
+    proposals: RuleProposal[],
+    onClose = vi.fn(),
+    decide: IncidentsState["decide"] = vi.fn(),
+  ) => (
+    <IncidentsDialog
+      tab="incidents"
+      incidents={state({ data: response({ proposals }), decide })}
+      slowOps={slowOps}
+      rooms={rooms}
+      currentRoomId="build"
+      username="rd"
+      loadAgents={loadAgents}
+      onTab={vi.fn()}
+      onClose={onClose}
+    />
+  );
+
+  it("keeps Tab and Esc in the dialog when another window fills the last proposal slot", () => {
+    const onClose = vi.fn();
+    const pending = Array.from({ length: 19 }, (_, i) => proposal({ id: `p-${i}` }));
+    const kept = proposal({ id: "kept", status: "ignored" });
+    const other = proposal({ id: "other", status: "ignored" });
+    const view = render(proposalDialog([...pending, other, kept], onClose));
+    const fold = screen.getByRole("button", { name: "已忽略的提议 2" });
+    fireEvent.click(fold);
+    const restore = screen.getAllByRole("button", { name: "恢复待批" })[1]!;
+    restore.focus();
+    expect(document.activeElement).toBe(restore);
+    view.rerender(proposalDialog([...pending, proposal({ id: other.id }), kept], onClose));
+    expect(restore.matches(":disabled")).toBe(true);
+    const dialog = screen.getByRole("dialog");
+    expect([fold, dialog]).toContain(document.activeElement);
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Tab" })).toBe(false);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each(["ignore", "restore"])(
+    "anchors the focused approval when another window changes a proposal above it: %s",
+    (action) => {
+      const above = proposal({ id: "above" });
+      const rest = [proposal({ id: "a" }), proposal({ id: "target" }), proposal({ id: "b" })];
+      const list = (ignored: boolean) =>
+        proposalDialog([{ ...above, status: ignored ? "ignored" : "pending" }, ...rest]);
+      const view = render(list(action === "restore"));
+      const body = screen.getByRole("tabpanel");
+      const row = body.querySelector<HTMLElement>('[data-incident-id="target"]')!;
+      const approve = within(row).getByRole("button", { name: "批准" });
+      // jsdom 无布局，按真实 DOM 行序模拟每行 100px、可见区 200px。
+      const top = () => [...row.parentElement!.children].indexOf(row) * 100 - body.scrollTop;
+      vi.spyOn(body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+      vi.spyOn(approve, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(250, top() + 60, 40, 28),
+      );
+      body.scrollTop = action === "restore" ? 0 : 200;
+      approve.focus();
+      const before = approve.getBoundingClientRect().top;
+      view.rerender(list(action === "ignore"));
+      expect(document.activeElement).toBe(approve);
+      expect(approve.getBoundingClientRect().top).toBe(before);
+    },
+  );
+
+  it("does not approve with the keyboard after scrolling the focused proposal out of view", () => {
+    const decide = vi.fn();
+    render(proposalDialog([proposal()], vi.fn(), decide));
+    const body = screen.getByRole("tabpanel");
+    const approve = screen.getByRole("button", { name: "批准" });
+    approve.focus();
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+    vi.spyOn(approve, "getBoundingClientRect").mockReturnValue(new DOMRect(250, -60, 40, 28));
+    fireEvent.click(approve, { detail: 0 });
+    expect(decide).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
   it("keeps action failures visible across refreshes, prevents repeated clicks and retains Esc when the row disappears", async () => {
     const onClose = vi.fn();
     let fail!: (error: Error) => void;
@@ -570,19 +697,8 @@ describe("IncidentsDialog", () => {
           fail = reject;
         }),
     );
-    const dialog = (status: RuleProposal["status"]) => (
-      <IncidentsDialog
-        tab="incidents"
-        incidents={state({ data: response({ proposals: [proposal({ status })] }), decide })}
-        slowOps={slowOps}
-        rooms={rooms}
-        currentRoomId="build"
-        username="rd"
-        loadAgents={loadAgents}
-        onTab={vi.fn()}
-        onClose={onClose}
-      />
-    );
+    const dialog = (status: RuleProposal["status"]) =>
+      proposalDialog([proposal({ status })], onClose, decide);
     const view = render(dialog("pending"));
     const ignore = screen.getByRole("button", { name: "忽略" });
     ignore.focus();

@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  Component,
+  createRef,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { MAX_PENDING_RULE_PROPOSALS } from "@superhive/protocol";
 import type {
   Incident,
@@ -608,6 +618,87 @@ export function ruleSummary(text: string): string {
 
 type IncidentAction = "ignore" | "reopen" | "resolve" | "dispatch";
 
+type ProposalFocus = { button: HTMLButtonElement; body: HTMLElement; top: number | null };
+
+function visibleButtonTop(button: HTMLElement, body: HTMLElement) {
+  const rect = button.getBoundingClientRect();
+  const bounds = body.getBoundingClientRect();
+  return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 ? rect.top : null;
+}
+
+// 提议会跨分组移动，点击和焦点都要在行外处理。用 React 的更新前快照读取旧位置，
+// 避免用上一次渲染时的坐标覆盖用户之后的手动滚动。
+class IncidentLists extends Component<{ children: ReactNode }, unknown, ProposalFocus | null> {
+  private root = createRef<HTMLDivElement>();
+  private lastClick?: { button: HTMLButtonElement; x: number; y: number; time: number };
+
+  getSnapshotBeforeUpdate(): ProposalFocus | null {
+    const button = document.activeElement;
+    if (!(button instanceof HTMLButtonElement) || !this.root.current?.contains(button)) return null;
+    const body = button
+      .closest(".incident-proposal")
+      ?.closest<HTMLElement>(".incidents-dialog-body");
+    return body ? { button, body, top: visibleButtonTop(button, body) } : null;
+  }
+
+  componentDidUpdate(_props: unknown, _state: unknown, focus: ProposalFocus | null) {
+    if (!focus) return;
+    const { button, body, top } = focus;
+    const active = document.activeElement;
+    if (!button.isConnected || (active !== button && active !== document.body)) return;
+    if (button.disabled) {
+      // Firefox 可能在布局后才将禁用按钮的焦点退到 body。满额时主动回到分组标题。
+      button
+        .closest(".incident-fold")
+        ?.querySelector<HTMLElement>(".incident-fold-toggle")
+        ?.focus();
+      return;
+    }
+    if (top !== null) {
+      const delta = button.getBoundingClientRect().top - top;
+      if (delta) body.scrollTop += delta;
+    }
+    if (visibleButtonTop(button, body) === null)
+      body.closest<HTMLElement>(".incidents-dialog")?.focus({ preventScroll: true });
+  }
+
+  private guardClick = (event: MouseEvent<HTMLDivElement>) => {
+    const button = event.target instanceof Element ? event.target.closest("button") : null;
+    if (!button) return;
+    const { clientX: x, clientY: y, timeStamp: time } = event;
+    const last = this.lastClick;
+    const proposal = button.closest(".incident-proposal");
+    // 沿用浏览器的多击判断。换行后 detail 可能重置为 1，再按时间和位置兜底。
+    if (event.detail > 0) {
+      if (
+        !last ||
+        last.button === button ||
+        (event.detail === 1 && time - last.time > 500) ||
+        Math.hypot(x - last.x, y - last.y) > 8
+      ) {
+        this.lastClick = proposal ? { button, x, y, time } : undefined;
+        return;
+      }
+    } else {
+      // 键盘和辅助技术不受连点限制，但手动滚走后不能用回车处理看不见的提议。
+      const body = proposal?.closest<HTMLElement>(".incidents-dialog-body");
+      if (!body || document.activeElement !== button || visibleButtonTop(button, body) !== null)
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    button.closest<HTMLElement>(".incidents-dialog")?.focus({ preventScroll: true });
+  };
+
+  render() {
+    return (
+      <div className="incidents" ref={this.root} onClickCapture={this.guardClick}>
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
 export function IncidentsPanel({
   data,
   focusId,
@@ -648,7 +739,7 @@ export function IncidentsPanel({
     </ul>
   );
   return (
-    <div className="incidents">
+    <IncidentLists>
       {pending.length > 0 && (
         <section aria-label={t("待批准的规则提议")}>
           <SectionLabel title={t("待批准的规则提议")} count={pending.length} />
@@ -741,7 +832,7 @@ export function IncidentsPanel({
           </IncidentFold>
         )}
       </div>
-    </div>
+    </IncidentLists>
   );
 }
 
