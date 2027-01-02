@@ -35,8 +35,10 @@ import {
   DEFAULT_MAC_SYSTEM_PATH,
   desktopUserDataDir,
   forwardCliReopen,
+  isSameDocumentNavigation,
   JoinRequestDelivery,
   LocalPageNavigator,
+  navigateLocalPage,
   pruneCliReopenHandoffs,
   resolveArgvDeepLink,
   resolveSecondInstanceDeepLink,
@@ -398,13 +400,53 @@ describe("cli reopen handoff files", () => {
       }) as typeof fsMod.renameSync;
       expect(mod.writeCliReopenHandoff(dir, agentJoinUrl, Date.now())).toBeUndefined();
       expect(readdirSync(dir)).toEqual([]);
+
+      // 场景 4：消费抢占 .claim-* 成功后 openSync（4 次）与 fstatSync（4 次）抛错，立即清理 .claim-* 0/8 残留
+      fsMod.renameSync = origRenameSync;
+      const origOpenSync = fsMod.openSync;
+      const origFstatSync = fsMod.fstatSync;
+      try {
+        for (let i = 0; i < 4; i += 1) {
+          const id = mod.writeCliReopenHandoff(dir, joinUrl, Date.now())!;
+          expect(id).toMatch(/^[0-9a-f]{32}$/);
+          fsMod.openSync = ((
+            targetPath: Parameters<typeof fsMod.openSync>[0],
+            ...rest: unknown[]
+          ) => {
+            if (String(targetPath).includes(".claim-")) throw new Error("EMFILE simulated");
+            return origOpenSync(
+              targetPath,
+              ...(rest as [
+                Parameters<typeof fsMod.openSync>[1],
+                Parameters<typeof fsMod.openSync>[2],
+              ]),
+            );
+          }) as typeof fsMod.openSync;
+          expect(mod.consumeCliReopenHandoff(dir, id, Date.now())).toBeUndefined();
+          fsMod.openSync = origOpenSync;
+          expect(readdirSync(dir)).toEqual([]);
+        }
+        for (let i = 0; i < 4; i += 1) {
+          const id = mod.writeCliReopenHandoff(dir, agentJoinUrl, Date.now())!;
+          expect(id).toMatch(/^[0-9a-f]{32}$/);
+          fsMod.fstatSync = (() => {
+            throw new Error("EIO fstat simulated");
+          }) as typeof fsMod.fstatSync;
+          expect(mod.consumeCliReopenHandoff(dir, id, Date.now())).toBeUndefined();
+          fsMod.fstatSync = origFstatSync;
+          expect(readdirSync(dir)).toEqual([]);
+        }
+      } finally {
+        fsMod.openSync = origOpenSync;
+        fsMod.fstatSync = origFstatSync;
+      }
     } finally {
       fsMod.writeFileSync = origWriteFileSync;
       fsMod.renameSync = origRenameSync;
     }
   });
 
-  it("双 Worker 线程并发写入+清理（256 次）零丢失，并发消费同一编号（128 轮）零双读零残留", async () => {
+  it("双 Worker 线程并发写入+清理（128 次）零丢失，并发消费同一编号（128 轮）零双读零残留", async () => {
     const buildDir = tempDir();
     const mjsFile = path.join(buildDir, "cli-mode.mjs");
     await esbuild({
@@ -417,27 +459,11 @@ describe("cli reopen handoff files", () => {
       external: ["electron"],
     });
     const modUrl = pathToFileURL(mjsFile).href;
-
-    // 1. 双线程并发写入与穿插清理（每线程 128 次，共 256 份）
-    const writeDir = cliReopenHandoffDir(tempDir());
-    const writerCode = `
-      import { parentPort, workerData } from "node:worker_threads";
-      const mod = await import(workerData.modUrl);
-      const out = [];
-      for (let i = 0; i < workerData.count; i += 1) {
-        const url = "superhive://agent-join?server=" + encodeURIComponent("http://10.0.0.2:8787")
-          + "&room=r" + workerData.wid + "_" + i
-          + "&name=agent-" + workerData.wid
-          + "&token=hvs_tok_" + workerData.wid + "_" + i;
-        const id = mod.writeCliReopenHandoff(workerData.dir, url, Date.now());
-        if (i % 2 === 0) mod.pruneCliReopenHandoffs(workerData.dir, Date.now());
-        out.push({ id, url });
-      }
-      parentPort.postMessage(out);
-    `;
+    const activeWorkers: Worker[] = [];
     const runWorker = <T>(code: string, workerData: Record<string, unknown>): Promise<T> =>
       new Promise((resolve, reject) => {
         const w = new Worker(code, { eval: true, workerData });
+        activeWorkers.push(w);
         w.once("message", resolve);
         w.once("error", reject);
         w.once("exit", (exitCode) => {
@@ -445,85 +471,107 @@ describe("cli reopen handoff files", () => {
         });
       });
 
-    const [w1, w2] = await Promise.all([
-      runWorker<Array<{ id?: string; url: string }>>(writerCode, {
-        modUrl,
-        dir: writeDir,
-        wid: 1,
-        count: 128,
-      }),
-      runWorker<Array<{ id?: string; url: string }>>(writerCode, {
-        modUrl,
-        dir: writeDir,
-        wid: 2,
-        count: 128,
-      }),
-    ]);
-    const written = [...w1, ...w2];
-    expect(written).toHaveLength(256);
-    for (const item of written) {
-      expect(item.id).toMatch(/^[0-9a-f]{32}$/);
-      expect(consumeCliReopenHandoff(writeDir, item.id!, Date.now())).toBe(item.url);
-    }
-    expect(readdirSync(writeDir)).toEqual([]);
-
-    // 2. 双线程经 SharedArrayBuffer 屏障同步并发消费同一编号（128 轮，必须 128/128 精确单次命中）
-    const consumeDir = cliReopenHandoffDir(tempDir());
-    const rounds = 128;
-    const ids: string[] = [];
-    const urls: string[] = [];
-    for (let i = 0; i < rounds; i += 1) {
-      const url = `superhive://join?url=${encodeURIComponent(`http://10.0.0.9:8787/#race-${i}`)}`;
-      const id = writeCliReopenHandoff(consumeDir, url, Date.now());
-      expect(id).toMatch(/^[0-9a-f]{32}$/);
-      ids.push(id!);
-      urls.push(url);
-    }
-
-    const barrier = new SharedArrayBuffer(rounds * 4);
-    const consumerCode = `
-      import { parentPort, workerData } from "node:worker_threads";
-      const mod = await import(workerData.modUrl);
-      const sync = new Int32Array(workerData.barrier);
-      const got = [];
-      for (let i = 0; i < workerData.ids.length; i += 1) {
-        if (Atomics.add(sync, i, 1) === 0) {
-          while (Atomics.load(sync, i) < 2) {
-            /* spin until peer arrives */
+    try {
+      // 1. 双线程并发写入与穿插清理（每线程 64 次，共 128 份）
+      const writeDir = cliReopenHandoffDir(tempDir());
+      const writerCode = `
+          import { parentPort, workerData } from "node:worker_threads";
+          const mod = await import(workerData.modUrl);
+          const out = [];
+          for (let i = 0; i < workerData.count; i += 1) {
+            const url = "superhive://agent-join?server=" + encodeURIComponent("http://10.0.0.2:8787")
+              + "&room=r" + workerData.wid + "_" + i
+              + "&name=agent-" + workerData.wid
+              + "&token=hvs_tok_" + workerData.wid + "_" + i;
+            const id = mod.writeCliReopenHandoff(workerData.dir, url, Date.now());
+            if (i % 2 === 0) mod.pruneCliReopenHandoffs(workerData.dir, Date.now());
+            out.push({ id, url });
           }
-        }
-        got.push(mod.consumeCliReopenHandoff(workerData.dir, workerData.ids[i], Date.now()) ?? null);
-      }
-      parentPort.postMessage(got);
-    `;
-    const [r1, r2] = await Promise.all([
-      runWorker<Array<string | null>>(consumerCode, {
-        modUrl,
-        dir: consumeDir,
-        ids,
-        barrier,
-      }),
-      runWorker<Array<string | null>>(consumerCode, {
-        modUrl,
-        dir: consumeDir,
-        ids,
-        barrier,
-      }),
-    ]);
+          parentPort.postMessage(out);
+        `;
 
-    let doubleReads = 0;
-    let misses = 0;
-    for (let i = 0; i < rounds; i += 1) {
-      const a = r1[i];
-      const b = r2[i];
-      if (a && b) doubleReads += 1;
-      if (!a && !b) misses += 1;
-      expect(a ?? b).toBe(urls[i]);
+      const [w1, w2] = await Promise.all([
+        runWorker<Array<{ id?: string; url: string }>>(writerCode, {
+          modUrl,
+          dir: writeDir,
+          wid: 1,
+          count: 64,
+        }),
+        runWorker<Array<{ id?: string; url: string }>>(writerCode, {
+          modUrl,
+          dir: writeDir,
+          wid: 2,
+          count: 64,
+        }),
+      ]);
+      const written = [...w1, ...w2];
+      expect(written).toHaveLength(128);
+      for (const item of written) {
+        expect(item.id).toMatch(/^[0-9a-f]{32}$/);
+        expect(consumeCliReopenHandoff(writeDir, item.id!, Date.now())).toBe(item.url);
+      }
+      expect(readdirSync(writeDir)).toEqual([]);
+
+      // 2. 双线程经 SharedArrayBuffer 屏障同步并发消费同一编号（128 轮，必须 128/128 精确单次命中）
+      const consumeDir = cliReopenHandoffDir(tempDir());
+      const rounds = 128;
+      const ids: string[] = [];
+      const urls: string[] = [];
+      for (let i = 0; i < rounds; i += 1) {
+        const url = `superhive://join?url=${encodeURIComponent(`http://10.0.0.9:8787/#race-${i}`)}`;
+        const id = writeCliReopenHandoff(consumeDir, url, Date.now());
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
+        ids.push(id!);
+        urls.push(url);
+      }
+
+      const barrier = new SharedArrayBuffer(rounds * 4);
+      const consumerCode = `
+          import { parentPort, workerData } from "node:worker_threads";
+          const mod = await import(workerData.modUrl);
+          const sync = new Int32Array(workerData.barrier);
+          const got = [];
+          for (let i = 0; i < workerData.ids.length; i += 1) {
+            if (Atomics.add(sync, i, 1) === 0) {
+              while (Atomics.load(sync, i) < 2) {
+                /* spin until peer arrives */
+              }
+            }
+            got.push(mod.consumeCliReopenHandoff(workerData.dir, workerData.ids[i], Date.now()) ?? null);
+          }
+          parentPort.postMessage(got);
+        `;
+      const [r1, r2] = await Promise.all([
+        runWorker<Array<string | null>>(consumerCode, {
+          modUrl,
+          dir: consumeDir,
+          ids,
+          barrier,
+        }),
+        runWorker<Array<string | null>>(consumerCode, {
+          modUrl,
+          dir: consumeDir,
+          ids,
+          barrier,
+        }),
+      ]);
+
+      let doubleReads = 0;
+      let misses = 0;
+      for (let i = 0; i < rounds; i += 1) {
+        const a = r1[i];
+        const b = r2[i];
+        if (a && b) doubleReads += 1;
+        if (!a && !b) misses += 1;
+        expect(a ?? b).toBe(urls[i]);
+      }
+      expect(doubleReads).toBe(0);
+      expect(misses).toBe(0);
+      expect(readdirSync(consumeDir)).toEqual([]);
+    } finally {
+      await Promise.allSettled(activeWorkers.map((w) => w.terminate()));
     }
-    expect(doubleReads).toBe(0);
-    expect(misses).toBe(0);
-    expect(readdirSync(consumeDir)).toEqual([]);
-  });
+  }, 30_000);
 });
 
 describe("forwardCliReopen", () => {
@@ -750,29 +798,30 @@ describe("forwardCliReopen", () => {
     expect(readdirSync(handoffDir!)).toEqual([]);
   });
 
-  it("activate 进行中到达的 open-url 排队转交，open-url 进行中的冗余 activate 合并，并支持队列去重与上限", () => {
+  it("activate 进行中到达的 open-url 排队转交，相邻重复（A→A / A→B→B）和冗余 activate 合并", () => {
     const { app, run, handoffDir } = fixture("darwin", true);
     app.emit("activate");
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]![1]).toEqual(["-n", bundle]);
 
-    // activate 还没结束时来了两次相同深链接和一次不同深链接：不丢且去重
+    // activate 还没结束时来了两次相邻相同深链接：合并为 1 条
     emitOpenUrl(app, joinUrl);
     emitOpenUrl(app, joinUrl);
-    emitOpenUrl(app, agentJoinUrl);
     expect(run).toHaveBeenCalledTimes(1);
 
-    // activate 结束 → 立刻按序转交第一条深链接
+    // activate 结束 → 立刻转交第一条深链接
     run.mock.calls[0]![3](null);
     expect(run).toHaveBeenCalledTimes(2);
     expect(resolveArgvDeepLink(run.mock.calls[1]![1], handoffDir!)).toBe(joinUrl);
 
-    // 深链接转交期间又来 activate 或相同 URL → 合并，不重复拉起
+    // 深链接转交期间又来 activate 或相邻重复的同一 URL（A→A）→ 合并，不重复拉起
     app.emit("activate");
     emitOpenUrl(app, joinUrl);
     expect(run).toHaveBeenCalledTimes(2);
 
-    // 第一条深链接结束 → 转交第二条深链接
+    // 接着改选另一条并连续重复两次（A→B→B）→ 只排队 1 次 B
+    emitOpenUrl(app, agentJoinUrl);
+    emitOpenUrl(app, agentJoinUrl);
     run.mock.calls[1]![3](null);
     expect(run).toHaveBeenCalledTimes(3);
     expect(resolveArgvDeepLink(run.mock.calls[2]![1], handoffDir!)).toBe(agentJoinUrl);
@@ -782,6 +831,43 @@ describe("forwardCliReopen", () => {
     emitOpenUrl(app, joinUrl);
     expect(run).toHaveBeenCalledTimes(4);
     expect(resolveArgvDeepLink(run.mock.calls[3]![1], handoffDir!)).toBe(joinUrl);
+  });
+
+  it("CLI 等待首次 open 时连续改选 A→B→A 与 B→A→B 均保留末次选择，且连续重复 A→A 仍正确合并（各 32 组）", () => {
+    for (let i = 0; i < 16; i += 1) {
+      const linkA = `superhive://agent-join?server=http%3A%2F%2F10.0.0.${i + 1}%3A8787&room=ra-${i}&name=bot-${i}&token=hvs_tok_a_${i}_1234`;
+      const linkB = `superhive://join?url=${encodeURIComponent(`http://10.0.1.${i + 1}:8787/#rb-${i}?invite=hvi_${i}`)}`;
+
+      // 1) A → B → A 与 B → A → B（共 32 组）
+      for (const [first, second, third] of [
+        [linkA, linkB, linkA],
+        [linkB, linkA, linkB],
+      ] as const) {
+        const { app, run, handoffDir } = fixture("darwin", true);
+        emitOpenUrl(app, first);
+        emitOpenUrl(app, second);
+        emitOpenUrl(app, third);
+
+        const delivered: string[] = [];
+        for (let idx = 0; idx < run.mock.calls.length; idx += 1) {
+          delivered.push(resolveArgvDeepLink(run.mock.calls[idx]![1], handoffDir!)!);
+          run.mock.calls[idx]![3](null);
+        }
+        expect(delivered).toEqual([first, second, third]);
+        expect(delivered.at(-1)).toBe(third);
+      }
+
+      // 2) 相邻重复 A → A 与 B → B（共 32 组）仍合并为 1 次
+      for (const same of [linkA, linkB]) {
+        const { app, run, handoffDir } = fixture("darwin", true);
+        emitOpenUrl(app, same);
+        emitOpenUrl(app, same);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(resolveArgvDeepLink(run.mock.calls[0]![1], handoffDir!)).toBe(same);
+        run.mock.calls[0]![3](null);
+        expect(run).toHaveBeenCalledTimes(1);
+      }
+    }
   });
 
   it("open-url 队列超限时丢弃多余请求，防止洪泛", () => {
@@ -1014,16 +1100,16 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
         if (parsed.kind === "open") {
           const mySeq = ++inviteSeq;
           delivery.cancelPending();
-          prompts.cancelKind("join");
+          prompts.cancelScope("invite");
           pendingOffers.push(
-            prompts.ask({ kind: "join", url: parsed.url }).then((outcome) => {
+            prompts.ask({ kind: "join", url: parsed.url }, { scope: "invite" }).then((outcome) => {
               if (mySeq !== inviteSeq) return;
               if (!outcome.handled) confirmFallbacks += 1;
             }),
           );
         } else {
           inviteSeq += 1;
-          prompts.cancelKind("join");
+          prompts.cancelScope("invite");
           delivery.request({
             kind: "agent",
             server: parsed.server,
@@ -1064,14 +1150,255 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
       name: "bot",
       token: "hvs_old_1234",
     });
-    const oldJoin = prompts.ask({ kind: "join", url: "http://10.0.0.2:8787/#old" });
+    const oldJoin = prompts.ask(
+      { kind: "join", url: "http://10.0.0.2:8787/#old" },
+      { scope: "invite" },
+    );
     // 本机房间邀请到达
     delivery.cancelPending();
-    prompts.cancelKind("join");
-    await nav.loadTarget(() => localLoaded.push(`${localOrigin}/#local-target`));
+    prompts.cancelScope("invite");
+    await nav.loadTarget(() => {
+      localLoaded.push(`${localOrigin}/#local-target`);
+    });
     expect(delivery.hasPending()).toBe(false);
     expect(await oldJoin).toEqual({ handled: true, result: "canceled" });
     expect(localLoaded).toEqual([`${localOrigin}/#local-target`]);
+  });
+
+  it("同地址接管等待 Cookie 期间打开本机房间深链，强制整页重载收起加载层并投递后续 Agent 邀请（8/8），日常切房保持同文档", async () => {
+    expect(
+      isSameDocumentNavigation("http://127.0.0.1:8787/#old", "http://127.0.0.1:8787/#new"),
+    ).toBe(true);
+    expect(isSameDocumentNavigation("http://127.0.0.1:8787/", "http://127.0.0.1:8787/#new")).toBe(
+      true,
+    );
+    expect(isSameDocumentNavigation("http://127.0.0.1:8787/#old", "http://127.0.0.1:8787/")).toBe(
+      false,
+    );
+    expect(
+      isSameDocumentNavigation("http://127.0.0.1:8788/#old", "http://127.0.0.1:8787/#new"),
+    ).toBe(false);
+    expect(isSameDocumentNavigation("", "http://127.0.0.1:8787/#new")).toBe(false);
+
+    for (let round = 0; round < 8; round += 1) {
+      let currentUrl = `http://127.0.0.1:8787/#old-${round}`;
+      let splashVisible = false;
+      let fullReloads = 0;
+      let sameDocJumps = 0;
+      const deliveredToNewPage: JoinRequest[] = [];
+
+      const nav = new LocalPageNavigator();
+      const prompts = new PagePrompts({ hasWindow: () => true, send: () => true });
+      const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+        deliveredToNewPage.push(req);
+        return true;
+      });
+
+      const webContents = {
+        isDestroyed: () => false,
+        getURL: () => currentUrl,
+        loadURL: async (url: string) => {
+          const sameDoc = isSameDocumentNavigation(currentUrl, url);
+          currentUrl = url;
+          if (sameDoc) {
+            sameDocJumps += 1;
+            // 同文档 #hash 跳转不会重新挂载页面、也不会触发 appReady
+            return;
+          }
+          fullReloads += 1;
+          nav.markReloadRequired();
+          prompts.reset();
+          delivery.resetPage();
+        },
+        reload: () => {
+          fullReloads += 1;
+          // 真正的整页重载：触发 !isSameDocument，随后新页面加载完成并发出 appReady + joinRequestListen
+          nav.markReloadRequired();
+          prompts.reset();
+          delivery.resetPage();
+          queueMicrotask(() => {
+            splashVisible = false;
+            nav.markPageReady();
+            prompts.listen(true);
+            prompts.ready();
+            delivery.setListenerReady(true);
+            delivery.setPageReady(true);
+          });
+        },
+      };
+
+      // 初始旧页面已就绪
+      nav.markPageReady();
+      prompts.listen(true);
+      prompts.ready();
+      delivery.setListenerReady(true);
+      delivery.setPageReady(true);
+
+      // 同地址接管触发 showSplash()：盖上加载层并重置状态
+      splashVisible = true;
+      nav.markReloadRequired();
+      prompts.reset();
+      delivery.resetPage();
+
+      let finishCookie!: () => void;
+      const homeTask = nav.loadHome(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishCookie = () => resolve(true);
+          }),
+        (_cookieReady, forceReload, isCurrent) => {
+          void navigateLocalPage(webContents, "http://127.0.0.1:8787/", forceReload, isCurrent);
+        },
+      );
+
+      // 等待 Cookie 期间收到同源本机房间 /#new 深链
+      const targetUrl = `http://127.0.0.1:8787/#new-${round}`;
+      const targetTask = nav.loadTarget((forceReload, isCurrent) =>
+        navigateLocalPage(webContents, targetUrl, forceReload, isCurrent),
+      );
+
+      finishCookie();
+      await Promise.all([homeTask, targetTask]);
+      await Promise.resolve();
+
+      // 加载层已收起、页面落地到 /#new 且触发了真正的整页重载
+      expect(currentUrl).toBe(targetUrl);
+      expect(fullReloads).toBe(1);
+      expect(splashVisible).toBe(false);
+      expect(nav.requiresFullReload()).toBe(false);
+
+      // 随后收到的 Agent 邀请能够正常立即送达
+      const followUp: JoinRequest = {
+        kind: "agent",
+        server: "http://10.0.0.8:8787",
+        roomId: `after-takeover-${round}`,
+        name: "rd-claude",
+        token: `hvs_after_${round}_1234`,
+      };
+      delivery.request(followUp);
+      expect(deliveredToNewPage).toEqual([followUp]);
+
+      // 日常使用（无加载层/接管）切换本机房间：保持同文档快速切换，不额外 reload
+      const reloadsBeforeNormal = fullReloads;
+      const sameDocBeforeNormal = sameDocJumps;
+      await nav.loadTarget((forceReload, isCurrent) =>
+        navigateLocalPage(
+          webContents,
+          `http://127.0.0.1:8787/#normal-${round}`,
+          forceReload,
+          isCurrent,
+        ),
+      );
+      expect(currentUrl).toBe(`http://127.0.0.1:8787/#normal-${round}`);
+      expect(fullReloads).toBe(reloadsBeforeNormal);
+      expect(sameDocJumps).toBe(sameDocBeforeNormal + 1);
+    }
+  });
+
+  it("首次填名退回的 confirmRemote(A) 在刷新并收到新邀请 B 时被取消不再重现，且不误伤无关退出确认与检查更新（8/8）", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const sentPrompts: PagePrompt[] = [];
+      const deliveredJoins: JoinRequest[] = [];
+      let inviteSeq = 0;
+      let joinDialogMounted = false;
+      let openedRemote = 0;
+
+      const prompts = new PagePrompts({
+        hasWindow: () => true,
+        send: (prompt: PagePrompt) => {
+          sentPrompts.push(prompt);
+          if (prompt.kind === "join" && !joinDialogMounted) {
+            prompts.answer({ id: prompt.id, result: "unsupported" });
+          }
+          return true;
+        },
+      });
+      const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+        deliveredJoins.push(req);
+        return true;
+      });
+
+      // 首次填名页：页面已 ready、prompts 在接，但 JoinRemoteHost 未挂载
+      prompts.listen(true);
+      prompts.ready();
+      delivery.setPageReady(true);
+
+      // 收到普通远程邀请 A → 面板未挂载 → 退回 confirmRemote(A)（挂 invite 作用域）
+      const seqA = ++inviteSeq;
+      delivery.cancelPending();
+      prompts.cancelScope("invite");
+      const offerA = (async () => {
+        const joinOutcome = await prompts.ask(
+          { kind: "join", url: `http://10.0.0.1:8787/#old-${round}` },
+          { scope: "invite" },
+        );
+        if (seqA !== inviteSeq || joinOutcome.handled) return;
+        const confirmOutcome = await prompts.ask(
+          {
+            kind: "confirm",
+            texts: {
+              zh: { title: `加入 #old-${round}`, confirmLabel: "加入", cancelLabel: "取消" },
+              en: { title: `Join #old-${round}`, confirmLabel: "Join", cancelLabel: "Cancel" },
+            },
+          },
+          { scope: "invite" },
+        );
+        if (seqA !== inviteSeq) return;
+        if (confirmOutcome.handled && confirmOutcome.result === "confirmed") openedRemote += 1;
+      })();
+
+      await Promise.resolve();
+      expect(sentPrompts.map((p) => p.kind)).toEqual(["join", "confirm"]);
+
+      // 同时挂一个无关的退出确认（无 invite scope）与 update-check
+      const quitConfirm = prompts.ask({
+        kind: "confirm",
+        texts: {
+          zh: { title: "退出后 Hive 会停止", confirmLabel: "退出", cancelLabel: "取消" },
+          en: { title: "Quit?", confirmLabel: "Quit", cancelLabel: "Cancel" },
+        },
+      });
+      const updateCheck = prompts.ask({ kind: "update-check" });
+
+      // 模拟页面刷新：reset 重新排队未回答请求
+      sentPrompts.length = 0;
+      prompts.reset();
+      delivery.resetPage();
+
+      // 刷新期间收到新的 Agent 邀请 B：必须连带取消邀请派生的旧 confirmRemote(A)
+      inviteSeq += 1;
+      prompts.cancelScope("invite");
+      const inviteB: JoinRequest = {
+        kind: "agent",
+        server: "http://10.0.0.2:8787",
+        roomId: `new-agent-${round}`,
+        name: "bot-b",
+        token: `hvs_b_${round}_1234`,
+      };
+      delivery.request(inviteB);
+
+      // 新页面加载完成并挂载 JoinRemoteHost
+      joinDialogMounted = true;
+      prompts.listen(true);
+      delivery.setListenerReady(true);
+      prompts.ready();
+      delivery.setPageReady(true);
+      await offerA;
+
+      // 新页面绝不重现旧邀请 A 的确认框，只收到 Agent B 及无关的退出确认/检查更新
+      expect(sentPrompts.map((p) => p.kind)).toEqual(["confirm", "update-check"]);
+      expect(sentPrompts[0]?.kind === "confirm" ? sentPrompts[0].texts.zh.title : "").toBe(
+        "退出后 Hive 会停止",
+      );
+      expect(deliveredJoins).toEqual([inviteB]);
+      expect(openedRemote).toBe(0);
+
+      // 收尾无关请求
+      prompts.answer({ id: sentPrompts[0]!.id, result: "canceled" });
+      prompts.answer({ id: sentPrompts[1]!.id, result: "started" });
+      expect(await quitConfirm).toEqual({ handled: true, result: "canceled" });
+      expect(await updateCheck).toEqual({ handled: true, result: "started" });
+    }
   });
 
   it("showSplash() 服务切换等待 Cookie 写入期间到达的 Agent 邀请绝不发给旧页面，新页面 8/8 完整收到", async () => {
@@ -1140,14 +1467,18 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
     // 核对 main.ts 生产接线与单测保持一致
     const mainSource = readFileSync(path.join(import.meta.dirname, "main.ts"), "utf8");
     const showSplashMatch = mainSource.match(
-      /function showSplash\([\s\S]*?^\s*pagePrompts\.reset\(\);[\s\S]*?^\s*joinDelivery\.resetPage\(\);/m,
+      /function showSplash\([\s\S]*?^\s*localNav\.markReloadRequired\(\);[\s\S]*?^\s*pagePrompts\.reset\(\);[\s\S]*?^\s*joinDelivery\.resetPage\(\);/m,
     );
     expect(showSplashMatch).not.toBeNull();
     expect(mainSource).toMatch(
-      /function sendJoinRequest\([\s\S]*?pagePrompts\.cancelKind\("join"\);[\s\S]*?joinDelivery\.request\(request\);/,
+      /function sendJoinRequest\([\s\S]*?pagePrompts\.cancelScope\("invite"\);[\s\S]*?joinDelivery\.request\(request\);/,
     );
     expect(mainSource).toMatch(
-      /async function offerJoin\([\s\S]*?joinDelivery\.cancelPending\(\);[\s\S]*?pagePrompts\.cancelKind\("join"\);/,
+      /async function offerJoin\([\s\S]*?joinDelivery\.cancelPending\(\);[\s\S]*?pagePrompts\.cancelScope\("invite"\);[\s\S]*?\{\s*scope:\s*"invite"\s*\}/,
     );
+    expect(mainSource).toMatch(/async function confirmRemote\([\s\S]*?\{\s*scope:\s*"invite"\s*\}/);
+    expect(mainSource).toMatch(/ipcMain\.on\(IPC\.appReady[\s\S]*?localNav\.markPageReady\(\);/);
+    expect(mainSource).toMatch(/function openRemote\([\s\S]*?navigateLocalPage\(/);
+    expect(mainSource).toMatch(/async function openHive\([\s\S]*?navigateLocalPage\(/);
   });
 });

@@ -356,6 +356,20 @@ export function consumeCliReopenHandoff(
       } catch {
         /* 已被消费或清理 */
       }
+    } else {
+      // 抢占改名已成功但 openSync / fstatSync 提前抛错：校验非符号链接常规文件后立即清理，不遗留到 TTL
+      try {
+        const claimStat = lstatSync(claimFile);
+        if (
+          !claimStat.isSymbolicLink() &&
+          claimStat.isFile() &&
+          (uid === undefined || claimStat.uid === uid)
+        ) {
+          rmSync(claimFile, { force: true });
+        }
+      } catch {
+        /* 已不存在或不可访问 */
+      }
     }
   }
 }
@@ -445,20 +459,81 @@ export class DeepLinkQueue {
   }
 }
 
+export type LocalWebContents = {
+  isDestroyed(): boolean;
+  getURL(): string;
+  loadURL(url: string): Promise<unknown>;
+  reload(): void;
+};
+
+/**
+ * 判断在 Chromium/Electron 里从 currentUrl 导航到 targetUrl 是否会退化为同文档 #hash 跳转
+ * （不会触发整页重载，也不会让页面重新挂载并发送 appReady）。
+ */
+export function isSameDocumentNavigation(currentUrl: string, targetUrl: string): boolean {
+  if (!currentUrl || !targetUrl || !targetUrl.includes("#")) return false;
+  try {
+    const current = new URL(currentUrl);
+    const target = new URL(targetUrl);
+    return (
+      current.origin === target.origin &&
+      current.pathname === target.pathname &&
+      current.search === target.search
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 在主窗口载入本机页面 URL。
+ * 日常使用（forceReload=false）直接 loadURL，保持同文档 #hash 快速切房；
+ * 当加载层覆盖或服务接管/重载尚未完成（forceReload=true）且仅 #hash 变化时，
+ * 先经 loadURL 切到目标 #hash 再调用 reload()，确保触发真正的整页重载（!isSameDocument）
+ * 让新页面重新挂载并发出 appReady 收起加载层、投递待处理邀请。
+ */
+export async function navigateLocalPage(
+  contents: LocalWebContents | undefined,
+  url: string,
+  forceReload: boolean,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
+  if (!contents || contents.isDestroyed() || !isCurrent()) return;
+  const needsReloadAfterHash = forceReload && isSameDocumentNavigation(contents.getURL(), url);
+  await contents.loadURL(url).catch(() => undefined);
+  if (!needsReloadAfterHash || contents.isDestroyed() || !isCurrent()) return;
+  contents.reload();
+}
+
 /**
  * 协调本机首页加载与本机房间深链跳转：
  * 首页必须先写完本机 HttpOnly cookie 再导航；若期间有本机深链跳转，则取消尚未落地的首页加载，
  * 并等在途 cookie 写完后再加载目标房间，避免首页把目标房间盖掉。
+ * 同时跟踪是否处于启动/切服/接管的重载窗口，避免同地址 #hash 切房跳过整页重载导致加载层卡死。
  */
 export class LocalPageNavigator {
   private seq = 0;
   private pendingCookie: Promise<boolean> | undefined;
+  private needsFullReload = false;
+
+  markReloadRequired(): void {
+    this.needsFullReload = true;
+  }
+
+  markPageReady(): void {
+    this.needsFullReload = false;
+  }
+
+  requiresFullReload(): boolean {
+    return this.needsFullReload;
+  }
 
   async loadHome(
     syncCookie: () => Promise<boolean>,
-    load: (cookieReady: boolean) => void,
+    load: (cookieReady: boolean, forceReload: boolean, isCurrent: () => boolean) => void,
   ): Promise<void> {
     const mySeq = ++this.seq;
+    this.needsFullReload = true;
     const cookieTask = syncCookie();
     this.pendingCookie = cookieTask;
     let cookieReady: boolean;
@@ -468,15 +543,17 @@ export class LocalPageNavigator {
       if (this.pendingCookie === cookieTask) this.pendingCookie = undefined;
     }
     if (this.seq !== mySeq) return;
-    load(cookieReady);
+    load(cookieReady, this.needsFullReload, () => this.seq === mySeq);
   }
 
-  async loadTarget(load: () => void): Promise<void> {
+  async loadTarget(
+    load: (forceReload: boolean, isCurrent: () => boolean) => void | Promise<void>,
+  ): Promise<void> {
     const mySeq = ++this.seq;
     const waiting = this.pendingCookie;
     if (waiting) await waiting.catch(() => undefined);
     if (this.seq !== mySeq) return;
-    load();
+    await load(this.needsFullReload, () => this.seq === mySeq);
   }
 }
 
@@ -655,7 +732,9 @@ export function forwardCliReopen(
       launch(safeUrl);
       return;
     }
-    if (inFlightUrl === safeUrl || pendingUrls.includes(safeUrl)) return;
+    // 仅合并相邻重复链接（A → A / A → B → B）；若中途改选了其它链接（A → B → A），必须保留最后一次选择 A
+    const latestUrl = pendingUrls.at(-1) ?? inFlightUrl;
+    if (latestUrl === safeUrl) return;
     if (pendingUrls.length < MAX_PENDING_DEEP_LINKS) pendingUrls.push(safeUrl);
   });
 }

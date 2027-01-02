@@ -220,39 +220,52 @@ describe("PagePrompts", () => {
     expect(await prompts.ask(confirm)).toEqual({ handled: true, result: "canceled" });
   });
 
-  it("cancelKind 只取消排队和在途中指定类型的请求，不影响其它确认且 reset 后不复活", async () => {
+  it("cancelScope 只取消排队和在途中同作用域的邀请请求（含 join 与回退 confirm），不外泄 scope 且不误伤无关确认和检查更新", async () => {
     const { prompts, sent } = setup();
     pageUp(prompts);
 
-    // 在途中的 join + confirm
-    const inflightJoin = prompts.ask({ kind: "join", url: "http://10.0.0.1:8787/#r1" });
-    const inflightConfirm = prompts.ask(confirm);
-    expect(sent).toHaveLength(2);
+    // 在途中的邀请 join、邀请回退 confirmRemote 与无关退出 confirm
+    const inflightJoin = prompts.ask(
+      { kind: "join", url: "http://10.0.0.1:8787/#r1" },
+      { scope: "invite" },
+    );
+    const inflightInviteConfirm = prompts.ask(confirm, { scope: "invite" });
+    const inflightQuitConfirm = prompts.ask(confirm);
+    expect(sent).toHaveLength(3);
+    // 内部 scope 标签绝不能混入发给网页的 IPC payload
+    for (const item of sent) expect("scope" in item).toBe(false);
     const oldJoinId = sent[0]!.id;
-    const confirmId = sent[1]!.id;
+    const oldInviteConfirmId = sent[1]!.id;
+    const quitConfirmId = sent[2]!.id;
 
-    // 切回加载态后再排一条 join 和一条 update-check
+    // 模拟刷新（reset 将未回答的在途请求重新排队），再排一条邀请 join 和一条 update-check
     prompts.reset();
-    const queuedJoin = prompts.ask({ kind: "join", url: "http://10.0.0.2:8787/#r2" });
+    const queuedJoin = prompts.ask(
+      { kind: "join", url: "http://10.0.0.2:8787/#r2" },
+      { scope: "invite" },
+    );
     const queuedUpdate = prompts.ask({ kind: "update-check" });
 
-    // 只取消 join：两条 join（原在途与新排队）立即记为 canceled，confirm 与 update-check 不受影响
-    expect(prompts.cancelKind("join")).toBe(2);
+    // 取消 invite 作用域：join + 回退 confirmRemote 全部记为 canceled，无关退出 confirm 与 update-check 不受影响
+    expect(prompts.cancelScope("invite")).toBe(3);
     expect(await inflightJoin).toEqual({ handled: true, result: "canceled" });
+    expect(await inflightInviteConfirm).toEqual({ handled: true, result: "canceled" });
     expect(await queuedJoin).toEqual({ handled: true, result: "canceled" });
-    expect(await settled(inflightConfirm)).toBe("pending");
+    expect(await settled(inflightQuitConfirm)).toBe("pending");
     expect(await settled(queuedUpdate)).toBe("pending");
 
-    // 再次 reset 并就绪后，已取消的 join 不会复活，只有 confirm 与 update-check 重新发出
+    // 再次 reset 并就绪后，旧邀请 join 与旧邀请确认框都不会复活，只有无关退出 confirm 与 update-check 重新发出
     prompts.reset();
     pageUp(prompts);
-    expect(sent.slice(2).map((item) => item.kind)).toEqual(["confirm", "update-check"]);
+    expect(sent.slice(3).map((item) => item.kind)).toEqual(["confirm", "update-check"]);
+    expect(sent[3]!.id).toBe(quitConfirmId);
 
-    // 旧 join 迟到的 unsupported 回答被忽略
+    // 旧邀请迟到的 unsupported / confirmed 回答一律忽略
     prompts.answer({ id: oldJoinId, result: "unsupported" });
-    prompts.answer({ id: confirmId, result: "confirmed" });
-    prompts.answer({ id: sent[3]!.id, result: "started" });
-    expect(await inflightConfirm).toEqual({ handled: true, result: "confirmed" });
+    prompts.answer({ id: oldInviteConfirmId, result: "confirmed" });
+    prompts.answer({ id: quitConfirmId, result: "confirmed" });
+    prompts.answer({ id: sent[4]!.id, result: "started" });
+    expect(await inflightQuitConfirm).toEqual({ handled: true, result: "confirmed" });
     expect(await queuedUpdate).toEqual({ handled: true, result: "started" });
   });
 });

@@ -169,6 +169,7 @@ import {
   forwardCliReopen,
   JoinRequestDelivery,
   LocalPageNavigator,
+  navigateLocalPage,
   pruneCliReopenHandoffs,
   resolveArgvDeepLink,
   resolveSecondInstanceDeepLink,
@@ -1112,6 +1113,7 @@ function runApp(): void {
   ipcMain.on(IPC.appReady, (event) => {
     if (!trusted(event)) return;
     splash?.controller.ready();
+    localNav.markPageReady();
     pagePrompts.ready();
     // 本机页面画好了（本机 Hive 已经在跑）：把分区里的访客身份同步过去，每次启动一次，不抢首屏
     const guestSync = guestSyncSlot.sync;
@@ -1971,15 +1973,14 @@ function runApp(): void {
    */
   function openRemote(target: { origin: string; url: string }): void {
     if (allowedOrigin && target.origin === allowedOrigin) {
-      // 其实是本机 Hive 的链接：直接在主窗口里打开；经 localNav 协调，避免被尚未落地的首页导航覆盖
+      // 其实是本机 Hive 的链接：直接在主窗口里打开；经 localNav 协调，避免被尚未落地的首页导航覆盖，
+      // 且处于接管/重载加载层期间同地址 #hash 切房时强制触发整页重载，防止加载层卡死
       showLocal();
       showMainWindow();
-      void localNav.loadTarget(() => {
+      void localNav.loadTarget((forceReload, isCurrent) => {
         showLocal();
         showMainWindow();
-        void mainContents()
-          ?.loadURL(target.url)
-          .catch(() => undefined);
+        return navigateLocalPage(mainContents(), target.url, forceReload, isCurrent);
       });
       return;
     }
@@ -2093,7 +2094,7 @@ function runApp(): void {
   /** 让本机页面弹出「加入别人的房间」或「带 Agent 加入」 */
   function sendJoinRequest(request: JoinRequest): void {
     joinInviteSeq += 1;
-    pagePrompts.cancelKind("join");
+    pagePrompts.cancelScope("invite");
     showMainWindow();
     joinDelivery.request(request);
   }
@@ -2224,13 +2225,13 @@ function runApp(): void {
   async function offerJoin(target: { origin: string; url: string }): Promise<void> {
     const seq = ++joinInviteSeq;
     joinDelivery.cancelPending();
-    pagePrompts.cancelKind("join");
+    pagePrompts.cancelScope("invite");
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
     }
     showMainWindow();
-    const outcome = await pagePrompts.ask({ kind: "join", url: target.url });
+    const outcome = await pagePrompts.ask({ kind: "join", url: target.url }, { scope: "invite" });
     if (seq !== joinInviteSeq) return;
     if (!outcome.handled) await confirmRemote(target, seq);
   }
@@ -2263,10 +2264,13 @@ function runApp(): void {
       confirmLabel: text(language, "joinConfirm"),
       cancelLabel: text(language, "cancel"),
     });
-    const outcome = await pagePrompts.ask({
-      kind: "confirm",
-      texts: { zh: textsFor("zh"), en: textsFor("en") },
-    });
+    const outcome = await pagePrompts.ask(
+      {
+        kind: "confirm",
+        texts: { zh: textsFor("zh"), en: textsFor("en") },
+      },
+      { scope: "invite" },
+    );
     if (seq !== undefined && seq !== joinInviteSeq) return;
     const confirmed = outcome.handled
       ? outcome.result === "confirmed"
@@ -2476,10 +2480,11 @@ function runApp(): void {
 
   /** 在主窗口上盖一层加载动画（已经盖着就从头再来）。窗口要等这一层画出第一帧再显示，不闪白 */
   function showSplash(window: BrowserWindow, phase: SplashPhase): void {
-    // 盖上加载画面后网页会重新载入（重试、切服、接管 Hive）：同步重置两类待投递通道并取消旧兜底计时，
-    // 避免等待 Cookie 写入期间到达的邀请误发给即将被替换的旧页面
+    // 盖上加载画面后网页会重新载入（重试、切服、接管 Hive）：同步重置两类待投递通道、标记需整页重载
+    // 并取消旧兜底计时，避免等待 Cookie 写入期间到达的邀请误发旧页或同址切房卡死加载层
     clearTimeout(readyFallback);
     readyFallback = undefined;
+    localNav.markReloadRequired();
     pagePrompts.reset();
     joinDelivery.resetPage();
     if (splash) {
@@ -2526,6 +2531,7 @@ function runApp(): void {
     readyFallback = undefined;
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
     // 网页被出错画面盖住了：要问的退回系统对话框，Agent 邀请继续暂存等恢复后派发
+    localNav.markReloadRequired();
     pagePrompts.fail();
     joinDelivery.resetPage();
     // 登录后在后台打开的还没放回 Dock：窗口亮出来时一起放，菜单栏才是 SuperHive 的
@@ -2619,6 +2625,7 @@ function runApp(): void {
       if (details.isMainFrame && !details.isSameDocument) {
         clearTimeout(readyFallback);
         readyFallback = undefined;
+        localNav.markReloadRequired();
         terminals.detachOwner(contentsId);
         joinDelivery.resetPage();
         // 新页面接不接「带入我的 Agent」等它自己说；在那之前对方页面照旧弹自己的对话框
@@ -2669,6 +2676,7 @@ function runApp(): void {
       clearTimeout(readyFallback);
       readyFallback = setTimeout(() => {
         splash?.controller.ready();
+        localNav.markPageReady();
         // 老网页不说「画好了」也不接请求：到点后要问的退回系统对话框
         pagePrompts.ready();
         joinDelivery.setPageReady(true);
@@ -3239,10 +3247,15 @@ function runApp(): void {
     // 并等首页导航安排完成后再让 boot() 返回，避免后续本机房间深链被首页覆盖
     await localNav.loadHome(
       () => syncLocalCookie(window, origin),
-      (cookieReady) => {
+      (cookieReady, forceReload, isCurrent) => {
         if (quitting || window.isDestroyed()) return;
         const secret = !cookieReady ? readConnectedLocalSecret() : undefined;
-        void window.loadURL(localBrowserUrl(page, secret)).catch(() => undefined);
+        void navigateLocalPage(
+          window.webContents,
+          localBrowserUrl(page, secret),
+          forceReload,
+          isCurrent,
+        );
       },
     );
   }

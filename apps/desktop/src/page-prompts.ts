@@ -30,7 +30,16 @@ export type PromptOutcome =
   /** 网页里弹不出来，调用方退回系统对话框 */
   | { handled: false };
 
-type Pending = { prompt: PagePrompt; resolve: (outcome: PromptOutcome) => void };
+export type PagePromptOptions = {
+  /** 可选内部作用域标签（如 "invite"），仅主进程用于按组取消，绝不写入发给网页的 IPC payload */
+  scope?: string;
+};
+
+type Pending = {
+  prompt: PagePrompt;
+  scope?: string;
+  resolve: (outcome: PromptOutcome) => void;
+};
 
 export class PagePrompts {
   private nextId = 1;
@@ -52,13 +61,17 @@ export class PagePrompts {
   ) {}
 
   /** 问一次；网页里弹不出来时 handled 为 false，调用方自己退回系统对话框 */
-  ask(request: PagePromptRequest): Promise<PromptOutcome> {
+  ask(request: PagePromptRequest, options?: PagePromptOptions): Promise<PromptOutcome> {
     if (this.disposed) return Promise.resolve({ handled: true, result: "canceled" });
     if (!this.options.hasWindow() || this.state === "failed") {
       return Promise.resolve({ handled: false });
     }
     return new Promise((resolve) => {
-      const pending = { prompt: { ...request, id: this.nextId++ } as PagePrompt, resolve };
+      const pending: Pending = {
+        prompt: { ...request, id: this.nextId++ } as PagePrompt,
+        ...(options?.scope ? { scope: options.scope } : {}),
+        resolve,
+      };
       if (this.state === "loading") this.queue.push(pending);
       else if (this.listeners > 0) this.deliver(pending);
       else resolve({ handled: false });
@@ -112,14 +125,14 @@ export class PagePrompts {
   }
 
   /**
-   * 取消排队中及在途中指定类型的请求（记为已取消，调用方不会退回系统对话框）。
-   * 用于后到的新邀请取代尚未交付的旧邀请，避免旧邀请覆盖新邀请或触发旧的退回弹窗。
+   * 取消排队中及在途中属于指定作用域（如 "invite"）的全部请求（记为已取消，调用方不会退回系统对话框）。
+   * 同时覆盖普通 join 面板请求和由邀请退回的 confirmRemote 确认框，且绝不误伤无关的退出确认或检查更新。
    */
-  cancelKind(kind: PagePrompt["kind"]): number {
+  cancelScope(scope: string): number {
     let count = 0;
     const remaining: Pending[] = [];
     for (const pending of this.queue) {
-      if (pending.prompt.kind === kind) {
+      if (pending.scope === scope) {
         pending.resolve({ handled: true, result: "canceled" });
         count += 1;
       } else {
@@ -128,7 +141,7 @@ export class PagePrompts {
     }
     this.queue = remaining;
     for (const [id, pending] of this.inflight) {
-      if (pending.prompt.kind === kind) {
+      if (pending.scope === scope) {
         this.inflight.delete(id);
         pending.resolve({ handled: true, result: "canceled" });
         count += 1;
