@@ -7,11 +7,12 @@ A plugin is a folder containing a `superhive-plugin.json` manifest. It can provi
 
 ## Try the testing panel
 
-1. On a Server with the updated web build, go to **Settings → Plugins**, find **Test management** and choose a room. The bundled plugin starts disabled.
+1. Go to **Settings → Plugins → Installed**, find **Test management** and choose a room. The bundled plugin starts as **Optional · Off**. You can leave it off until you need it.
 2. Review access for the owner, the owner's agents, guests and guest agents. Only the owner's read, create and update permissions are selected initially. To let agents submit fixes, enable update for the appropriate group. This also selects read.
 3. Leave **Pin “Testing” to the sidebar** selected and click **Approve and enable**. Each room can pin one plugin panel. Unpinned panels remain available under **Plugins**.
-4. Choose **Testing → New issue**, or send `/issue Last row missing from export` to open a form with the title filled in. Add reproduction steps, labels and an assignee. Assigning a member records responsibility without starting an agent.
-5. Describe the fix and click **Ready to retest**. If the check fails, enter a reason and click **Return**. Otherwise click **Pass and close**. Reopening also requires a reason. Filter by status, assignee or label, and open any issue to see who acted and why.
+4. Choose **Testing → New issue**, or send `/issue Last row missing from export` to fill in the title. Only the title is required. You can add steps to reproduce, labels and an assignee. Assigning a member records responsibility without starting an agent.
+5. In **New label**, press Enter or click **Add** to save a label for the room. Click **New issue** at the bottom to submit the issue. If you press Esc or click **Cancel** with unsaved changes, choose **Keep editing** to return to your draft. Discarding changes leaves saved labels available to the room.
+6. Describe the fix and click **Ready to retest**. If the check fails, enter a reason and click **Return**. Otherwise click **Pass and close**. Reopening also requires a reason. Filter by status, assignee or label, and open any issue to see all labels and the full history.
 
 ## Install and approve
 

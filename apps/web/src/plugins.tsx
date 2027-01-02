@@ -28,10 +28,12 @@ import type { PluginChannel } from "./plugin-channel";
 import {
   PluginAccessEditor,
   panelTitle,
+  pluginActionRows,
   pluginDisplayName,
   reviewedApproval,
   type PluginRoomOption,
 } from "./plugin-access";
+import { pluginDisplayState } from "./plugin-status";
 import { PluginImport, PluginMarketBrowser, marketItemName } from "./plugin-market";
 
 /**
@@ -392,8 +394,9 @@ export type LocalPluginsApi = {
   uninstallPlugin(id: string): Promise<PluginUninstallResponse>;
 };
 
-const stateText: Record<LocalPlugin["state"], string> = localized(() => ({
+const stateText: Record<ReturnType<typeof pluginDisplayState>, string> = localized(() => ({
   enabled: t("已启用"),
+  optional: t("可选，未启用"),
   "needs-approval": t("待批准"),
   invalid: t("不能加载"),
 }));
@@ -947,10 +950,12 @@ function PluginRow({
     : [];
   const headingId = `plugin-${plugin.id}`;
   const approval = reviewedApproval(plugin);
+  const state = pluginDisplayState(plugin);
   return (
     <li
       id={`plugin-row-${plugin.id}`}
-      className={`plugin-row ${plugin.state}${highlighted ? " highlighted" : ""}`}
+      className={`plugin-row ${state}${highlighted ? " highlighted" : ""}`}
+      data-builtin={plugin.builtin ? plugin.id : undefined}
       aria-labelledby={headingId}
     >
       <div className="plugin-row-head">
@@ -973,7 +978,7 @@ function PluginRow({
             </Tooltip>
           )}
         </span>
-        <span className={`plugin-state ${plugin.state}`}>{stateText[plugin.state]}</span>
+        <span className={`plugin-state ${state}`}>{stateText[state]}</span>
       </div>
       {marketItem?.status === "update-available" && (
         <div className="plugin-update-banner">
@@ -1050,38 +1055,40 @@ function PluginRow({
                 <dd>{plugin.guests ? t("你和凭邀请进来的访客") : t("只有你（访客看不到）")}</dd>
               </>
             )}
-            {plugin.resources?.map((resource) => (
-              <div key={resource.name} className="plugin-actions">
-                <dt>{resource.name}</dt>
-                <dd>{resource.actions.map((a) => a.name).join(" · ") || t("只读")}</dd>
+            {pluginActionRows(plugin).map(({ name, description }) => (
+              <div key={name} className="plugin-actions">
+                <dt>{name}</dt>
+                <dd>{description}</dd>
               </div>
             ))}
           </dl>
-          {plugin.state === "needs-approval" && added.length > 0 && (
-            <p className="settings-note warning">
-              {t("新版本多申请了权限，重新批准前整个插件停用。")}
-            </p>
-          )}
-          {plugin.state === "needs-approval" && (
-            <p className={highlighted ? "plugin-row-callout" : "settings-note"}>
-              {plugin.apiVersion === 2
-                ? plugin.guests
-                  ? t("按房间启用。默认只有房主可用，访客和 Agent 需要单独授权。")
-                  : t("按房间启用。默认只有房主可用，可另行授权给房主的 Agent。访客不可用。")
-                : t("旧版插件批准后在所有房间生效。请先核对权限和访客可见范围。")}
-            </p>
-          )}
-          {plugin.apiVersion === 2 && approval && (
-            <PluginAccessEditor
-              plugin={plugin}
-              rooms={rooms}
-              busy={busy}
-              saving={saving}
-              others={others}
-              save={onGrant}
-              openRoom={openPlugin}
-            />
-          )}
+          <div className="plugin-approval">
+            {plugin.state === "needs-approval" && added.length > 0 && (
+              <p className="settings-note warning">
+                {t("新版本多申请了权限，重新批准前整个插件停用。")}
+              </p>
+            )}
+            {plugin.state === "needs-approval" && (
+              <p className={highlighted ? "plugin-row-callout" : "settings-note"}>
+                {plugin.apiVersion === 2
+                  ? plugin.guests
+                    ? t("按房间启用。默认只有房主可用，访客和 Agent 需要单独授权。")
+                    : t("按房间启用。默认只有房主可用，可另行授权给房主的 Agent。访客不可用。")
+                  : t("旧版插件批准后在所有房间生效。请先核对权限和访客可见范围。")}
+              </p>
+            )}
+            {plugin.apiVersion === 2 && approval && (
+              <PluginAccessEditor
+                plugin={plugin}
+                rooms={rooms}
+                busy={busy}
+                saving={saving}
+                others={others}
+                save={onGrant}
+                openRoom={openPlugin}
+              />
+            )}
+          </div>
           <div className="plugin-row-actions">
             {plugin.apiVersion !== 2 && openPlugin && (
               <Button size="sm" variant="primary" disabled={busy} onClick={() => openPlugin()}>

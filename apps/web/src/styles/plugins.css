@@ -291,6 +291,42 @@
 .plugin-actions {
   display: contents;
 }
+.plugin-approval {
+  display: contents;
+}
+
+/* 测试面板的功能说明和逐房授权并排，窄窗依 DOM 顺序换行。 */
+.plugin-row[data-builtin="testing"]:has(.plugin-access) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  column-gap: 24px;
+  align-items: start;
+}
+.plugin-row[data-builtin="testing"] > :not(.plugin-facts, .plugin-approval) {
+  grid-column: 1 / -1;
+}
+.plugin-row[data-builtin="testing"] .plugin-approval {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.plugin-row[data-builtin="testing"] .plugin-facts dt,
+.plugin-row[data-builtin="testing"] .plugin-permissions small {
+  color: var(--text-secondary);
+}
+.plugin-row[data-builtin="testing"] .plugin-row-actions:empty {
+  display: none;
+}
+@media (max-width: 360px) {
+  .plugin-row[data-builtin="testing"] {
+    padding-inline: 8px;
+  }
+  .plugin-row[data-builtin="testing"] .plugin-access table {
+    font-size: var(--text-xs);
+  }
+  .plugin-row[data-builtin="testing"] .plugin-access th:first-child {
+    white-space: normal;
+  }
+}
 .plugin-access {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
