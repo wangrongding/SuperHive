@@ -60,9 +60,22 @@ function notifyConfirmStack(): void {
   for (const listener of stackListeners) listener();
 }
 
+const FOREGROUND_MODAL_SELECTOR =
+  '.confirm-dialog-layer, .room-dialog-layer, .app-dialog-layer, dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
+
 /** 当前是否有确认弹窗挂在顶层（供下层面板延后自动聚焦，避免抢走前台确认框焦点） */
 export function hasOpenConfirmDialog(): boolean {
   return stack.length > 0;
+}
+
+/** 当前前台是否存在可见模态弹窗（确认框、邀请/房间弹窗、AppDialog 或打开的原生 <dialog>） */
+export function hasForegroundModal(): boolean {
+  if (hasOpenConfirmDialog()) return true;
+  if (typeof document === "undefined") return false;
+  for (const node of document.querySelectorAll(FOREGROUND_MODAL_SELECTOR)) {
+    if (!node.closest("[hidden]")) return true;
+  }
+  return false;
 }
 
 export function subscribeConfirmDialog(listener: () => void): () => void {

@@ -6,6 +6,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopBridge, type DesktopPickedFile } from "./desktop-bridge";
 import { pickedToFiles } from "./desktop-files";
+import { confirmAction } from "./confirm-dialog";
 import { resetHardwareKeyboardForTest } from "./touch-input";
 import { useComposer } from "./use-composer";
 
@@ -393,6 +394,73 @@ describe("输入框挂载自动聚焦", () => {
         expect(focus, queries.join(", ")).toHaveBeenCalledTimes(1);
       }
     } finally {
+      raf.mockRestore();
+    }
+  });
+
+  it("前景存在模态邀请或确认弹窗时，addAttachments 等异步 rAF 保留队列但绝不抢回输入框焦点；无弹窗时照常聚焦", async () => {
+    FakeXhr.instances = [];
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const pendingRafs: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pendingRafs.push(cb);
+      return pendingRafs.length;
+    });
+    const flushRaf = () => {
+      const queue = pendingRafs.splice(0);
+      for (const cb of queue) cb(0);
+    };
+
+    const focus = vi.fn();
+    const setSelectionRange = vi.fn();
+    const { result } = renderComposer("build");
+    act(() => {
+      result.current.attachComposer({
+        focus,
+        setSelectionRange,
+      } as unknown as Parameters<typeof result.current.attachComposer>[0]);
+    });
+
+    // 1. 前景已有邀请弹窗（.room-dialog-layer）：attachComposer 与 addAttachments 的 rAF 都不抢焦，附件照常入队
+    const modalLayer = document.createElement("div");
+    modalLayer.className = "room-dialog-layer";
+    document.body.append(modalLayer);
+    const sampleFile = new File(["demo"], "demo.txt", { type: "text/plain" });
+    try {
+      act(() => {
+        result.current.addAttachments([sampleFile]);
+        result.current.appendMention("alice");
+        flushRaf();
+      });
+      expect(result.current.attachmentQueue.items).toHaveLength(1);
+      expect(focus).not.toHaveBeenCalled();
+
+      // 2. 移除邀请弹窗但开启前台 confirmAction：同样不抢焦
+      modalLayer.remove();
+      const abort = new AbortController();
+      const confirmPromise = confirmAction({
+        title: "退出确认",
+        confirmLabel: "退出",
+        signal: abort.signal,
+      });
+      act(() => {
+        result.current.addAttachments([new File(["b"], "b.txt", { type: "text/plain" })]);
+        flushRaf();
+      });
+      expect(result.current.attachmentQueue.items).toHaveLength(2);
+      expect(focus).not.toHaveBeenCalled();
+
+      // 3. 关闭确认弹窗（即使其容器在卸载前的同一轮仍以 hidden 留在 DOM）：无前景弹窗后照常聚焦
+      abort.abort();
+      await confirmPromise;
+      act(() => {
+        result.current.addAttachments([new File(["c"], "c.txt", { type: "text/plain" })]);
+        flushRaf();
+      });
+      expect(result.current.attachmentQueue.items).toHaveLength(3);
+      expect(focus).toHaveBeenCalledTimes(1);
+    } finally {
+      modalLayer.remove();
       raf.mockRestore();
     }
   });

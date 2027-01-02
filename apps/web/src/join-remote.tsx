@@ -58,9 +58,10 @@ import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
 import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
 import { openPendingTab, type PendingTab } from "./pending-tab";
-import { hasOpenConfirmDialog, useConfirmDialogOpen } from "./confirm-dialog";
+import { hasForegroundModal, hasOpenConfirmDialog, useConfirmDialogOpen } from "./confirm-dialog";
 import { trapTab } from "./app-dialog";
 import { returnFocus } from "./focus-return";
+import { isFingerTyping } from "./touch-input";
 
 export { openJoinDialog } from "./join-dialog-events";
 
@@ -151,6 +152,30 @@ function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
   return target?.kind === "agent" ? { kind: "agent", target } : undefined;
 }
 
+/** 原触发元素已卸载（如富文本编辑器替换了纯文本占位框、或冷启动/重试按钮已消失）时，回退到当前可见房间编辑器 */
+function fallbackComposerTarget(): HTMLElement | null {
+  if (typeof document === "undefined" || isFingerTyping()) return null;
+  for (const node of document.querySelectorAll<HTMLElement>(
+    '.composer-input [contenteditable="true"], .composer-input textarea:not([disabled]):not([hidden])',
+  )) {
+    if (!node.closest("[hidden], [inert]")) return node;
+  }
+  return null;
+}
+
+function restoreFocusAfterClose(target: HTMLElement | null) {
+  if (hasForegroundModal()) return;
+  const isLost = () => {
+    const active = activeElementAcrossShadow();
+    return !active || active === document.body || active === document.documentElement;
+  };
+  if (!isLost()) return;
+  if (target?.isConnected) returnFocus(target);
+  if (!isLost()) return;
+  const composer = fallbackComposerTarget();
+  if (composer) returnFocus(composer);
+}
+
 /** 挂在页面上一次：监听打开请求，渲染对话框 */
 export function JoinRemoteHost({
   local,
@@ -183,11 +208,7 @@ export function JoinRemoteHost({
     if (wasOpenRef.current && !open) {
       const target = returnFocusTargetRef.current;
       returnFocusTargetRef.current = null;
-      if (target?.isConnected && !hasOpenConfirmDialog()) {
-        const active = activeElementAcrossShadow();
-        const lost = !active || active === document.body || active === document.documentElement;
-        if (lost) returnFocus(target);
-      }
+      restoreFocusAfterClose(target);
     }
     wasOpenRef.current = open;
   }, [state]);
@@ -196,11 +217,7 @@ export function JoinRemoteHost({
     return () => {
       const target = returnFocusTargetRef.current;
       returnFocusTargetRef.current = null;
-      if (wasOpenRef.current && target?.isConnected && !hasOpenConfirmDialog()) {
-        const active = activeElementAcrossShadow();
-        const lost = !active || active === document.body || active === document.documentElement;
-        if (lost) returnFocus(target);
-      }
+      if (wasOpenRef.current) restoreFocusAfterClose(target);
     };
   }, []);
 

@@ -1505,6 +1505,92 @@ describe("superhive:// 链接唤起", () => {
       composer.remove();
     }
   });
+
+  it("原占位输入框被富文本编辑器替换后，Esc/点击关闭/回车关闭均回焦当前富文本编辑器；原侧栏入口仍在时优先回原入口", async () => {
+    const composerHost = document.createElement("div");
+    composerHost.className = "composer-input";
+    const placeholder = document.createElement("textarea");
+    composerHost.append(placeholder);
+    const sidebarBtn = document.createElement("button");
+    sidebarBtn.type = "button";
+    sidebarBtn.textContent = "加入";
+    document.body.append(composerHost, sidebarBtn);
+
+    let onJoinReq: ((req: unknown) => void) | undefined;
+    const remote = fakeRemote({
+      onJoinRequest: (cb: (req: unknown) => void) => {
+        onJoinReq = cb;
+        return () => {
+          onJoinReq = undefined;
+        };
+      },
+    });
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    try {
+      // 1) 占位 textarea 持焦时打开邀请，期间富文本编辑器替换掉占位 textarea -> 关闭时回焦富文本编辑器
+      placeholder.focus();
+      act(() => {
+        onJoinReq?.({
+          kind: "agent",
+          server: ORIGIN,
+          roomId: "kx001",
+          name: "caibao-claude",
+          token: "hvs_12345678",
+        });
+      });
+      const dialog = await screen.findByRole("dialog");
+      const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+      await waitFor(() => expect(document.activeElement).toBe(closeBtn));
+
+      placeholder.remove();
+      const richEditor = document.createElement("div");
+      richEditor.setAttribute("contenteditable", "true");
+      richEditor.tabIndex = 0;
+      composerHost.append(richEditor);
+
+      // Esc 关闭
+      fireEvent.keyDown(closeBtn, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(richEditor);
+
+      // 2) 冷启动焦点还在 body（无 previous）时打开邀请，点击关闭按钮 -> 回焦当前富文本编辑器
+      richEditor.blur();
+      expect(document.activeElement).toBe(document.body);
+      act(() => {
+        onJoinReq?.({
+          kind: "agent",
+          server: ORIGIN,
+          roomId: "kx001",
+          name: "caibao-claude",
+          token: "hvs_12345678",
+        });
+      });
+      const dialog2 = await screen.findByRole("dialog");
+      const closeBtn2 = within(dialog2).getByRole("button", { name: "关闭" });
+      await waitFor(() => expect(document.activeElement).toBe(closeBtn2));
+      fireEvent.click(closeBtn2);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(richEditor);
+
+      // 3) 从仍连接的侧栏按钮打开邀请，关闭时仍精准回焦原侧栏按钮（不被编辑器抢走）
+      sidebarBtn.focus();
+      openJoinDialog("", { fromLink: false });
+      const dialog3 = await screen.findByRole("dialog");
+      fireEvent.keyDown(dialog3, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(sidebarBtn);
+    } finally {
+      composerHost.remove();
+      sidebarBtn.remove();
+    }
+  });
 });
 
 describe("加入面板里向附近的 Hive 申请加入", () => {
