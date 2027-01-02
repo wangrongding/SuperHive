@@ -9,8 +9,10 @@ const COMMON =
     " ",
   );
 
-/** TinyASR `MAX_PHRASES = 32`：三级合计上限，超出后模型按内部评分截断 */
+/** TinyASR `MAX_PHRASES = 32`：三级合计唯一候选上限（含 `title` 双词专名生成的 bigram） */
 export const VOICE_HOTWORD_LIMIT = 32;
+/** TinyASR `title` 仅提取单词与相邻双词 bigram，单条自定义热词最多允许 2 个空格分词 */
+export const VOICE_HOTWORD_MAX_WORDS = 2;
 /** 文本输入上限：防误贴大段日志撑爆 localStorage */
 export const VOICE_HOTWORDS_RAW_MAX = 2_000;
 const MAX_NAMES = 8;
@@ -24,10 +26,10 @@ const LEADING_TRIM = /^[@#([{"'«“—–-]+/u;
 const TRAILING_TRIM = /[^\p{L}\p{N}]+$/u;
 const LETTER = /\p{Alphabetic}/u;
 const NUMBER = /\p{N}/u;
-/** 自定义热词分隔符：换行、英文/中文逗号、顿号、分号；保留空格以支持双词专名（如 Claude Code） */
+/** 自定义热词分隔符：换行、英文/中文逗号、顿号、分号；保留空白以支持双词专名（如 Claude Code） */
 const CUSTOM_SPLIT = /[\r\n,，、;；]+/;
 
-export type SkippedHotwordReason = "too-short" | "unsupported";
+export type SkippedHotwordReason = "too-short" | "too-many-words" | "unsupported";
 
 export type SkippedHotword = {
   text: string;
@@ -35,13 +37,13 @@ export type SkippedHotword = {
 };
 
 export type ParsedCustomHotwords = {
-  /** 实际传给 TinyASR `title`（权重 2.0）的去重有效词条，最多 32 条 */
+  /** 实际传给 TinyASR `title`（权重 2.0）的去重有效词条，总候选位不超过 32 */
   active: string[];
-  /** 超出 32 条上限而未生效的词条 */
+  /** 超出 32 候选位上限而未生效的词条 */
   overflow: string[];
-  /** 会被当前模型跳过的词条（少于 3 字、超 32 字，或含 _ / . 等不支持字符、数字超过 2 位） */
+  /** 会被当前模型跳过的词条（少于 3 字、超 2 词、超 32 字，或含 _ / . 等不支持字符、数字超过 2 位） */
   skipped: SkippedHotword[];
-  /** 预计在 TinyASR `title` 槽位里产生的候选数（多词专名会额外产生相邻双词 bigram） */
+  /** 预计在 TinyASR `title` 槽位里产生的唯一候选数（unigram + 双词 bigram，小写去重，<= 32） */
   estimatedSlots: number;
 };
 
@@ -49,7 +51,7 @@ export function cleanTinyAsrToken(raw: string): string {
   return raw.replace(LEADING_TRIM, "").replace(TRAILING_TRIM, "");
 }
 
-function classifyToken(raw: string): "valid" | SkippedHotwordReason {
+function classifyToken(raw: string): "valid" | "too-short" | "unsupported" {
   const cleaned = cleanTinyAsrToken(raw);
   const chars = [...cleaned];
   if (chars.length === 0 || chars.length > 32) return "unsupported";
@@ -73,14 +75,23 @@ export function isTinyAsrTokenValid(raw: string): boolean {
   return classifyToken(raw) === "valid";
 }
 
-/** 估算一条 `title` 词条在 TinyASR 中产生的候选数（单词 1 个，连续 k 个有效词为 2k - 1 个） */
-function estimateTitleCandidates(validTokens: readonly string[]): number {
-  return validTokens.length > 0 ? validTokens.length * 2 - 1 : 0;
+/** 计算一条有效 `title` 词条在 TinyASR 中产生的去重小写候选键（单词 1 个，双词最多 3 个） */
+function titleCandidateKeys(validTokens: readonly string[]): string[] {
+  const keys = new Set<string>();
+  const lowered = validTokens.map((token) => token.toLowerCase());
+  for (const token of lowered) keys.add(token);
+  if (lowered.length === 2) {
+    keys.add(`${lowered[0]} ${lowered[1]}`);
+  }
+  return [...keys];
 }
 
 /**
  * 解析并校验用户填写的自定义热词（支持换行、中英文逗号、顿号、分号分隔）。
- * 每条内部保留空格，供 TinyASR `title` 自动提取双词专名（如 `Claude Code`）。
+ * - 统一规范化全部 Unicode 空白（含 `\u00a0` 不换行空格、`\u3000` 全角空格）；
+ * - 严格按 TinyASR `extract_phrases` 语义：单条最多 2 个词（支持双词专名如 `Claude Code`），
+ *   任意分词非法或过短时整条记入 `skipped`，绝不静默丢词或跨非法词拼假双词；
+ * - 按去重唯一候选集（unigram + bigram）守住 `MAX_PHRASES = 32` 预算，超出部分如实记入 `overflow`。
  */
 export function parseCustomVoiceHotwords(
   input: string | readonly string[] = "",
@@ -95,59 +106,67 @@ export function parseCustomVoiceHotwords(
   const skipped: SkippedHotword[] = [];
   const seenValid = new Set<string>();
   const seenSkipped = new Set<string>();
-  let estimatedSlots = 0;
+  const usedCandidates = new Set<string>();
+
+  const recordSkipped = (text: string, reason: SkippedHotwordReason) => {
+    const skipKey = text.toLowerCase();
+    if (seenSkipped.has(skipKey)) return;
+    seenSkipped.add(skipKey);
+    skipped.push({ text, reason });
+  };
 
   for (const rawItem of rawItems) {
-    const normalized = rawItem.trim().replace(/[ \t]+/g, " ");
+    const normalized = rawItem.trim().replace(/\s+/gu, " ");
     if (!normalized) continue;
 
     const tokens = normalized.split(" ");
-    const validTokens: string[] = [];
-    const reasons: SkippedHotwordReason[] = [];
+    if (tokens.length > VOICE_HOTWORD_MAX_WORDS) {
+      recordSkipped(normalized, "too-many-words");
+      continue;
+    }
+
+    const cleanedTokens: string[] = [];
+    const invalidReasons: Array<"too-short" | "unsupported"> = [];
 
     for (const token of tokens) {
       const result = classifyToken(token);
       if (result === "valid") {
-        validTokens.push(cleanTinyAsrToken(token));
+        cleanedTokens.push(cleanTinyAsrToken(token));
       } else {
-        reasons.push(result);
+        invalidReasons.push(result);
       }
     }
 
-    if (validTokens.length === 0) {
-      const skipKey = normalized.toLowerCase();
-      if (!seenSkipped.has(skipKey)) {
-        seenSkipped.add(skipKey);
-        const reason: SkippedHotwordReason =
-          reasons.length > 0 && reasons.every((item) => item === "too-short")
-            ? "too-short"
-            : "unsupported";
-        skipped.push({ text: normalized, reason });
-      }
+    if (invalidReasons.length > 0) {
+      const reason: SkippedHotwordReason = invalidReasons.every((item) => item === "too-short")
+        ? "too-short"
+        : "unsupported";
+      recordSkipped(normalized, reason);
       continue;
     }
 
-    const cleanedPhrase = validTokens.join(" ");
+    const cleanedPhrase = cleanedTokens.join(" ");
     const key = cleanedPhrase.toLowerCase();
     if (seenValid.has(key)) continue;
     seenValid.add(key);
 
-    if (active.length < VOICE_HOTWORD_LIMIT) {
+    const addedKeys = titleCandidateKeys(cleanedTokens).filter((cand) => !usedCandidates.has(cand));
+    if (usedCandidates.size + addedKeys.length <= VOICE_HOTWORD_LIMIT) {
       active.push(cleanedPhrase);
-      estimatedSlots += estimateTitleCandidates(validTokens);
+      for (const cand of addedKeys) usedCandidates.add(cand);
     } else {
       overflow.push(cleanedPhrase);
     }
   }
 
-  return { active, overflow, skipped, estimatedSlots };
+  return { active, overflow, skipped, estimatedSlots: usedCandidates.size };
 }
 
 /**
  * 构建传给 TinyASR 的三级热词：
- * - `title`（权重 2.0）：用户自定义热词，最高优先，不被自动热词挤掉；
+ * - `title`（权重 2.0）：用户自定义热词，最高优先，按去重候选数守住 32 位预算；
  * - `caption`（权重 1.3）：当前房间名、成员名（最多 8 个）和最近消息里跨多条反复出现的英文词；
- * - `description`（权重 1.0）：常用开发词，填满 32 条剩余名额。
+ * - `description`（权重 1.0）：常用开发词，填满 32 个候选位的剩余名额。
  *
  * 所有词只在这台设备上给识别用，不发到任何地方。
  */
@@ -159,9 +178,8 @@ export function voiceHotwords(
   const parsed = parseCustomVoiceHotwords(custom);
   const claimed = new Set<string>();
   for (const phrase of parsed.active) {
-    claimed.add(phrase.toLowerCase());
-    for (const token of phrase.split(" ")) {
-      claimed.add(token.toLowerCase());
+    for (const cand of titleCandidateKeys(phrase.split(" "))) {
+      claimed.add(cand);
     }
   }
 
@@ -182,7 +200,7 @@ export function voiceHotwords(
   let addedNames = 0;
   for (const rawName of names) {
     if (addedNames >= MAX_NAMES || remaining <= 0) break;
-    for (const piece of rawName.trim().split(/\s+/)) {
+    for (const piece of rawName.trim().split(/\s+/u)) {
       if (addedNames >= MAX_NAMES || remaining <= 0) break;
       if (!isTinyAsrTokenValid(piece)) continue;
       if (addTo(captionList, cleanTinyAsrToken(piece))) {
@@ -193,12 +211,13 @@ export function voiceHotwords(
 
   const seenMessages = new Map<string, { word: string; count: number }>();
   for (const message of messages) {
-    // 一条里说多少遍（含大小写变体）都只算一次，免得贴一段日志就占满
+    // 一条里说多少遍（含大小写与尾连字符变体）都只算一次，免得贴一段日志就占满
     const perMessage = new Map<string, string>();
     for (const word of message.replace(URL, " ").match(WORD) ?? []) {
       if (!isTinyAsrTokenValid(word)) continue;
-      const key = word.toLowerCase();
-      if (!perMessage.has(key)) perMessage.set(key, word);
+      const cleaned = cleanTinyAsrToken(word);
+      const key = cleaned.toLowerCase();
+      if (!perMessage.has(key)) perMessage.set(key, cleaned);
     }
     for (const [key, word] of perMessage) {
       const entry = seenMessages.get(key);

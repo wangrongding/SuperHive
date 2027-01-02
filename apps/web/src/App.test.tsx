@@ -2316,7 +2316,7 @@ describe("App mention autocomplete", () => {
     await user.click(within(settingsDialog).getByRole("radio", { name: "24 小时" }));
     expect(localStorage.getItem("superhive.time-format")).toBe("24h");
 
-    // 语音输入热词：即时保存在本机、Tab 可循环进入、输入法组字按 Esc 不关弹窗
+    // 语音输入热词：即时保存在本机、Tab 可循环进入、输入法组字或已被处理按 Esc 不关弹窗
     const hotwordsInput = within(settingsDialog).getByRole<HTMLTextAreaElement>("textbox", {
       name: "语音输入热词",
     });
@@ -2327,10 +2327,30 @@ describe("App mention autocomplete", () => {
     fireEvent.change(hotwordsInput, { target: { value: "SuperHive\n多维表格" } });
     expect(localStorage.getItem("superhive.voice-hotwords")).toBe("SuperHive\n多维表格");
     fireEvent.keyDown(hotwordsInput, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(hotwordsInput, { key: "Escape", keyCode: 229 });
     expect(screen.getByRole("dialog", { name: "偏好设置" })).toBeTruthy();
     hotwordsInput.focus();
     fireEvent.keyDown(window, { key: "Tab" });
     expect(document.activeElement).toBe(settingsClose);
+
+    // 底部有收起态 <details> 时，Tab / Shift+Tab 停在 <summary> 而不命中里面的隐藏按钮
+    const collapsedDetails = document.createElement("details");
+    const collapsedSummary = document.createElement("summary");
+    collapsedSummary.textContent = "高级选项";
+    const hiddenChild = document.createElement("button");
+    hiddenChild.type = "button";
+    hiddenChild.textContent = "折叠内按钮";
+    collapsedDetails.append(collapsedSummary, hiddenChild);
+    settingsDialog.querySelector("#settings-panel-chat")!.append(collapsedDetails);
+    try {
+      settingsClose.focus();
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(collapsedSummary);
+      fireEvent.keyDown(window, { key: "Tab" });
+      expect(document.activeElement).toBe(settingsClose);
+    } finally {
+      collapsedDetails.remove();
+    }
 
     await user.click(within(settingsDialog).getByRole("tab", { name: /^通知/ }));
     expect(

@@ -22,15 +22,12 @@ function onStorage(event: StorageEvent) {
 }
 
 export function storedVoiceHotwordsRaw(): string {
-  if (typeof localStorage === "undefined")
-    return (fallbackRaw ?? "").slice(0, VOICE_HOTWORDS_RAW_MAX);
+  if (fallbackRaw !== undefined) return fallbackRaw.slice(0, VOICE_HOTWORDS_RAW_MAX);
+  if (typeof localStorage === "undefined") return "";
   try {
-    return (localStorage.getItem(storedVoiceHotwordsKey) ?? fallbackRaw ?? "").slice(
-      0,
-      VOICE_HOTWORDS_RAW_MAX,
-    );
+    return (localStorage.getItem(storedVoiceHotwordsKey) ?? "").slice(0, VOICE_HOTWORDS_RAW_MAX);
   } catch {
-    return (fallbackRaw ?? "").slice(0, VOICE_HOTWORDS_RAW_MAX);
+    return "";
   }
 }
 

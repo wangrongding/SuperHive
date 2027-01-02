@@ -38,15 +38,19 @@ describe("语音热词", () => {
     expect(description).not.toContain("PR");
   });
 
-  it("自动名额过滤掉 TinyASR 不支持的符号与多位数字，不浪费名额", () => {
+  it("自动名额过滤掉 TinyASR 不支持的符号与多位数字，且消息高频词先 clean 再去重计数", () => {
     const context = voiceHotwords(
       ["SuperHive 开发", "my_bot", "agent1234", "rd-agy2"],
-      ["核对 sha256 和 base64 与 PlayWright", "再核对 sha256 和 base64 与 PlayWright"],
+      [
+        "核对 sha256 和 base64 与 PlayWright 以及 foo-",
+        "再核对 sha256 和 base64 与 PlayWright 以及 foo",
+      ],
     );
     const caption = splitSlot(context.caption);
     expect(caption).toEqual(
-      expect.arrayContaining(["SuperHive", "rd-agy2", "base64", "PlayWright"]),
+      expect.arrayContaining(["SuperHive", "rd-agy2", "base64", "PlayWright", "foo"]),
     );
+    expect(caption).not.toContain("foo-");
     expect(caption).not.toContain("开发");
     expect(caption).not.toContain("my_bot");
     expect(caption).not.toContain("agent1234");
@@ -72,15 +76,33 @@ describe("语音热词", () => {
     }
   });
 
-  it("自定义热词支持多分隔符、3 字及以上中文与双词专名，并准确识别跳过与超限词条", () => {
+  it("自定义热词支持多分隔符、Unicode 空白、3 字及以上中文与双词专名，不静默丢词或拼假双词", () => {
     const parsed = parseCustomVoiceHotwords(
-      "SuperHive，多维表格、Claude   Code; @rd-claude\nPR, 飞书, UI 设计\nNext.js, my_var, gpt2026\nsuperhive",
+      [
+        "SuperHive，多维表格、Claude\u00a0Code; Claude\u3000Desktop; @rd-claude",
+        "Claude 4 Opus, Antigravity AI Agent",
+        "Next.js Router, AI 编程助手, React 19",
+        "PR, 飞书, UI 设计",
+        "Next.js, my_var, gpt2026",
+        "superhive",
+      ].join("\n"),
     );
-    expect(parsed.active).toEqual(["SuperHive", "多维表格", "Claude Code", "rd-claude"]);
-    // SuperHive(1) + 多维表格(1) + Claude Code(2词+1双词=3) + rd-claude(1) = 6
-    expect(parsed.estimatedSlots).toBe(6);
+    expect(parsed.active).toEqual([
+      "SuperHive",
+      "多维表格",
+      "Claude Code",
+      "Claude Desktop",
+      "rd-claude",
+    ]);
+    // 去重候选位：superhive(1) + 多维表格(1) + claude/code/claude code(3) + desktop/claude desktop(2) + rd-claude(1) = 8
+    expect(parsed.estimatedSlots).toBe(8);
     expect(parsed.overflow).toEqual([]);
     expect(parsed.skipped).toEqual([
+      { text: "Claude 4 Opus", reason: "too-many-words" },
+      { text: "Antigravity AI Agent", reason: "too-many-words" },
+      { text: "Next.js Router", reason: "unsupported" },
+      { text: "AI 编程助手", reason: "too-short" },
+      { text: "React 19", reason: "unsupported" },
       { text: "PR", reason: "too-short" },
       { text: "飞书", reason: "too-short" },
       { text: "UI 设计", reason: "too-short" },
@@ -90,7 +112,40 @@ describe("语音热词", () => {
     ]);
   });
 
-  it("自定义热词永不被房间高频词和常用词挤掉，且三级合计不超过 32 个槽位", () => {
+  it("跨条目共享词去重计数，且严格按 32 候选位截断多词与单行空格连写", () => {
+    const shared = parseCustomVoiceHotwords("Claude Code\nClaude Desktop\nClaude Sonnet");
+    expect(shared.active).toEqual(["Claude Code", "Claude Desktop", "Claude Sonnet"]);
+    // claude + code + claude code + desktop + claude desktop + sonnet + claude sonnet = 7
+    expect(shared.estimatedSlots).toBe(7);
+
+    // 15 条独立双词 + 4 条单词：前 10 条双词占 30 位，2 条单词占满 32 位，其余进 overflow
+    const pairs = Array.from(
+      { length: 15 },
+      (_, i) => `Alpha${String.fromCharCode(65 + i)} Beta${String.fromCharCode(65 + i)}`,
+    );
+    const singles = ["Gamma", "Delta", "Epsilon", "Zeta"];
+    const packed = parseCustomVoiceHotwords([...pairs, ...singles].join("\n"));
+    expect(packed.estimatedSlots).toBe(VOICE_HOTWORD_LIMIT);
+    expect(packed.active).toEqual([...pairs.slice(0, 10), "Gamma", "Delta"]);
+    expect(packed.overflow).toEqual([...pairs.slice(10), "Epsilon", "Zeta"]);
+
+    // 单行 18 个空格分隔词：不生成垃圾 bigram、不清空自动热词
+    const spacedLine = Array.from(
+      { length: 18 },
+      (_, i) => `Token${String.fromCharCode(65 + i)}`,
+    ).join(" ");
+    const spacedParsed = parseCustomVoiceHotwords(spacedLine);
+    expect(spacedParsed.active).toEqual([]);
+    expect(spacedParsed.estimatedSlots).toBe(0);
+    expect(spacedParsed.skipped).toEqual([{ text: spacedLine, reason: "too-many-words" }]);
+
+    const context = voiceHotwords(["codex2"], [], spacedLine);
+    expect(context.title).toBe("");
+    expect(splitSlot(context.caption)).toContain("codex2");
+    expect(splitSlot(context.description)).toContain("SuperHive");
+  });
+
+  it("自定义热词永不被房间高频词和常用词挤掉，且三级合计不超过 32 个候选位", () => {
     const many = Array.from(
       { length: 60 },
       (_, i) => `Word${"abcdefghij"[i % 10]}${"klmnop"[i % 6]}`,
@@ -105,7 +160,7 @@ describe("语音热词", () => {
     const description = splitSlot(context.description);
 
     expect(title).toEqual(["TinyASR", "Claude Code"]);
-    // title 占 1 + 3 = 4 个估算候选位，caption 最多填 28 个，description 为空
+    // title 占 1 + 3 = 4 个唯一候选位，caption 最多填 28 个，description 为空
     expect(caption).toHaveLength(VOICE_HOTWORD_LIMIT - 4);
     expect(description).toEqual([]);
     // 全局去重（不区分大小写）
@@ -133,7 +188,7 @@ describe("语音热词", () => {
     expect(new Set(combined.map((word) => word.toLowerCase())).size).toBe(VOICE_HOTWORD_LIMIT);
   });
 
-  it("超过 32 条自定义热词时，前 32 条进 title，超出部分记入 overflow 且不再填充自动热词", () => {
+  it("超过 32 条单词自定义热词时，前 32 条进 title，超出部分记入 overflow 且不再填充自动热词", () => {
     const custom = Array.from(
       { length: 35 },
       (_, i) => `Term${"abcdefghij"[i % 10]}${"klmnop"[Math.floor(i / 10)]}`,
@@ -150,6 +205,7 @@ describe("语音热词", () => {
 
   it("cleanTinyAsrToken 和 isTinyAsrTokenValid 与 TinyASR 边界规则对齐", () => {
     expect(cleanTinyAsrToken("@rd-claude!")).toBe("rd-claude");
+    expect(cleanTinyAsrToken("foo-")).toBe("foo");
     expect(isTinyAsrTokenValid("SuperHive")).toBe(true);
     expect(isTinyAsrTokenValid("小红书")).toBe(true);
     expect(isTinyAsrTokenValid("gpt-4o")).toBe(true);

@@ -1772,24 +1772,39 @@ export function App({
     window.requestAnimationFrame(() => settingsCloseRef.current?.focus());
 
     const handleSettingsKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
-        if (event.isComposing) return;
         event.preventDefault();
         closeSettings();
         return;
       }
       if (event.key !== "Tab") return;
 
-      const focusable = settingsDialogRef.current?.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])',
+      const dialog = settingsDialogRef.current;
+      if (!dialog) return;
+      const dialogHasRects = dialog.getClientRects().length > 0;
+      // 过滤掉未选中页签（tabindex="-1"）、收起态 <details> 内部控件及隐藏元素，与 app-dialog.tsx 一致
+      const focusable = [
+        ...dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter(
+        (element) =>
+          element.tabIndex >= 0 &&
+          !element.closest("[inert], [hidden], details:not([open]) > :not(summary)") &&
+          (dialogHasRects
+            ? element.getClientRects().length > 0
+            : window.getComputedStyle(element).display !== "none" &&
+              window.getComputedStyle(element).visibility !== "hidden"),
       );
-      if (!focusable?.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (!focusable.length) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === dialog)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && active === last) {
         event.preventDefault();
         first.focus();
       }
