@@ -800,6 +800,7 @@ export function App({
 
   const [incidentsView, setIncidentsView] = useState<{ tab: IncidentsTab; focusId?: string }>();
   const [feedbackView, setFeedbackView] = useState<{
+    trigger?: HTMLElement | null;
     incident?: Incident;
     contribute?: boolean;
     /** 从调用详情、Agent 设置点的「反馈这个问题」 */
@@ -4420,10 +4421,12 @@ export function App({
           openProgress={toggleProgress}
           openRoomDialog={openRoomDialog}
           openRoomGroupMenu={openRoomGroupMenu}
-          openFeedback={() => {
+          openFeedback={(trigger) => {
             setUserMenuOpen(false);
             closeMobilePanel(false);
-            setFeedbackView({});
+            setFeedbackView({
+              trigger: mobilePanel === "rooms" ? lastPanelTriggerRef.current : trigger,
+            });
           }}
           openShortcuts={(trigger) => {
             shortcutsTriggerRef.current = trigger;
@@ -4859,6 +4862,7 @@ export function App({
       {feedbackView && (
         <FeedbackDialog
           local={local}
+          roomId={currentRoomId}
           meta={meta}
           participants={participants}
           recentIncident={
@@ -4885,7 +4889,22 @@ export function App({
             }
             return sendContribution(room.socketRef.current, agent, task);
           }}
-          onClose={() => setFeedbackView(undefined)}
+          onClose={() => {
+            setFeedbackView(undefined);
+            // 头像菜单、手机抽屉在打开反馈时已收起。窗口变窄时改回可见的房间列表入口。
+            const trigger = feedbackView.trigger;
+            if (trigger) {
+              returnFocus(
+                trigger.getClientRects().length
+                  ? trigger
+                  : [
+                      ...document.querySelectorAll<HTMLElement>(
+                        ".sidebar-feedback, .chat-header .mobile-only, .chat-header .rooms-toggle",
+                      ),
+                    ].find((item) => item.getClientRects().length),
+              );
+            }
+          }}
         />
       )}
 

@@ -354,17 +354,14 @@ export const SHOTS = [
     clip: `__shot.until("[role=dialog]", "#settings-panel-chat", 24)`,
   },
   {
-    // 左下角「反馈问题 / 建议功能」：诊断按块附上，展开「Agent 运行时」看原文（跑不起来的 CodeBuddy 也在里面）
+    // 左侧填写反馈，右侧展开「Agent 运行时」查看诊断原文。
     name: "feedback",
     room: "web",
-    height: 1300,
     prepare: [
       `__shot.click(".sidebar-feedback")`,
       `__shot.find(".feedback-diagnostics .feedback-block")`,
       `__shot.click(".feedback-block button", (el) => /Agent 运行时|Agent runtimes/.test(el.closest(".feedback-block").querySelector(".feedback-check")?.textContent ?? ""))`,
       `__shot.find(".feedback-block pre, .feedback-block code")`,
-      // 表单在上面，诊断在下面：滚到诊断那一节，标题栏下面就是「附上诊断信息」
-      `__shot.find(".feedback-diagnostics").then((el) => el.scrollIntoView({ block: "start" }))`,
       `__shot.isolate(".app-dialog-layer:has(.feedback-dialog)")`,
     ],
     clip: `__shot.rect("[role=dialog]")`,
