@@ -72,8 +72,16 @@ async function renderTestingPanel(dir) {
     const script = await readFile(path.join(dir, "panel.js"), "utf8");
     runInContext(script, dom.getInternalVMContext());
     await vi.waitFor(() => {
-      expect(window.document.querySelector("#issues header button")?.textContent).toBe("登记问题");
+      expect(window.document.querySelector("#issues .issue-empty button")?.textContent).toBe(
+        "登记问题",
+      );
       expect(window.document.querySelector(".issue-empty")?.textContent).toContain("还没有问题");
+    });
+    window.document.querySelector("#issues .issue-empty button").click();
+    await vi.waitFor(() => {
+      const field = window.document.querySelector('.issue-form input[aria-label="问题标题"]');
+      expect(field).not.toBeNull();
+      expect(window.document.activeElement).toBe(field);
     });
   } finally {
     window.close();
@@ -112,6 +120,7 @@ it("renders the sandbox panel on development server startup and hot rebuild", as
       await renderTestingPanel(dir);
       const watched = server.watcher.add.mock.calls.flatMap(([files]) => files);
       for (const source of [
+        "testing-issue-editor.tsx",
         "select.tsx",
         "i18n/en.json",
         "styles/tokens.css",
@@ -123,7 +132,7 @@ it("renders the sandbox panel on development server startup and hot rebuild", as
       }
       const script = path.join(dir, "panel.js");
       const original = await readFile(script, "utf8");
-      for (const source of ["testing-plugin.tsx", "select.tsx"]) {
+      for (const source of ["testing-plugin.tsx", "testing-issue-editor.tsx", "select.tsx"]) {
         await rm(script);
         await plugin.handleHotUpdate({ file: path.resolve(import.meta.dirname, source) });
         expect(await readFile(script, "utf8"), source).toBe(original);
