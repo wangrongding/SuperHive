@@ -117,6 +117,13 @@
   content: none;
 }
 
+/* 保留完整的产品名和更新提示，避免版本号挤到下一个按钮上。 */
+.status-connection:not(:has(.status-connection-own)),
+.desktop-update-status,
+.npm-update-entry {
+  flex-shrink: 0;
+}
+
 .status-item-meta.warning,
 .status-item.warning {
   color: var(--warning);
@@ -473,6 +480,66 @@
 }
 
 /* ---------- 宽度不够时逐级收起 ---------- */
+/* 有更新时先收起本机房主的快捷设置。CLI 升级和正在执行的提示要保留。 */
+@container status-bar (max-width: 1600px) {
+  .status-bar:has(.desktop-update-status, .npm-update-entry)
+    :is(.status-proxy, .status-keep-awake, .status-runtime-clis:not(.update):not(.busy))
+    .status-item-label {
+    display: none;
+  }
+}
+
+@container status-bar (max-width: 1300px) {
+  .status-bar:has(.desktop-update-status, .npm-update-entry)
+    :is(.status-plugins, .status-notifications, .status-runtimes)
+    .status-item-label {
+    display: none;
+  }
+}
+
+/* 右侧入口随本机配置和语言变化，左侧按实际剩余宽度收起。连产品名、更新
+   提示、额度和图标都放不下时，快捷设置另起一行。手机只显示额度，沿用原布局。 */
+@media (min-width: 721px) {
+  .status-bar:has(.desktop-update-status, .npm-update-entry) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 2px;
+    height: auto;
+  }
+
+  .status-bar-group.start:has(.desktop-update-status, .npm-update-entry) {
+    container: status-update / inline-size;
+    flex-basis: 530px;
+    flex-wrap: wrap;
+  }
+}
+
+@container status-update (max-width: 980px) {
+  .status-item {
+    flex-shrink: 0;
+  }
+
+  .status-owner-password .status-item-label,
+  .status-im .status-item-label,
+  .status-lead .status-item-meta {
+    display: none;
+  }
+}
+
+@container status-update (max-width: 780px) {
+  .status-agents .status-item-label,
+  .status-quota .quota-count,
+  .quota-summary + .quota-summary {
+    display: none;
+  }
+}
+
+@container status-update (max-width: 610px) {
+  .status-lead .status-item-label {
+    display: none;
+  }
+}
+
 @container status-bar (max-width: 1100px) {
   .status-item .status-item-text,
   .status-lead .status-item-meta {
@@ -517,6 +584,7 @@
   --lead-row: 30px;
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-height: calc(var(--lead-row) * 6.5);
   overflow-y: auto;
   overscroll-behavior: contain;

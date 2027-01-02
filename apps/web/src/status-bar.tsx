@@ -282,19 +282,16 @@ function StatusItem({
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
       const bottom = window.innerHeight - rect.top + 6;
-      const maxLeft = panelClassName
-        ? window.innerWidth - (panelRef.current?.offsetWidth ?? 0) - 8
-        : rect.left;
-      setAnchor(
-        align === "end"
-          ? { right: Math.max(8, window.innerWidth - rect.right), bottom }
-          : { left: Math.max(8, Math.min(maxLeft, rect.left)), bottom },
-      );
+      // 更新提示可能把入口推到窗口边缘，弹层两侧都要留出间距。
+      const inset = align === "end" ? window.innerWidth - rect.right : rect.left;
+      const maxInset = window.innerWidth - (panelRef.current?.offsetWidth ?? 0) - 8;
+      const offset = Math.max(8, Math.min(inset, maxInset));
+      setAnchor(align === "end" ? { right: offset, bottom } : { left: offset, bottom });
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open, align, panelClassName]);
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
@@ -854,16 +851,18 @@ export function StatusBar(props: StatusBarProps) {
           }
           label={
             <>
-              {meta?.name ?? "Hive"}
-              {version && <span className="status-item-meta">{version}</span>}
-              {/* 桌面端里两边版本不一样时，把客户端的版本也写出来（一样的只在弹层里列） */}
-              {desktop && skew.kind !== "none" && serverInfo?.appVersion && (
-                <span className="status-item-meta">
-                  {t("桌面端 {0}", { 0: serverInfo.appVersion })}
-                </span>
-              )}
-              {skewShortLabel(skew) && (
-                <span className="status-connection-own">{skewShortLabel(skew)}</span>
+              {meta?.name ?? "SuperHive"}
+              {/* 平时点开看版本，提示哪一端需要更新时才在底栏列出版本号。 */}
+              {skew.kind !== "none" && (
+                <>
+                  <span className="status-item-meta">{skew.server}</span>
+                  {serverInfo?.appVersion && (
+                    <span className="status-item-meta">
+                      {t("桌面端 {0}", { 0: serverInfo.appVersion })}
+                    </span>
+                  )}
+                  <span className="status-connection-own">{skewShortLabel(skew)}</span>
+                </>
               )}
               {devFallback && <span className="status-connection-own">{t("桌面端自带")}</span>}
             </>

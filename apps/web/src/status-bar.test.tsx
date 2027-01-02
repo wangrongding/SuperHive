@@ -285,7 +285,7 @@ describe("StatusBar", () => {
   it("左边显示连接和 Agent 数，点 Agent 数打开任务面板", () => {
     const props = renderBar();
     expect(screen.getByRole("contentinfo", { name: "状态栏" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Hive 连接：已连接" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hive 连接：已连接" }).textContent).toBe("SuperHive");
     fireEvent.click(screen.getByRole("button", { name: /2 个 Agent 在线、1 个正在执行任务/ }));
     expect(props.openAgentTasks).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "主 Agent rd-claude：忙碌" })).toBeTruthy();
@@ -315,6 +315,21 @@ describe("StatusBar", () => {
     fireEvent.click(screen.getByRole("button", { name: /这个房间还没有主 Agent/ }));
     fireEvent.click(screen.getByRole("option", { name: /rd-claude/ }));
     expect(setLeadAgent).toHaveBeenCalledWith("rd-claude");
+  });
+
+  it("更新提示把主 Agent 入口推到右边时，菜单留在窗口内，变宽后重新对齐入口", () => {
+    renderBar({ setLeadAgent: vi.fn(), leadAgentName: undefined });
+    const trigger = screen.getByRole("button", { name: /这个房间还没有主 Agent/ });
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(476, 718, 112, 20));
+    fireEvent.click(trigger);
+    const panel = screen.getByRole("dialog");
+    Object.defineProperty(panel, "offsetWidth", { value: 340 });
+    vi.stubGlobal("innerWidth", 721);
+    fireEvent(window, new Event("resize"));
+    expect(panel.style.left).toBe("373px");
+    vi.stubGlobal("innerWidth", 960);
+    fireEvent(window, new Event("resize"));
+    expect(panel.style.left).toBe("476px");
   });
 
   it("自动设的主 Agent 名字后面标「自动」，详情里写明是自动设的", () => {
@@ -1057,7 +1072,7 @@ describe("StatusBar", () => {
     });
   });
 
-  describe("状态栏 · 客户端和 Server 的版本偏差", () => {
+  describe("状态栏 · 版本详情和更新提示", () => {
     const connected = (extra: Record<string, unknown> = {}) => ({
       kind: "connected",
       origin: "http://127.0.0.1:8787",
@@ -1104,6 +1119,33 @@ describe("StatusBar", () => {
         mcpUrl: "http://127.0.0.1:8787/mcp",
         feedback,
       }) as unknown as StatusBarProps["meta"];
+
+    it("网页版只显示 SuperHive，点开仍能看到完整版本和提交号", () => {
+      renderBar({
+        meta: metaWith({ version: "2027.101.2", commit: "abcdef0123", runMode: "source" }),
+      });
+      const item = screen.getByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.textContent).toBe("SuperHive");
+      fireEvent.click(item);
+      expect(screen.getByText("Server 2027.101.2 · abcdef0")).toBeTruthy();
+    });
+
+    it("网页版有更新时，只有更新入口常显目标版本号", async () => {
+      const update = { current: "2027.101.2", latest: "2027.101.3", notes: [], releaseUrl: null };
+      vi.stubGlobal("fetch", async (url: string) =>
+        Response.json(url.endsWith("/api/update") ? { update } : []),
+      );
+      renderBar({
+        meta: metaWith({ version: update.current, runMode: "npm" }),
+        im: { base: "http://localhost:9999", token: "owner", dialogOpen: false, open: vi.fn() },
+      });
+      const next = await screen.findByRole("button", { name: "有新版本 2027.101.3" });
+      expect(next.textContent).toBe("有新版本 2027.101.3");
+      const item = screen.getByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.textContent).toBe("SuperHive");
+      fireEvent.click(item);
+      expect(screen.getByText("Server 2027.101.2")).toBeTruthy();
+    });
 
     it("Server 比客户端旧：标黄，版本一行写清两边，运行方式按 Server 报的，给准确的命令", async () => {
       desktopWith(connected({ takeover: { ok: false, reason: "custom-config" } }));
@@ -1306,7 +1348,7 @@ describe("StatusBar", () => {
       });
       const item = await screen.findByRole("button", { name: "Hive 连接：已断开" });
       expect(item.className).toContain("danger");
-      expect(item.textContent).not.toContain("Server 待更新");
+      expect(item.textContent).toBe("SuperHive");
     });
 
     it("Server 比客户端新：不挡（info），弹层里给「检查更新」", async () => {
@@ -1327,6 +1369,8 @@ describe("StatusBar", () => {
       renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).toContain("info");
+      expect(item.textContent).toContain("0.9.2");
+      expect(item.textContent).toContain("桌面端 0.9.1");
       expect(item.textContent).toContain("桌面端待更新");
       fireEvent.click(item);
       fireEvent.click(await screen.findByRole("button", { name: "检查更新" }));
@@ -1342,15 +1386,15 @@ describe("StatusBar", () => {
       expect(item.textContent).not.toContain("桌面端 0.");
     });
 
-    it("版本一样：什么都不标，左下角也不重复写客户端的版本（弹层里照样列两边）", async () => {
+    it("版本一样：底栏只显示 SuperHive，弹层里照样列两边", async () => {
       desktopWith({ kind: "owned", dataDir: "~/.superhive", port: 8787, appVersion: "0.9.2" });
       renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).not.toContain("warning");
       expect(item.className).not.toContain("info");
-      expect(item.textContent).not.toContain("桌面端");
       fireEvent.click(item);
       expect(await screen.findByText("Server 0.9.2 · 桌面端 0.9.2")).toBeTruthy();
+      expect(item.textContent).toBe("SuperHive");
     });
   });
 
