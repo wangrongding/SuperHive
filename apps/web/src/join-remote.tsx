@@ -47,6 +47,7 @@ import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
 import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
 import { openPendingTab, type PendingTab } from "./pending-tab";
+import { hasOpenConfirmDialog, useConfirmDialogOpen } from "./confirm-dialog";
 
 export { openJoinDialog } from "./join-dialog-events";
 
@@ -151,7 +152,7 @@ function DialogFrame({
   }, [busy, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key === "Escape" && !event.defaultPrevented && !hasOpenConfirmDialog()) dismiss();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -473,12 +474,13 @@ function PasteDialog({
   const [editingName, setEditingName] = useState(false);
   const nameReady = AGENT_NAME.test(name.trim()) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
+  const confirmOpen = useConfirmDialogOpen();
   const focusName = useRef(false);
   useEffect(() => {
-    if (!showNameInput || !focusName.current) return;
+    if (!showNameInput || !focusName.current || confirmOpen) return;
     focusName.current = false;
     nameRef.current?.focus();
-  }, [showNameInput]);
+  }, [showNameInput, confirmOpen]);
   const editName = () => {
     focusName.current = true;
     setEditingName(true);
@@ -497,16 +499,30 @@ function PasteDialog({
   const suggestedAgentName = selected ? defaultAgentName(selected, local, ownerName) : "";
   const effectiveAgentName = agentNameEdited.current ? agentName : suggestedAgentName;
 
+  const needsInitialInputFocus = useRef(!fromLink);
   useEffect(() => {
-    if (fromLink) return;
+    if (fromLink || !needsInitialInputFocus.current || confirmOpen) return;
+    needsInitialInputFocus.current = false;
     inputRef.current?.focus();
-  }, [fromLink]);
-  // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进
+  }, [fromLink, confirmOpen]);
+  // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进。
+  // 前台有上层确认框（如退出确认）时绝不抢焦点，等全部上层确认框关闭后再恢复自动聚焦，避免回车误提交后台加入请求
   const primaryRef = useRef<HTMLButtonElement>(null);
+  const pendingLinkFocus = useRef(false);
   useEffect(() => {
     if (!fromLink || !asksName) return;
+    if (hasOpenConfirmDialog()) {
+      pendingLinkFocus.current = true;
+      return;
+    }
+    pendingLinkFocus.current = false;
     (showNameInput ? nameRef : primaryRef).current?.focus();
   }, [fromLink, asksName, showNameInput]);
+  useEffect(() => {
+    if (confirmOpen || !pendingLinkFocus.current || !fromLink || !asksName) return;
+    pendingLinkFocus.current = false;
+    (showNameInput ? nameRef : primaryRef).current?.focus();
+  }, [confirmOpen, fromLink, asksName, showNameInput]);
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
@@ -738,11 +754,11 @@ function PasteDialog({
     !busy &&
     (!panel || inspection?.status !== "loading");
   useEffect(() => {
-    if (!autoJoinReady) return;
+    if (!autoJoinReady || confirmOpen) return;
     setAutoJoinUrl(undefined);
     if (panel && joinable && view && !replacesIdentity) void submitRef.current();
     else primaryRef.current?.focus();
-  }, [autoJoinReady, panel, joinable, view, replacesIdentity]);
+  }, [autoJoinReady, confirmOpen, panel, joinable, view, replacesIdentity]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
   // 带着登录票、却没查出能用它（连不上、对方太旧）：不照原来的方式打开，免得票被放进对方页面的地址
@@ -1187,7 +1203,7 @@ function AgentOnItsWay({ text, onClose }: { text: string; onClose: () => void })
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
-    doneRef.current?.focus();
+    if (!hasOpenConfirmDialog()) doneRef.current?.focus();
     const timer = window.setTimeout(() => closeRef.current(), AGENT_DONE_CLOSE_MS);
     return () => window.clearTimeout(timer);
   }, []);
@@ -1254,13 +1270,14 @@ function BringAgentDialog({
   const canManage = local.enabled === true && local.canManage;
   const ready = canManage && Boolean(selected) && Boolean(remote?.join) && !fallback;
 
-  // 名字是现成的：焦点放在「带进去」上，回车就带
+  const confirmOpen = useConfirmDialogOpen();
+  // 名字是现成的：焦点放在「带进去」上，回车就带（前台有确认框时延后，避免抢焦）
   const focused = useRef(false);
   useEffect(() => {
-    if (focused.current || !ready) return;
+    if (focused.current || !ready || confirmOpen) return;
     focused.current = true;
     primaryRef.current?.focus();
-  }, [ready]);
+  }, [ready, confirmOpen]);
 
   const submit = async () => {
     if (!ready || !remote?.join) return;

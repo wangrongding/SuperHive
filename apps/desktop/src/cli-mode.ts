@@ -497,6 +497,15 @@ export function isSameTargetUrl(currentUrl: string, targetUrl: string): boolean 
   }
 }
 
+export type NavigateLocalOptions = {
+  /** 自动重试（第 2 次尝试）前回调，用于清理首轮失败残留的错误加载层或提示状态 */
+  onRetry?: (reason: string) => void;
+  /** 每次尝试开始/结束回调：retryAhead=true 表示本次失败后还会自动重试一次 */
+  onAttemptChange?: (active: boolean, retryAhead: boolean) => void;
+  /** 全部尝试失败且仍为最新请求时回调失败原因，由调用方决定进入可恢复错误态 */
+  onFailure?: (reason: string) => void;
+};
+
 /**
  * 在主窗口载入本机页面 URL。
  * 日常使用（forceReload=false）直接 loadURL，保持同文档 #hash 快速切房；
@@ -504,50 +513,67 @@ export function isSameTargetUrl(currentUrl: string, targetUrl: string): boolean 
  * 先经 loadURL 切到目标 #hash，确认导航成功且实际 URL 已落到目标后再调用 reload()，
  * 确保触发真正的整页重载（!isSameDocument）让新页面重新挂载并发出 appReady。
  * 若最后一次 loadURL 被取消或尚未落到目标 URL 而仍为最新请求，绝不对旧 URL 调用 reload()，
- * 而是重试一次目标 loadURL 恢复导航；仍无法落地时返回 false 且保留不误重载旧房。
+ * 而是重试一次目标 loadURL 恢复导航；两次均失败时回调 onFailure 并返回 false，绝不误重载旧房。
  */
 export async function navigateLocalPage(
   contents: LocalWebContents | undefined,
   url: string,
   forceReload: boolean,
   isCurrent: () => boolean = () => true,
+  options: NavigateLocalOptions = {},
 ): Promise<boolean> {
+  let lastReason = "navigation failed";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (!contents || contents.isDestroyed() || !isCurrent()) return false;
+    if (attempt > 0) options.onRetry?.(lastReason);
     const needsReloadAfterHash = forceReload && isSameDocumentNavigation(contents.getURL(), url);
     let loaded = false;
+    options.onAttemptChange?.(true, attempt === 0);
     try {
       await contents.loadURL(url);
       loaded = true;
-    } catch {
+    } catch (error) {
       loaded = false;
+      lastReason = error instanceof Error && error.message ? error.message : String(error);
+    } finally {
+      options.onAttemptChange?.(false, false);
     }
     if (contents.isDestroyed() || !isCurrent()) return false;
     if (!loaded) continue;
     if (!needsReloadAfterHash) return true;
-    if (!isSameTargetUrl(contents.getURL(), url)) continue;
+    if (!isSameTargetUrl(contents.getURL(), url)) {
+      lastReason = "navigation did not reach target URL";
+      continue;
+    }
     contents.reload();
     return true;
+  }
+  if (contents && !contents.isDestroyed() && isCurrent()) {
+    options.onFailure?.(lastReason);
   }
   return false;
 }
 
-export type LocalPagePhase = "ready" | "awaiting-load" | "loading";
+export type LocalPagePhase = "ready" | "awaiting-load" | "awaiting-commit" | "loading";
 
 /**
- * 协调本机首页加载与本机房间深链跳转，并按页面加载阶段与代次隔离旧页迟到就绪信号：
+ * 协调本机首页加载与本机房间深链跳转，并按页面加载阶段与代次隔离旧页迟到信号：
  * - awaiting-load：盖上加载层 / 出错页 / 等待 Cookie 写完并发起新导航期间；
- *   在真正收到新文档主帧 !isSameDocument 的 did-start-navigation 之前，
- *   忽略旧页面迟到的 IPC.appReady 与 did-finish-load，避免提前清掉重载标记。
- * - loading：已收到新文档主帧 !isSameDocument 导航，携带递增 loadGen；
- *   仅当前代次的 IPC.appReady 或 did-finish-load 兜底计时器可将页面转为 ready。
- * - ready：当前文档已就绪，日常同文档 #hash 切房无需整页重载。
+ * - awaiting-commit：主帧 !isSameDocument 导航已开始（did-start-navigation），但新文档尚未提交
+ *   （did-navigate 尚未到达），此时旧文档仍存活；隔离旧页的监听登记、IPC.appReady 与 did-finish-load，
+ *   避免邀请提前被旧文档消费；
+ * - loading：新文档主帧已提交（did-navigate），携带递增 loadGen；
+ *   仅当前代次的 IPC.appReady 或 did-finish-load 兜底计时器可将页面转为 ready；
+ * - ready：当前文档已就绪，日常同文档 #hash 切房（did-navigate-in-page）无需整页重载。
  */
 export class LocalPageNavigator {
   private seq = 0;
   private pendingCookie: Promise<boolean> | undefined;
   private phase: LocalPagePhase = "ready";
   private loadGen = 0;
+  private retryAhead = false;
+  private deferredFailure: string | undefined;
+  private retryTargetUrl: string | undefined;
 
   markReloadRequired(): void {
     this.phase = "awaiting-load";
@@ -555,10 +581,20 @@ export class LocalPageNavigator {
   }
 
   /**
-   * 收到主帧 !isSameDocument 导航开始：若仍在等待本机 Cookie 写入（新导航尚未发起），
-   * 视为旧页面滞后导航，继续保持 awaiting-load 并递增代次；否则进入 loading 并返回新代次。
+   * 收到主帧 !isSameDocument 导航开始（did-start-navigation）：新文档尚未提交、旧文档仍存活。
+   * 若仍在等待 Cookie 写入保持 awaiting-load，否则进入 awaiting-commit，继续隔离旧页监听与就绪信号。
    */
-  markNavigationStarted(): number | undefined {
+  markNavigationStarted(): void {
+    this.loadGen += 1;
+    this.phase = this.pendingCookie ? "awaiting-load" : "awaiting-commit";
+  }
+
+  /**
+   * 收到主帧非同文档提交（did-navigate）：旧文档已被替换。
+   * 若仍在等待 Cookie 写入（新导航尚未发起）仍保持 awaiting-load 并返回 undefined；
+   * 否则进入 loading 阶段并返回新的页面加载代次。
+   */
+  markNavigationCommitted(): number | undefined {
     this.loadGen += 1;
     if (this.pendingCookie) {
       this.phase = "awaiting-load";
@@ -568,6 +604,11 @@ export class LocalPageNavigator {
     return this.loadGen;
   }
 
+  /** 仅在新文档已提交（loading/ready）后接收页面的监听登记（promptListen/joinRequestListen/bringAgentListen） */
+  canAcceptPageSignals(): boolean {
+    return this.phase === "loading" || this.phase === "ready";
+  }
+
   /** 仅在当前处于新文档 loading 阶段时返回加载代次，供 did-finish-load 挂载同代次兜底计时器 */
   loadingGeneration(): number | undefined {
     return this.phase === "loading" ? this.loadGen : undefined;
@@ -575,14 +616,16 @@ export class LocalPageNavigator {
 
   /**
    * 确认当前新文档已就绪（IPC.appReady 不传 expectedGen；did-finish-load 兜底传捕获代次）。
-   * 处于 awaiting-load 或代次不匹配时返回 false，调用方应直接忽略迟到信号。
+   * 处于 awaiting-load / awaiting-commit 或代次不匹配时返回 false，调用方应直接忽略迟到信号。
    */
   markPageReady(expectedGen?: number): boolean {
-    if (this.phase === "awaiting-load") return false;
+    if (this.phase === "awaiting-load" || this.phase === "awaiting-commit") return false;
     if (expectedGen !== undefined && (this.phase !== "loading" || expectedGen !== this.loadGen)) {
       return false;
     }
     this.phase = "ready";
+    this.retryTargetUrl = undefined;
+    this.deferredFailure = undefined;
     return true;
   }
 
@@ -592,6 +635,41 @@ export class LocalPageNavigator {
 
   loadPhase(): LocalPagePhase {
     return this.phase;
+  }
+
+  setAttemptState(active: boolean, retryAhead: boolean): void {
+    this.retryAhead = active && retryAhead;
+    if (this.retryAhead) this.deferredFailure = undefined;
+  }
+
+  /** 自动重试首轮的 did-fail-load 暂存失败原因，避免提前盖错误层或把排队提示退回系统框 */
+  deferFailureIfRetrying(reason: string): boolean {
+    if (!this.retryAhead) return false;
+    this.deferredFailure = reason;
+    return true;
+  }
+
+  takeDeferredFailure(): string | undefined {
+    const reason = this.deferredFailure;
+    this.deferredFailure = undefined;
+    return reason;
+  }
+
+  /** 记住尚未成功落地的最新本机房间目标 URL，供出错页点「重试」时按最新目标恢复 */
+  rememberTargetUrl(url: string | undefined): void {
+    this.retryTargetUrl = url;
+  }
+
+  /** 加载首页（含出错页重试）时若有尚未落地的最新目标房间且首页不含 #local= 令牌，则沿用该目标房间 */
+  resolveHomeUrl(homeUrl: string): string {
+    if (!this.retryTargetUrl || homeUrl.includes("#")) return homeUrl;
+    try {
+      const home = new URL(homeUrl);
+      const target = new URL(this.retryTargetUrl);
+      return new URL(`${target.pathname}${target.search}${target.hash}`, home.origin).href;
+    } catch {
+      return homeUrl;
+    }
   }
 
   async loadHome(

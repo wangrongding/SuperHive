@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPromptResult } from "./desktop-bridge";
 import { installDesktopPrompts } from "./desktop-prompts";
@@ -1009,6 +1009,84 @@ describe("superhive:// 链接唤起", () => {
       await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
     } finally {
       uninstall();
+    }
+  });
+
+  it("前台退出确认框持焦时后台收到新普通邀请，绝不抢焦点误提交，且关闭退出确认后平滑恢复焦点", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "page-trigger";
+    document.body.append(trigger);
+    trigger.focus();
+
+    const remote = fakeRemote();
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      const oldConfirmTexts = {
+        title: "要打开 old.example 上的 # old 吗？",
+        message: "服务器：http://old.example\n身份：访客",
+        confirmLabel: "加入",
+        cancelLabel: "取消",
+      };
+      const quitTexts = {
+        title: "退出后本机 Hive 会停止",
+        confirmLabel: "退出",
+        cancelLabel: "只关窗口，留在后台",
+      };
+      // 1) 下层旧邀请确认框 A + 上层退出确认框 Q，聚焦到「只关窗口，留在后台」
+      prompts.request({
+        id: 31,
+        kind: "confirm",
+        texts: { zh: oldConfirmTexts, en: oldConfirmTexts },
+      });
+      await screen.findByRole("alertdialog", { name: "要打开 old.example 上的 # old 吗？" });
+      prompts.request({
+        id: 32,
+        kind: "confirm",
+        texts: { zh: quitTexts, en: quitTexts },
+      });
+      const quitDialog = await screen.findByRole("alertdialog", {
+        name: "退出后本机 Hive 会停止",
+      });
+      const keepRunningBtn = within(quitDialog).getByRole("button", {
+        name: "只关窗口，留在后台",
+      });
+      keepRunningBtn.focus();
+      expect(document.activeElement).toBe(keepRunningBtn);
+
+      // 2) 收到普通邀请 B：先撤销旧确认框 A，再打开后台加入面板并查出已有名字
+      prompts.cancel(31);
+      prompts.request({ id: 33, kind: "join", url: LINK });
+      await screen.findByText("# 设计评审");
+
+      // 后台加入面板已查完，但焦点必须仍稳稳留在前台退出确认框内，绝不被「加入」抢走
+      expect(
+        screen.queryByRole("alertdialog", { name: "要打开 old.example 上的 # old 吗？" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(keepRunningBtn);
+      expect(remote.join).not.toHaveBeenCalled();
+
+      // 3) 关闭前台退出确认框（Esc）：后台加入面板随后接过焦点到「加入」，期间绝不误提交 joinRun
+      fireEvent.keyDown(keepRunningBtn, { key: "Escape" });
+      await waitFor(() =>
+        expect(prompts.answers).toEqual([
+          [33, "started"],
+          [32, "canceled"],
+        ]),
+      );
+      await waitFor(() => expect(document.activeElement).toBe(joinButton()));
+      expect(remote.join).not.toHaveBeenCalled();
+    } finally {
+      uninstall();
+      trigger.remove();
     }
   });
 });

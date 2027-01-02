@@ -14,7 +14,7 @@
  * - 和 ConfirmPopover 的分工：只影响眼前这一个控件、点错了也好改回来的，用就地气泡 ConfirmPopover；
  *   收不回、影响别人或整个房间的（删除、撤销、断开、中断任务），用这个弹窗。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -45,8 +45,36 @@ export interface ConfirmOptions {
   signal?: AbortSignal;
 }
 
+type StackEntry = {
+  id: symbol;
+  container?: HTMLElement;
+  previous?: HTMLElement | null;
+  fallbackFocus?: HTMLElement | null;
+};
+
 /** 打开着的确认弹窗，最后一个在最上面，只有它响应 Esc */
-const stack: symbol[] = [];
+const stack: StackEntry[] = [];
+const stackListeners = new Set<() => void>();
+
+function notifyConfirmStack(): void {
+  for (const listener of stackListeners) listener();
+}
+
+/** 当前是否有确认弹窗挂在顶层（供下层面板延后自动聚焦，避免抢走前台确认框焦点） */
+export function hasOpenConfirmDialog(): boolean {
+  return stack.length > 0;
+}
+
+export function subscribeConfirmDialog(listener: () => void): () => void {
+  stackListeners.add(listener);
+  return () => {
+    stackListeners.delete(listener);
+  };
+}
+
+export function useConfirmDialogOpen(): boolean {
+  return useSyncExternalStore(subscribeConfirmDialog, hasOpenConfirmDialog, () => false);
+}
 
 type Choice<T extends string = string> = Pick<ConfirmOptions, "confirmLabel" | "danger"> & {
   value: T;
@@ -71,9 +99,12 @@ export function ConfirmChoice<T extends string>({
   const [host] = useState(confirmHost);
   const [id] = useState(() => Symbol("choice"));
   useLayoutEffect(() => {
-    stack.push(id);
+    stack.push({ id });
+    notifyConfirmStack();
     return () => {
-      stack.splice(stack.indexOf(id), 1);
+      const index = stack.findIndex((entry) => entry.id === id);
+      if (index !== -1) stack.splice(index, 1);
+      notifyConfirmStack();
     };
   }, [id]);
 
@@ -98,7 +129,14 @@ export function confirmAction(options: ConfirmOptions): Promise<boolean> {
   host.append(container);
   const root = createRoot(container);
   const id = Symbol("confirm");
-  stack.push(id);
+  const entry: StackEntry = {
+    id,
+    container,
+    previous,
+    fallbackFocus: options.fallbackFocus ?? null,
+  };
+  stack.push(entry);
+  notifyConfirmStack();
 
   return new Promise((resolve) => {
     let settled = false;
@@ -107,22 +145,39 @@ export function confirmAction(options: ConfirmOptions): Promise<boolean> {
       if (settled) return;
       settled = true;
       options.signal?.removeEventListener("abort", onAbort);
-      const index = stack.indexOf(id);
-      if (index !== -1) stack.splice(index, 1);
+      const index = stack.findIndex((item) => item.id === id);
+      if (index !== -1) {
+        // 下层确认框被撤销移出时，若上层确认框原本记录的回焦目标位于本弹窗内（即将卸载），
+        // 把本层的原触发目标传递给上层确认框，避免上层随后按 Esc 关闭时焦点落回 body
+        for (let i = index + 1; i < stack.length; i += 1) {
+          const upper = stack[i]!;
+          if (
+            upper.previous &&
+            (container.contains(upper.previous) || !upper.previous.isConnected)
+          ) {
+            upper.previous = entry.previous;
+            if (!upper.fallbackFocus && entry.fallbackFocus) {
+              upper.fallbackFocus = entry.fallbackFocus;
+            }
+          }
+        }
+        stack.splice(index, 1);
+      }
       // 只有焦点仍在本弹窗内或已落到页面主体时才回焦，避免后台撤销旧弹窗时抢走上层无关弹窗的焦点
       const active = document.activeElement;
       const ownsFocus = active === null || active === document.body || container.contains(active);
       // 先还焦点再通知调用方：调用方接着要把焦点挪到别处（比如打开新面板）时不会被抢回来
-      if (ownsFocus && previous?.isConnected) returnFocus(previous);
+      if (ownsFocus && entry.previous?.isConnected) returnFocus(entry.previous);
       // 禁用的按钮仍在 DOM 里，但 focus() 不生效。若焦点仍在即将卸载的确认框内，退回外层。
       if (
         ownsFocus &&
-        options.fallbackFocus?.isConnected &&
+        entry.fallbackFocus?.isConnected &&
         (document.activeElement === document.body || container.contains(document.activeElement))
       )
-        returnFocus(options.fallbackFocus);
+        returnFocus(entry.fallbackFocus);
       // 立即隐藏待卸载容器，避免同一轮渲染中与随后打开的新邀请弹窗叠加显示
       container.hidden = true;
+      notifyConfirmStack();
       resolve(result);
       // 不在自己的事件处理里同步卸载
       setTimeout(() => {
@@ -173,7 +228,7 @@ function ConfirmDialog({
   useLayoutEffect(() => {
     if (
       choice?.disabled &&
-      stack.at(-1) === stackId &&
+      stack.at(-1)?.id === stackId &&
       (document.activeElement === confirmRef.current || document.activeElement === document.body)
     ) {
       cancelRef.current?.focus({ preventScroll: true });
@@ -184,7 +239,7 @@ function ConfirmDialog({
     const initial = (choices || danger) && !acknowledge ? cancelRef : confirmRef;
     initial.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.defaultPrevented || stack.at(-1) !== stackId) return;
+      if (event.isComposing || event.defaultPrevented || stack.at(-1)?.id !== stackId) return;
       // 点到标题、说明后，Tab 仍从打开时的安全位置开始，不穿透到下层弹窗。
       if (
         event.key === "Tab" &&

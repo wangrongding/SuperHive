@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JoinRequest, PagePrompt } from "./ipc-contract.js";
 import { PagePrompts } from "./page-prompts.js";
 import { parseDeepLink } from "./remote-servers.js";
+import { SplashController } from "./splash.js";
 import {
   CLI_REOPEN_HANDOFF_PREFIX,
   CLI_REOPEN_HANDOFF_TTL_MS,
@@ -1208,16 +1209,18 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
           }
           fullReloads += 1;
           nav.markNavigationStarted();
+          nav.markNavigationCommitted();
           prompts.reset();
           delivery.resetPage();
         },
         reload: () => {
           fullReloads += 1;
-          // 真正的整页重载：触发 !isSameDocument，随后新页面加载完成并发出 appReady + joinRequestListen
+          // 真正的整页重载：触发 !isSameDocument 与 did-navigate 提交，随后新页面加载完成并发出 appReady + joinRequestListen
           nav.markNavigationStarted();
           prompts.reset();
           delivery.resetPage();
           queueMicrotask(() => {
+            nav.markNavigationCommitted();
             if (!nav.markPageReady()) return;
             splashVisible = false;
             prompts.listen(true);
@@ -1481,13 +1484,27 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
     expect(mainSource).toMatch(
       /ipcMain\.on\(IPC\.appReady[\s\S]*?if \(!localNav\.markPageReady\(\)\) return;/,
     );
+    expect(mainSource).toMatch(
+      /ipcMain\.on\(IPC\.promptListen[\s\S]*?!localNav\.canAcceptPageSignals\(\)/,
+    );
+    expect(mainSource).toMatch(
+      /ipcMain\.on\(IPC\.joinRequestListen[\s\S]*?!localNav\.canAcceptPageSignals\(\)/,
+    );
     expect(mainSource).toMatch(/did-start-navigation[\s\S]*?localNav\.markNavigationStarted\(\);/);
+    expect(mainSource).toMatch(
+      /webContents\.on\("did-navigate"[\s\S]*?localNav\.markNavigationCommitted\(\);[\s\S]*?recoverSplashForRetry\(\);/,
+    );
     expect(mainSource).toMatch(
       /did-finish-load[\s\S]*?const loadGen = localNav\.loadingGeneration\(\);[\s\S]*?if \(!localNav\.markPageReady\(loadGen\)\) return;/,
     );
+    expect(mainSource).toMatch(/localNav\.deferFailureIfRetrying\(reason\)/);
     expect(mainSource).toMatch(/contents\.send\(IPC\.promptCancel,\s*id\)/);
-    expect(mainSource).toMatch(/function openRemote\([\s\S]*?navigateLocalPage\(/);
-    expect(mainSource).toMatch(/async function openHive\([\s\S]*?navigateLocalPage\(/);
+    expect(mainSource).toMatch(
+      /function openRemote\([\s\S]*?localNav\.rememberTargetUrl\(target\.url\);[\s\S]*?loadLocalPage\(/,
+    );
+    expect(mainSource).toMatch(
+      /async function openHive\([\s\S]*?localNav\.resolveHomeUrl\([\s\S]*?loadLocalPage\(/,
+    );
   });
 
   it("接管等待新文档开始加载期间，旧页迟到 appReady 与迟到 did-finish-load（6s 兜底）均被隔离，冷启动与普通刷新照常放行（各 8/8）", async () => {
@@ -1524,6 +1541,14 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
           prompts.reset();
           delivery.resetPage();
         };
+        const emitDidNavigate = () => {
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          const loadGen = nav.markNavigationCommitted();
+          if (loadGen === undefined) return;
+          prompts.reset();
+          delivery.resetPage();
+        };
         const emitDidFinishLoad = () => {
           clearTimeout(readyFallback);
           readyFallback = undefined;
@@ -1538,9 +1563,10 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
           }, READY_FALLBACK_MS);
         };
 
-        // 初始旧页面：先导航加载，再就绪
+        // 初始旧页面：先导航开始并提交（did-navigate），再就绪
         nav.markReloadRequired();
         emitDidStartNavigation();
+        emitDidNavigate();
         emitDidFinishLoad();
         const oldGen = nav.loadingGeneration();
         expect(oldGen).toBeDefined();
@@ -1576,8 +1602,9 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
           emitDidFinishLoad();
           vi.advanceTimersByTime(READY_FALLBACK_MS + 100);
         } else {
-          // 即使 Cookie 写入期间旧页触发滞后 did-start-navigation，也不得提前进入 loading 或放行就绪
+          // 即使 Cookie 写入期间旧页触发滞后 did-start-navigation / did-navigate，也不得提前进入 loading 或放行就绪
           emitDidStartNavigation();
+          emitDidNavigate();
           emitDidFinishLoad();
           emitAppReady();
           vi.advanceTimersByTime(READY_FALLBACK_MS + 100);
@@ -1597,12 +1624,14 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
             if (!sameDoc) {
               fullReloads += 1;
               emitDidStartNavigation();
+              emitDidNavigate();
             }
           },
           reload: () => {
             fullReloads += 1;
             emitDidStartNavigation();
             queueMicrotask(() => {
+              emitDidNavigate();
               emitDidFinishLoad();
               prompts.listen(true);
               delivery.setListenerReady(true);
@@ -1646,9 +1675,13 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
       const nav = new LocalPageNavigator();
       let splashVisible = mode !== "normal-reload";
       if (mode !== "normal-reload") nav.markReloadRequired();
-      const gen = nav.markNavigationStarted();
+      nav.markNavigationStarted();
+      expect(nav.loadPhase()).toBe("awaiting-commit");
+      expect(nav.canAcceptPageSignals()).toBe(false);
+      const gen = nav.markNavigationCommitted();
       expect(gen).toBeDefined();
       expect(nav.loadPhase()).toBe("loading");
+      expect(nav.canAcceptPageSignals()).toBe(true);
       const fallbackGen = nav.loadingGeneration();
       expect(fallbackGen).toBe(gen);
       const readyFallback = setTimeout(() => {
@@ -1665,6 +1698,319 @@ describe("冷启动深链接收时序（DeepLinkQueue / LocalPageNavigator / Joi
       expect(splashVisible).toBe(false);
       expect(nav.loadPhase()).toBe("ready");
       expect(nav.requiresFullReload()).toBe(false);
+    }
+  });
+
+  it("新主帧导航已开始但尚未 did-navigate 提交前，旧页监听登记、appReady 与迟到 did-finish-load 6s 兜底全部被隔离（各 8/8）", () => {
+    vi.useFakeTimers();
+    const READY_FALLBACK_MS = 6_000;
+
+    for (const staleKind of ["appReady", "didFinishLoad"] as const) {
+      for (let round = 0; round < 8; round += 1) {
+        let activeDoc: "old" | "new" = "old";
+        const oldDocJoins: JoinRequest[] = [];
+        const newDocJoins: JoinRequest[] = [];
+        const oldDocPrompts: PagePrompt[] = [];
+        const newDocPrompts: PagePrompt[] = [];
+        let readyFallback: NodeJS.Timeout | undefined;
+        let splashVisible = true;
+
+        const nav = new LocalPageNavigator();
+        const prompts = new PagePrompts({
+          hasWindow: () => true,
+          send: (prompt) => {
+            if (activeDoc === "old") oldDocPrompts.push(prompt);
+            else newDocPrompts.push(prompt);
+            return true;
+          },
+        });
+        const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+          if (activeDoc === "old") oldDocJoins.push(req);
+          else newDocJoins.push(req);
+          return true;
+        });
+
+        const sendPromptListen = (on: boolean) => {
+          if (!nav.canAcceptPageSignals()) return;
+          prompts.listen(on);
+        };
+        const sendJoinListen = (on: boolean) => {
+          if (!nav.canAcceptPageSignals()) return;
+          delivery.setListenerReady(on);
+        };
+        const sendAppReady = () => {
+          if (!nav.markPageReady()) return;
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          splashVisible = false;
+          prompts.ready();
+          delivery.setPageReady(true);
+        };
+        const emitDidFinishLoad = () => {
+          clearTimeout(readyFallback);
+          readyFallback = undefined;
+          const loadGen = nav.loadingGeneration();
+          if (loadGen === undefined) return;
+          readyFallback = setTimeout(() => {
+            readyFallback = undefined;
+            if (!nav.markPageReady(loadGen)) return;
+            splashVisible = false;
+            prompts.ready();
+            delivery.setPageReady(true);
+          }, READY_FALLBACK_MS);
+        };
+
+        // 1) 主帧新导航开始（did-start-navigation），此时新文档尚未提交，旧文档仍存活
+        nav.markReloadRequired();
+        nav.markNavigationStarted();
+        prompts.reset();
+        delivery.resetPage();
+        expect(nav.loadPhase()).toBe("awaiting-commit");
+        expect(nav.canAcceptPageSignals()).toBe(false);
+
+        // 2) 排队一条普通邀请与一条 Agent 邀请
+        const joinOffer = prompts.ask(
+          { kind: "join", url: `http://10.0.0.2:8787/#pre-commit-${round}` },
+          { scope: "invite" },
+        );
+        const agentInvite: JoinRequest = {
+          kind: "agent",
+          server: "http://10.0.0.3:8787",
+          roomId: `agent-pre-commit-${round}`,
+          name: "bot-new",
+          token: `hvs_pre_${round}_1234`,
+        };
+        delivery.request(agentInvite);
+
+        // 3) 提交前旧文档发来 promptListen / joinRequestListen + 首次 appReady 或迟到 did-finish-load 6s 兜底
+        sendPromptListen(true);
+        sendJoinListen(true);
+        if (staleKind === "appReady") {
+          sendAppReady();
+        } else {
+          emitDidFinishLoad();
+          vi.advanceTimersByTime(READY_FALLBACK_MS + 100);
+        }
+
+        // 旧文档绝不能消费任何邀请，加载层仍保持等待
+        expect(oldDocPrompts).toEqual([]);
+        expect(oldDocJoins).toEqual([]);
+        expect(delivery.hasPending()).toBe(true);
+        expect(nav.loadPhase()).toBe("awaiting-commit");
+        expect(splashVisible).toBe(true);
+
+        // 4) 新文档真正提交（did-navigate）后，监听与就绪正常放行并把邀请完整交给新文档
+        activeDoc = "new";
+        const commitGen = nav.markNavigationCommitted();
+        expect(commitGen).toBeDefined();
+        expect(nav.loadPhase()).toBe("loading");
+        prompts.reset();
+        delivery.resetPage();
+
+        sendPromptListen(true);
+        sendJoinListen(true);
+        emitDidFinishLoad();
+        if (round % 2 === 0) sendAppReady();
+        else vi.advanceTimersByTime(READY_FALLBACK_MS);
+
+        expect(oldDocPrompts).toEqual([]);
+        expect(oldDocJoins).toEqual([]);
+        expect(newDocPrompts).toHaveLength(1);
+        expect(newDocJoins).toEqual([agentInvite]);
+        expect(splashVisible).toBe(false);
+        expect(nav.loadPhase()).toBe("ready");
+        prompts.answer({ id: newDocPrompts[0]!.id, result: "started" });
+        void joinOffer;
+      }
+    }
+  });
+
+  it("末次切房双次取消进可恢复错误态且重试落 #new2；首载 ERR_CONNECTION_REFUSED 自动重试成功后正常收起错误层（各 8/8）", async () => {
+    // 场景 A：#new1→#new2 双次取消 → 不重载 #new1，立刻进入 failSplash 错误态，点「重试」落最新 #new2（8/8）
+    for (let round = 0; round < 8; round += 1) {
+      let currentUrl = `http://127.0.0.1:8787/#new1-${round}`;
+      const room2 = `http://127.0.0.1:8787/#new2-${round}`;
+      const reloadedUrls: string[] = [];
+      let splashRemoved = false;
+      const splash = new SplashController({
+        lang: "zh",
+        render: () => undefined,
+        done: () => {
+          splashRemoved = true;
+        },
+        timers: {
+          setTimeout: (fn) => setTimeout(fn, 1),
+          clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        },
+      });
+      const nav = new LocalPageNavigator();
+      nav.markReloadRequired();
+      nav.rememberTargetUrl(room2);
+
+      let failCalls = 0;
+      let shouldFailRoom2 = true;
+      const webContents = {
+        isDestroyed: () => false,
+        getURL: () => currentUrl,
+        loadURL: async (url: string) => {
+          if (url === room2 && shouldFailRoom2) throw new Error("ERR_ABORTED (-3)");
+          currentUrl = url;
+        },
+        reload: () => {
+          reloadedUrls.push(currentUrl);
+          nav.markNavigationStarted();
+          nav.markNavigationCommitted();
+        },
+      };
+
+      const ok1 = await navigateLocalPage(webContents, room2, true, () => true, {
+        onAttemptChange: (active, retryAhead) => nav.setAttemptState(active, retryAhead),
+        onFailure: (reason) => {
+          failCalls += 1;
+          splash.fail(reason, "/tmp/server.log");
+          nav.markReloadRequired();
+        },
+      });
+      expect(ok1).toBe(false);
+      expect(reloadedUrls).toEqual([]);
+      expect(failCalls).toBe(1);
+      expect(splash.isFailed).toBe(true);
+
+      // 点「重试」：boot() → openHive() 按 resolveHomeUrl 恢复最新目标 #new2，绝不回到 #new1 或首页
+      shouldFailRoom2 = false;
+      splash.restart("starting");
+      const retryUrl = nav.resolveHomeUrl("http://127.0.0.1:8787");
+      expect(retryUrl).toBe(room2);
+      const ok2 = await navigateLocalPage(webContents, retryUrl, true, () => true);
+      expect(ok2).toBe(true);
+      expect(currentUrl).toBe(room2);
+      expect(reloadedUrls).toEqual([room2]);
+      expect(nav.markPageReady()).toBe(true);
+      splash.ready();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(splash.isFailed).toBe(false);
+      expect(splash.isFinished).toBe(true);
+      expect(splashRemoved).toBe(true);
+      // 成功后清空记忆目标，下次首页加载不再复用旧房间
+      expect(nav.resolveHomeUrl("http://127.0.0.1:8787")).toBe("http://127.0.0.1:8787");
+    }
+
+    // 场景 B：首载 ERR_CONNECTION_REFUSED 后自动重试成功 → 错误层彻底清除、splash 正常退场且邀请不丢（各 8/8）
+    for (const mode of ["deferred-fail-load", "pre-failed-splash"] as const) {
+      for (let round = 0; round < 8; round += 1) {
+        let currentUrl = "";
+        const homeUrl = "http://127.0.0.1:8787/";
+        let splashRemoved = false;
+        const splash = new SplashController({
+          lang: "zh",
+          render: () => undefined,
+          done: () => {
+            splashRemoved = true;
+          },
+          timers: {
+            setTimeout: (fn) => setTimeout(fn, 1),
+            clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+          },
+        });
+        const nav = new LocalPageNavigator();
+        const delivered: JoinRequest[] = [];
+        const sentPrompts: PagePrompt[] = [];
+        const prompts = new PagePrompts({
+          hasWindow: () => true,
+          send: (p) => {
+            sentPrompts.push(p);
+            return true;
+          },
+        });
+        const delivery = new JoinRequestDelivery<JoinRequest>((req) => {
+          delivered.push(req);
+          return true;
+        });
+
+        const recoverSplash = () => {
+          if (!splash.isFailed) return;
+          splash.restart("loading");
+          prompts.reset();
+        };
+
+        nav.markReloadRequired();
+        const invite: JoinRequest = {
+          kind: "agent",
+          server: "http://10.0.0.8:8787",
+          roomId: `retry-ok-${mode}-${round}`,
+          name: "bot-retry",
+          token: `hvs_retry_${round}_1234`,
+        };
+        delivery.request(invite);
+        const queuedJoin = prompts.ask(
+          { kind: "join", url: `http://10.0.0.9:8787/#r-${round}` },
+          { scope: "invite" },
+        );
+
+        let attempts = 0;
+        const ok = await navigateLocalPage(
+          {
+            isDestroyed: () => false,
+            getURL: () => currentUrl,
+            loadURL: async (url) => {
+              attempts += 1;
+              nav.markNavigationStarted();
+              if (attempts === 1) {
+                const reason = "ERR_CONNECTION_REFUSED (-102)";
+                if (mode === "deferred-fail-load") {
+                  if (!nav.deferFailureIfRetrying(reason)) {
+                    splash.fail(reason, "/tmp/server.log");
+                    prompts.fail();
+                  }
+                } else {
+                  // 模拟极端情况：首轮 did-fail-load 已把 splash 置为失败态
+                  splash.fail(reason, "/tmp/server.log");
+                  prompts.fail();
+                }
+                throw new Error(reason);
+              }
+              currentUrl = url;
+              nav.markNavigationCommitted();
+              recoverSplash();
+              prompts.reset();
+              delivery.resetPage();
+            },
+            reload: () => undefined,
+          },
+          homeUrl,
+          true,
+          () => true,
+          {
+            onAttemptChange: (active, retryAhead) => nav.setAttemptState(active, retryAhead),
+            onRetry: () => recoverSplash(),
+          },
+        );
+
+        expect(ok).toBe(true);
+        expect(attempts).toBe(2);
+        expect(splash.isFailed).toBe(false);
+
+        // 新页就绪
+        prompts.listen(true);
+        delivery.setListenerReady(true);
+        expect(nav.markPageReady()).toBe(true);
+        splash.ready();
+        prompts.ready();
+        delivery.setPageReady(true);
+        await new Promise((r) => setTimeout(r, 10));
+
+        expect(splash.isFailed).toBe(false);
+        expect(splash.isFinished).toBe(true);
+        expect(splashRemoved).toBe(true);
+        expect(delivered).toEqual([invite]);
+        if (mode === "deferred-fail-load") {
+          expect(sentPrompts).toHaveLength(1);
+          prompts.answer({ id: sentPrompts[0]!.id, result: "started" });
+          expect(await queuedJoin).toEqual({ handled: true, result: "started" });
+        } else {
+          expect(await queuedJoin).toEqual({ handled: false });
+        }
+      }
     }
   });
 

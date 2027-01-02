@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { confirmAction } from "./confirm-dialog";
+import { confirmAction, hasOpenConfirmDialog, subscribeConfirmDialog } from "./confirm-dialog";
 
 async function open(options: Parameters<typeof confirmAction>[0]) {
   let promise!: Promise<boolean>;
@@ -167,5 +167,52 @@ describe("confirmAction", () => {
 
     fireEvent.keyDown(upperCancel, { key: "Escape" });
     await expect(upper).resolves.toBe(false);
+    // 下层撤销时把原触发焦点传递给上层，上层随后按 Esc 关闭时准确回到 trigger，不落 body
+    expect(document.activeElement).toBe(trigger);
+    expect(hasOpenConfirmDialog()).toBe(false);
+  });
+
+  it("propagates previous focus across 3-layer stack and notifies stack subscribers", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+
+    const states: boolean[] = [];
+    const off = subscribeConfirmDialog(() => states.push(hasOpenConfirmDialog()));
+    try {
+      const ctrlA = new AbortController();
+      const ctrlB = new AbortController();
+      const a = await open({ title: "确认 A", confirmLabel: "好", signal: ctrlA.signal });
+      expect(hasOpenConfirmDialog()).toBe(true);
+
+      let b!: Promise<boolean>;
+      act(() => {
+        b = confirmAction({ title: "确认 B", confirmLabel: "好", signal: ctrlB.signal });
+      });
+      await screen.findByRole("alertdialog", { name: "确认 B" });
+
+      let c!: Promise<boolean>;
+      act(() => {
+        c = confirmAction({ title: "确认 C", confirmLabel: "退出", danger: true });
+      });
+      const cDialog = await screen.findByRole("alertdialog", { name: "确认 C" });
+      const cCancel = within(cDialog).getByRole("button", { name: "取消" });
+      expect(document.activeElement).toBe(cCancel);
+
+      // 依次撤销中层 B 与底层 A，顶层 C 始终保持焦点，关闭后焦点准确回到原始 trigger
+      act(() => ctrlB.abort());
+      await expect(b).resolves.toBe(false);
+      act(() => ctrlA.abort());
+      await expect(a.promise).resolves.toBe(false);
+      expect(document.activeElement).toBe(cCancel);
+
+      fireEvent.keyDown(cCancel, { key: "Escape" });
+      await expect(c).resolves.toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      expect(hasOpenConfirmDialog()).toBe(false);
+      expect(states.at(-1)).toBe(false);
+    } finally {
+      off();
+    }
   });
 });

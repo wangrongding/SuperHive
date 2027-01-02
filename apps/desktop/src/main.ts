@@ -525,13 +525,16 @@ function runApp(): void {
   let joinInviteSeq = 0;
   const localNav = new LocalPageNavigator();
   ipcMain.on(IPC.promptListen, (event, on: unknown) => {
-    if (trusted(event)) pagePrompts.listen(on === true);
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    pagePrompts.listen(on === true);
   });
   ipcMain.on(IPC.bringAgentListen, (event, on: unknown) => {
-    if (trusted(event)) setBringAgentListening(on === true);
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    setBringAgentListening(on === true);
   });
   ipcMain.on(IPC.joinRequestListen, (event, on: unknown) => {
-    if (trusted(event)) joinDelivery.setListenerReady(on === true);
+    if (!trusted(event) || !localNav.canAcceptPageSignals()) return;
+    joinDelivery.setListenerReady(on === true);
   });
   ipcMain.on(IPC.promptAnswer, (event, reply: unknown) => {
     if (trusted(event)) pagePrompts.answer(reply);
@@ -1988,7 +1991,8 @@ function runApp(): void {
       void localNav.loadTarget((forceReload, isCurrent) => {
         showLocal();
         showMainWindow();
-        return navigateLocalPage(mainContents(), target.url, forceReload, isCurrent);
+        if (forceReload || splash) localNav.rememberTargetUrl(target.url);
+        return loadLocalPage(mainWindow, target.url, forceReload, isCurrent);
       });
       return;
     }
@@ -2533,6 +2537,34 @@ function runApp(): void {
     void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   }
 
+  function recoverSplashForRetry(): void {
+    if (!splash?.controller.isFailed) return;
+    splash.controller.restart("loading");
+    renderSplash(splash.controller.model());
+    pagePrompts.reset();
+  }
+
+  function loadLocalPage(
+    window: BrowserWindow | undefined,
+    url: string,
+    forceReload: boolean,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!window || window.isDestroyed()) return Promise.resolve(false);
+    recoverSplashForRetry();
+    return navigateLocalPage(window.webContents, url, forceReload, isCurrent, {
+      onAttemptChange: (active, retryAhead) => localNav.setAttemptState(active, retryAhead),
+      onRetry: () => recoverSplashForRetry(),
+      onFailure: (reason) => {
+        if (quitting || window.isDestroyed() || !isCurrent()) return;
+        const deferred = localNav.takeDeferredFailure();
+        if (!forceReload && !splash) return;
+        if (splash?.controller.isFailed) return;
+        failSplash(window, text(lang, "pageFailed", { reason: deferred ?? reason }));
+      },
+    });
+  }
+
   function failSplash(window: BrowserWindow, detail: string, title?: string): void {
     startHidden = false;
     if (!splash) showSplash(window, "starting");
@@ -2652,6 +2684,18 @@ function runApp(): void {
         pagePrompts.reset();
       }
     });
+    // 主帧非同文档真正提交（did-navigate）后旧文档已被替换，此时才递增加载代次进入 loading 阶段
+    // 接收新页监听登记、did-finish-load 兜底与 IPC.appReady；若曾处于失败加载层则同步清除失败态
+    window.webContents.on("did-navigate", (_event, url) => {
+      if (!allowedOrigin || originOf(url) !== allowedOrigin) return;
+      clearTimeout(readyFallback);
+      readyFallback = undefined;
+      const loadGen = localNav.markNavigationCommitted();
+      if (loadGen === undefined) return;
+      recoverSplashForRetry();
+      pagePrompts.reset();
+      joinDelivery.resetPage();
+    });
     window.webContents.on("render-process-gone", () => {
       clearTimeout(readyFallback);
       readyFallback = undefined;
@@ -2702,7 +2746,10 @@ function runApp(): void {
     window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       // -3 是被新的导航顶掉（比如重试时重新加载），不算出错
       if (!isMainFrame || code === -3 || !allowedOrigin || originOf(url) !== allowedOrigin) return;
-      failSplash(window, text(lang, "pageFailed", { reason: `${description} (${code})` }));
+      const reason = `${description} (${code})`;
+      // navigateLocalPage 首轮加载失败将立即自动重试，先暂存原因不提前盖错误层或退回系统对话框
+      if (localNav.deferFailureIfRetrying(reason)) return;
+      failSplash(window, text(lang, "pageFailed", { reason }));
     });
     window.webContents.on("render-process-gone", (_event, details) => {
       if (splash && !splash.controller.isFinished)
@@ -3267,12 +3314,8 @@ function runApp(): void {
       (cookieReady, forceReload, isCurrent) => {
         if (quitting || window.isDestroyed()) return;
         const secret = !cookieReady ? readConnectedLocalSecret() : undefined;
-        void navigateLocalPage(
-          window.webContents,
-          localBrowserUrl(page, secret),
-          forceReload,
-          isCurrent,
-        );
+        const targetUrl = localNav.resolveHomeUrl(localBrowserUrl(page, secret));
+        void loadLocalPage(window, targetUrl, forceReload, isCurrent);
       },
     );
   }
