@@ -720,6 +720,7 @@ type ActiveTurn = {
   onProgress?: ((progress: string) => void) | undefined;
   onTrace?: ((step: TraceStep) => void) | undefined;
   onIrreversibleSideEffect?: AgentReplyInput["onIrreversibleSideEffect"];
+  confirmSideEffect?: AgentReplyInput["confirmSideEffect"];
   onUsage?: ((usage: AgentUsage) => void) | undefined;
   /** session/prompt 发出的时间：用量里的第一次请求时间 */
   promptAt: number;
@@ -927,6 +928,7 @@ export class AcpResponder implements AgentResponder {
         onProgress: input.onProgress,
         onTrace: input.onTrace,
         onIrreversibleSideEffect: input.onIrreversibleSideEffect,
+        confirmSideEffect: input.confirmSideEffect,
         onUsage: input.onUsage,
         promptAt: Date.now(),
         toolRounds: 0,
@@ -2033,7 +2035,7 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     const sessionId = typeof params?.sessionId === "string" ? params.sessionId : "";
-    // 权限请求总是同步答复；回合取消后到达的请求按规范答复 cancelled
+    // 回合取消后到达的请求按规范答复 cancelled。
     const turn = this.active;
     if (turn?.cancelled && turn.sessionId === sessionId) {
       this.respond(agent, id, { outcome: { outcome: "cancelled" } });
@@ -2061,23 +2063,40 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     const options: PermissionOption[] = Array.isArray(params?.options) ? params.options : [];
-    const answer = (choice: "allow" | "reject") => {
+    const current = () =>
+      turn &&
+      turn === this.active &&
+      turn.process === agent &&
+      turn.sessionId === sessionId &&
+      !turn.settled &&
+      !turn.cancelled &&
+      !turn.signal?.aborted;
+    const cancel = () => this.respond(agent, id, { outcome: { outcome: "cancelled" } });
+    const answer = async (choice: "allow" | "reject") => {
       const option = pickPermissionOption(options, choice);
-      if (!option) {
-        this.respond(agent, id, { outcome: { outcome: "cancelled" } });
-        return;
+      if (!option) return cancel();
+      if (choice === "allow") {
+        const key = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
+        const started =
+          key && turn && turn.sessionId === sessionId
+            ? (turn.traceSteps.get(key) ?? turn.finishedCommands.get(key))
+            : undefined;
+        const risk =
+          turn && current()
+            ? this.traceTool(turn, toolCall, "permission")
+            : toolTraceFields(toolCall, started).irreversibleCommand;
+        // 只读请求仍在本次调用内答复。异常、失联、过期的写许可一律不放行。
+        if (risk) {
+          if (!turn?.confirmSideEffect || !current()) return cancel();
+          let ok: boolean;
+          try {
+            ok = await turn.confirmSideEffect(risk === "title" && key ? key : undefined);
+          } catch {
+            return cancel();
+          }
+          if (!ok || !current()) return cancel();
+        }
       }
-      // 只有真正放行、属于当前回合的命令才参与重试判断。先记录再答复，防止执行后立即断线。
-      if (
-        choice === "allow" &&
-        turn &&
-        turn === this.active &&
-        turn.process === agent &&
-        turn.sessionId === sessionId &&
-        !turn.settled &&
-        !turn.cancelled
-      )
-        this.traceTool(turn, toolCall, "permission");
       this.respond(agent, id, { outcome: { outcome: "selected", optionId: option.optionId } });
     };
     // 工作区档超出范围（改工作区外的文件）：不直接拒绝，交给人批；只读档照旧拒绝，完全权限档本来就放行
@@ -2100,7 +2119,7 @@ export class AcpResponder implements AgentResponder {
               by: "human",
             };
           }
-          answer(allow ? "allow" : "reject");
+          void answer(allow ? "allow" : "reject");
         },
         () => this.respond(agent, id, { outcome: { outcome: "cancelled" } }),
       );
@@ -2114,7 +2133,7 @@ export class AcpResponder implements AgentResponder {
         `[hive] ${this.options.label} 请求的操作超出 --access ${this.options.access ?? "read-only"}，已拒绝：${what}`,
       );
     }
-    answer(decision);
+    void answer(decision);
   }
 
   /**
@@ -2231,13 +2250,10 @@ export class AcpResponder implements AgentResponder {
     const id = update.toolCallId;
     if (typeof id !== "string" || !id) {
       // RPC 请求编号不能用来关联工具。只在已放行或确已完成时记入本回合，不拼接无编号事件。
-      if (
-        !turn.cancelled &&
-        (source === "permission" || update.status === "completed") &&
-        toolTraceFields(update).irreversibleCommand
-      )
-        turn.onIrreversibleSideEffect?.();
-      return;
+      if (turn.cancelled || (source !== "permission" && update.status !== "completed")) return;
+      const risk = toolTraceFields(update).irreversibleCommand;
+      if (risk) turn.onIrreversibleSideEffect?.();
+      return risk;
     }
     const started = turn.traceSteps.get(id) ?? turn.finishedCommands.get(id);
     const fields = toolTraceFields(update, started);
@@ -2284,6 +2300,7 @@ export class AcpResponder implements AgentResponder {
       next.irreversibleCommand !== started.irreversibleCommand
     )
       this.traceStep(turn, next);
+    return fields.irreversibleCommand;
   }
 
   private handleUpdate(params: any) {

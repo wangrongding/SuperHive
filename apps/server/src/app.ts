@@ -8703,6 +8703,19 @@ async function configureApp(
       !isTerminal(invocation)
     )
       invocation = database.updateInvocation(invocation.id, { irreversibleSideEffect: true });
+    // 只接受当前派发轮次的显式变更，普通心跳、旧轮补报和终态都不能撤掉待核实的保护。
+    if (
+      report.status === "running" &&
+      report.attempt === invocation.attempts &&
+      report.pendingSideEffect !== undefined &&
+      report.pendingSideEffect !== Boolean(invocation.pendingSideEffect) &&
+      !isTerminal(invocation) &&
+      !invocation.resolution &&
+      !invocation.finishedAt
+    )
+      invocation = database.updateInvocation(invocation.id, {
+        pendingSideEffect: report.pendingSideEffect,
+      });
     // 检出后断线时，带轮次的终态补报也能还原实际版本。
     if (report.gitHead && !invocation.gitHead && report.gitHead === invocation.gitHandoff?.sha) {
       invocation = database.updateInvocation(invocation.id, { gitHead: report.gitHead });
@@ -8848,17 +8861,32 @@ async function configureApp(
         );
         return;
       }
-      emitInvocation(
-        database.updateInvocation(invocation.id, {
-          status: "running",
-          receivedAt: invocation.receivedAt ?? now,
-          startedAt: invocation.startedAt ?? now,
-          progress: report.progress ?? invocation.progressText ?? invocation.progress ?? null,
-          runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
-          detail: reportDetail(report) ?? null,
-          failure: report.failure,
-        }),
-      );
+      const running = database.updateInvocation(invocation.id, {
+        status: "running",
+        receivedAt: invocation.receivedAt ?? now,
+        startedAt: invocation.startedAt ?? now,
+        progress: report.progress ?? invocation.progressText ?? invocation.progress ?? null,
+        runtime: observeRuntime(invocation.runtime, report.runtimeEvent, now),
+        detail: reportDetail(report) ?? null,
+        failure: report.failure,
+      });
+      // updateInvocation 返回 SQLite 回读值。不能把旧轮、已转交或未实际存下的标记确认为成功。
+      if (
+        report.sideEffectId &&
+        report.attempt === running.attempts &&
+        running.status === "running" &&
+        !running.failoverTo &&
+        (report.irreversibleSideEffect
+          ? running.irreversibleSideEffect
+          : report.pendingSideEffect && running.pendingSideEffect)
+      )
+        send(socket, {
+          type: "invocation.report-ack",
+          messageId: running.messageId,
+          attempt: running.attempts,
+          sideEffectId: report.sideEffectId,
+        });
+      emitInvocation(running);
       return;
     }
     if (isTerminal(invocation)) return;
@@ -13931,6 +13959,7 @@ async function configureApp(
           "approval-context",
           "usage-ack",
           "report-ack",
+          "side-effect-ack",
           "git-handoff",
           COMPACT_TOOLS_FEATURE,
           "session",

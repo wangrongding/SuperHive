@@ -222,6 +222,7 @@ export type Invocation = {
   failoverTo?: string;
   failover?: FailoverHandoff;
   irreversibleSideEffect?: boolean;
+  pendingSideEffect?: boolean;
   sessionId?: string;
   gitHandoff?: GitHandoff;
   gitHead?: string;
@@ -360,6 +361,8 @@ export type InvocationReport = {
   /** 失败原因（见 failure.ts）：自动重试等待中和最终失败时带上 */
   failure?: import("./failure.js").FailureKind;
   irreversibleSideEffect?: boolean;
+  pendingSideEffect?: boolean;
+  sideEffectId?: string;
   /** 结果未知，但已确认这轮执行结束。 */
   settled?: boolean;
   progress?: string;
@@ -489,7 +492,7 @@ export type ServerEvent =
   | { type: "agent.mcp-tool-stats"; count: number; bytes: number }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "invocation.usage-recorded"; usageId: string }
-  | { type: "invocation.report-ack"; messageId: string; attempt: number }
+  | { type: "invocation.report-ack"; messageId: string; attempt: number; sideEffectId?: string }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary; deletedSessionId?: string | undefined }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */

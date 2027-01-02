@@ -980,6 +980,8 @@ export const invocationSchema = z.object({
   failoverTo: z.string().uuid().optional(),
   failover: failoverHandoffSchema.optional(),
   irreversibleSideEffect: z.boolean().optional(),
+  /** 当前轮仍有待核实的对外操作。只传判断，不传工具编号或命令。 */
+  pendingSideEffect: z.boolean().optional(),
   sessionId: z.string().uuid().optional(),
   gitHandoff: gitHandoffSchema.optional(),
   gitHead: gitShaSchema.optional(),
@@ -1536,6 +1538,10 @@ export const invocationReportEventSchema = z.object({
   type: z.literal("invocation.report"),
   /** 出现不可自动重放的操作。中途即可上报，终态和重连补报也带上。 */
   irreversibleSideEffect: z.boolean().optional(),
+  /** 仅同轮 running 可以在补齐只读实参后撤销。 */
+  pendingSideEffect: z.boolean().optional(),
+  /** 本机无法保存写许可保护时，请求服务端确认，独立于终态回执。 */
+  sideEffectId: z.string().uuid().optional(),
   /** 结果未知，但已确认这轮执行结束。 */
   settled: z.boolean().optional(),
   gitHead: gitShaSchema.optional(),
@@ -1802,11 +1808,12 @@ export const usageRecordedEventSchema = z.object({
   type: z.literal("invocation.usage-recorded"),
   usageId: z.string().uuid(),
 });
-/** 这一轮的终态已处理（含已落定或已被重试取代），不必再发。只回给上报连接。 */
+/** 只回给上报连接。带 sideEffectId 时仅确认写入保护，不能用来确认终态。 */
 export const reportAckEventSchema = z.object({
   type: z.literal("invocation.report-ack"),
   messageId: z.string().uuid(),
   attempt: z.number().int().positive(),
+  sideEffectId: z.string().uuid().optional(),
 });
 export const whiteboardUpdatedEventSchema = z.object({
   type: z.literal("whiteboard.updated"),

@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readFile, realpath, rename, rm, mkdir, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  chmod,
+  cp,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  mkdir,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -32,7 +44,7 @@ afterEach(async () => {
 });
 
 // 真正经过本机 WS、HTTP MCP、任务目录选择和数据库。所有运行时、邮箱、IM 端都只用夹具。
-async function start({ plugins = false, sweep = false, linked = false } = {}) {
+async function start({ plugins = false, sweep = false, linked = false, persistent = false } = {}) {
   let now = Date.now();
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), "hive-handoff-")));
   cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }));
@@ -73,7 +85,7 @@ async function start({ plugins = false, sweep = false, linked = false } = {}) {
     );
   const app = await buildApp({
     token,
-    databasePath: ":memory:",
+    databasePath: persistent ? path.join(dir, "fixture.sqlite") : ":memory:",
     staticDir: path.join(dir, "none"),
     attachmentsDir: path.join(dir, "attachments"),
     incidentRepo: false,
@@ -305,6 +317,139 @@ async function start({ plugins = false, sweep = false, linked = false } = {}) {
 }
 
 describe("AgentBridge and Server failover", () => {
+  const permissions = (["full", "workspace"] as const).flatMap((access) =>
+    [true, false].flatMap((anonymous) => [
+      { access, anonymous, offline: true, mode: "permission", titleOnly: false },
+      { access, anonymous, offline: true, mode: "denied", titleOnly: false },
+      { access, anonymous, offline: false, mode: "denied", titleOnly: false },
+      { access, anonymous, offline: true, mode: "permission", titleOnly: true },
+      { access, anonymous, offline: true, mode: "denied", titleOnly: true },
+      { access, anonymous, offline: false, mode: "denied", titleOnly: true },
+    ]),
+  );
+  it.each([
+    ...["immediate", "completed-denied", "saved"].map((mode) => ({
+      access: "full" as const,
+      anonymous: false,
+      offline: false,
+      mode,
+      titleOnly: true,
+    })),
+    ...permissions,
+  ])(
+    "crash recovery $mode $access offline=$offline anonymous=$anonymous title=$titleOnly",
+    async (scenario) => {
+      const { db, cwd, send, serverUrl, owner } = await start({ persistent: true });
+      const identity = {
+        serverUrl,
+        roomId,
+        token,
+        username: "worker",
+        provider: "opencode",
+        access: scenario.access,
+      };
+      const stateDir = path.join(cwd, "state");
+      const store = new StateStore(stateDir, identity);
+      const run = (restart: boolean) =>
+        promisify(execFile)(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            path.resolve(import.meta.dirname, "../test/failover-crash.mjs"),
+            JSON.stringify({ ...scenario, cwd, identity, restart }),
+          ],
+          { cwd: path.resolve(import.meta.dirname, ".."), timeout: 15_000 },
+        );
+      const first = run(false);
+      const ready = new Promise<void>((resolve) => {
+        let output = "";
+        first.child.stdout!.on("data", (data) => {
+          output += data;
+          if (output.includes("ready\n")) resolve();
+        });
+      });
+      let id: string;
+      let result: string;
+      try {
+        await Promise.race([ready, first]);
+        id = await send("worker", "check once");
+        result = (await first).stdout.split("\n").at(-1)!;
+      } finally {
+        if (first.child.exitCode === null && first.child.signalCode === null) first.child.kill();
+        await first.catch(() => undefined);
+        if (scenario.mode.includes("denied")) await chmod(stateDir, 0o700);
+      }
+      const saved = await store.load();
+      expect(saved?.inflight?.messageIds).toEqual([id]);
+      const protectedOnDisk = !!(
+        saved?.inflight?.pendingTool || saved?.inflight?.irreversibleSideEffect
+      );
+      const { mode, offline, anonymous, titleOnly } = scenario;
+      const denied = mode === "denied" || mode === "completed-denied";
+      const cancelled = offline && denied;
+      await vi.waitFor(() => expect(db.findParticipant(roomId, "worker")?.status).toBe("offline"));
+      const invocation = db.invocationsForMessage(id)[0]!;
+      if (!cancelled || result.startsWith("selected")) {
+        expect((await run(true)).stdout).toBe("protected");
+        expect(db.invocationsForMessage(id)).toMatchObject([{ status: "timed_out" }]);
+      }
+      if (mode === "immediate") expect(result).toBe("exited");
+      else if (mode === "completed-denied") expect(result).toBe("EACCES");
+      else if (mode === "saved") expect(result).toBe("saved");
+      else expect(result).toBe((cancelled ? "cancelled" : "selected") + (denied ? "/EACCES" : ""));
+      expect(protectedOnDisk).toBe(!denied && mode !== "immediate");
+      if (!offline) {
+        if (titleOnly && !anonymous) expect(invocation.pendingSideEffect).toBe(true);
+        else expect(invocation.irreversibleSideEffect).toBe(true);
+      }
+      expect(JSON.stringify([saved, owner.events, db.invocationsForMessage(id)])).not.toMatch(
+        /input-only-marker|irreversibleCommand|pendingTitles|confirmSideEffect/,
+      );
+    },
+    40_000,
+  );
+
+  it.each(["finished", "NO_REPLY"])(
+    "retires a pending title on normal completion (%s)",
+    async (text) => {
+      const { agent, send, db, owner } = await start();
+      const backup = vi.fn(async () => ({ text: "done" }));
+      await agent("backup", "full", backup);
+      let calls = 0;
+      const { store } = await agent("source", "full", async (input) => {
+        if (++calls > 1) throw new AgentUpstreamError("connection dropped", "thread", "network");
+        input.onTrace?.({
+          kind: "tool",
+          tool: "command",
+          id: "title",
+          status: "ok",
+          summary: "Search deploy history",
+          irreversibleCommand: "title",
+          startedAt: new Date().toISOString(),
+        });
+        return { text };
+      });
+      const first = await send("source", "finish the first turn");
+      await owner.next(
+        (e) =>
+          e.type === "invocation.updated" &&
+          e.invocation.messageId === first &&
+          !!e.invocation.pendingSideEffect,
+      );
+      await vi.waitFor(() => expect(db.invocationsForMessage(first)[0]?.status).toBe("completed"));
+      expect(db.invocationsForMessage(first)[0]?.pendingSideEffect).toBeUndefined();
+      expect((await store.load())?.inflight).toBeUndefined();
+      const next = await send("source", "different task");
+      await vi.waitFor(
+        () => expect(db.invocationsForMessage(next).at(-1)?.status).toBe("completed"),
+        { timeout: 4000 },
+      );
+      expect(calls).toBe(4);
+      expect(backup).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     "hive_room_post",
     "hive_message_send",
@@ -812,6 +957,11 @@ describe("AgentBridge and Server failover", () => {
     ],
     ["ACP completed title alone", [completed], true],
     ["ACP completed then write", [completed, { ...lateQuery, rawInput }], true],
+    [
+      "ACP confirmed write survives another title correction",
+      [{ ...completed, toolCallId: "write", rawInput }, completed, lateQuery],
+      true,
+    ],
     ["ACP completed write then query", [{ ...completed, rawInput }, lateQuery], true],
     [
       "ACP query for another id",
@@ -907,6 +1057,7 @@ describe("AgentBridge and Server failover", () => {
           {
             createTransport: () => {
               let emit: (line: string) => void;
+              let replied: (() => void) | undefined;
               return {
                 onLine(listener) {
                   emit = listener;
@@ -918,6 +1069,7 @@ describe("AgentBridge and Server failover", () => {
                   const { id, method, result } = JSON.parse(line);
                   if (id === "permission") {
                     approvals.push(result.outcome);
+                    replied?.();
                     return;
                   }
                   if (id === undefined) return;
@@ -939,6 +1091,9 @@ describe("AgentBridge and Server failover", () => {
                           params: { sessionId, update: { toolCallId: "tc", ...data } },
                         }),
                       );
+                    const answered = command.some((event) => "permission" in event)
+                      ? new Promise<void>((resolve) => (replied = resolve))
+                      : Promise.resolve();
                     for (const event of command) {
                       if ("permission" in event)
                         emit(
@@ -957,8 +1112,8 @@ describe("AgentBridge and Server failover", () => {
                         );
                       else update(event);
                     }
-                    // 包括异步审批，先让许可应答发出，再模拟上游断线。
-                    queueMicrotask(() => {
+                    // 等真实许可应答（包括异步审批和落盘），不以排队写入当作成功。
+                    void answered.then(() => {
                       blockedAtDisconnect.push(blocked);
                       emit(
                         JSON.stringify({
@@ -1008,7 +1163,7 @@ describe("AgentBridge and Server failover", () => {
       expect(requestApproval).toHaveBeenCalledTimes(ask ? attempts : 0);
       if (typeof command !== "string" && command.some((event) => "permission" in event)) {
         const expected =
-          mode === "cancel"
+          mode === "cancel" || mode === "foreign"
             ? { outcome: "cancelled" }
             : { outcome: "selected", optionId: mode === "decline" ? "no" : "yes" };
         expect(approvals).toEqual(Array(attempts).fill(expected));
@@ -1026,8 +1181,28 @@ describe("AgentBridge and Server failover", () => {
         db.getRecentMessages(roomId, 20),
       ])
         expect(JSON.stringify(records)).not.toMatch(
-          /input-only-marker|irreversibleCommand|onIrreversibleSideEffect/,
+          /input-only-marker|irreversibleCommand|onIrreversibleSideEffect|confirmSideEffect|pendingTitles/,
         );
+      if (
+        [
+          "ACP completed then query",
+          "ACP completed then query permission",
+          "ACP two titles two queries",
+          "ACP confirmed write survives another title correction",
+        ].includes(_scenario)
+      ) {
+        const flags = sent.mock.calls
+          .map(([data]) => JSON.parse(String(data)))
+          .filter(
+            (e) =>
+              e.type === "invocation.report" &&
+              e.messageId === id &&
+              e.pendingSideEffect !== undefined,
+          )
+          .map((e) => e.pendingSideEffect);
+        expect(flags).toEqual(Array.from({ length: attempts }, () => [true, false]).flat());
+        expect(db.invocationsForMessage(id)[0]?.pendingSideEffect).toBeUndefined();
+      }
       if (write)
         expect(db.invocationsForMessage(id)).toMatchObject([
           { irreversibleSideEffect: true, status: "timed_out" },

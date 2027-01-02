@@ -220,6 +220,46 @@ async function setup(sweep = false, pid?: number) {
 }
 
 describe("automatic failover over WebSocket", () => {
+  it.each(["pending", "corrected", "permanent", "completed"])(
+    "persists %s side effects before acknowledging the exact attempt",
+    async (mode) => {
+      const { db, agent, owner, task, outcome } = await setup();
+      const worker = await agent("worker", "codex");
+      const backup = await agent("backup", "claude");
+      const { id, messageId } = await task(worker, "worker");
+      const running = { type: "invocation.report", status: "running", attempt: 1, messageId };
+      const sideEffectId = randomUUID();
+      worker.send({ ...running, pendingSideEffect: true, sideEffectId });
+      const receipt = await worker.next((e) => e.type === "invocation.report-ack");
+      expect(receipt).toEqual({
+        type: "invocation.report-ack",
+        attempt: 1,
+        messageId,
+        sideEffectId,
+      });
+      expect(db.getInvocation(id)?.pendingSideEffect).toBe(true);
+      expect(db.getInvocation(id)?.irreversibleSideEffect).toBeUndefined();
+      worker.send({ ...running, attempt: 2, pendingSideEffect: false, sideEffectId: randomUUID() });
+      worker.send({ ...running, sideEffectId: randomUUID() });
+      if (mode === "permanent") worker.send({ ...running, irreversibleSideEffect: true });
+      if (mode === "corrected" || mode === "permanent")
+        worker.send({ ...running, irreversibleSideEffect: false, pendingSideEffect: false });
+      await outcome(
+        worker,
+        messageId,
+        mode === "completed" ? { status: "completed" } : { status: "uncertain", settled: true },
+      );
+      const result = db.getInvocation(id)!;
+      expect(!!result.pendingSideEffect).toBe(mode === "pending");
+      expect(!!result.irreversibleSideEffect).toBe(mode === "permanent");
+      expect(!!result.failoverTo).toBe(mode === "corrected");
+      if (mode === "corrected") expect((await nextTask(backup)).message.id).toBe(messageId);
+      expect(owner.events.some((e) => e.type === "invocation.report-ack")).toBe(false);
+      expect(worker.events.some((e) => e.type === "invocation.report-ack" && e.sideEffectId)).toBe(
+        false,
+      );
+    },
+  );
   it("ordinary agent → lead → different provider; deduplicates reports and stops at two", async () => {
     const { db, agent, owner, task, outcome, connect } = await setup();
     const worker = await agent("worker", "codex");
@@ -746,6 +786,28 @@ function fixture(file = ":memory:") {
 }
 
 describe("durable handoff claims", () => {
+  it("keeps pending effects across SQLite reopen, stale cleanup and a new failover claimant", () => {
+    const folder = mkdtempSync(join(tmpdir(), "hive-pending-"));
+    closers.push(() => rmSync(folder, { recursive: true, force: true }));
+    const file = join(folder, "test.sqlite");
+    const { db, services, roomId, fail, add } = fixture(file);
+    add("idle");
+    const old = fail();
+    db.updateInvocation(old.id, { pendingSideEffect: true });
+    const later = fail();
+    db.updateInvocation(later.id, { status: "completed" });
+    const reopened = new HiveDatabase(file);
+    closers.push(() => reopened.close());
+    const pending = reopened.getInvocation(old.id)!;
+    expect(pending.pendingSideEffect).toBe(true);
+    expect(pending.irreversibleSideEffect).toBeUndefined();
+    expect(reopened.supersedeStaleInvocations(roomId)).toEqual([]);
+    expect(new AgentFailover(reopened, services).claim(old, [])).toBeUndefined();
+    expect(
+      reopened.updateInvocation(old.id, { attempts: 2, status: "queued" }).pendingSideEffect,
+    ).toBeUndefined();
+  });
+
   it("commits the invocation, resolution and notice atomically for two database connections with the same failure", () => {
     const folder = mkdtempSync(join(tmpdir(), "hive-failover-"));
     closers.push(() => rmSync(folder, { recursive: true, force: true }));
@@ -791,6 +853,7 @@ describe("durable handoff claims", () => {
     "obsolete attempt",
     "deleted",
     "side effect",
+    "pending side effect",
     "still running",
   ] as const)("leaves %s alone even when candidates are online", (action) => {
     const { db, roomId, source, owner, guests, fail, add, failover, agents } = fixture();
@@ -815,6 +878,8 @@ describe("durable handoff claims", () => {
     if (action === "obsolete attempt") event = { ...event, attempts: 2 };
     if (action === "deleted") db.deleteMessage(owner, event.messageId);
     if (action === "side effect") db.updateInvocation(event.id, { irreversibleSideEffect: true });
+    if (action === "pending side effect")
+      db.updateInvocation(event.id, { pendingSideEffect: true });
     if (action === "still running") {
       agents[0]!.pid = 123;
       db.setParticipantStatus(source.id, "offline");

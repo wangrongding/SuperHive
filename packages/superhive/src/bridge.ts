@@ -269,6 +269,8 @@ type ActiveBatch = {
   /** 这一轮做过的可能有改动的步骤：出错后接着做时交给下一轮 */
   steps: Map<string | symbol, ExecutionStep>;
   pendingTools: Set<string>;
+  /** 仅本机保留调用编号，服务端只需要知道是否仍有未核实的标题。 */
+  pendingTitles: Set<string>;
   /** 这一轮调用过任何工具（只读的也算）：会话失效时不自动重跑 */
   toolUsed?: boolean;
   /** Bridge 开始处理这一轮的时间（选任务目录、拼提示之前），本轮计时都从这里算 */
@@ -1526,6 +1528,7 @@ export class AgentBridge {
       if (
         this.handoffSessions.has(messageId) &&
         !invocation?.failover &&
+        !invocation?.pendingSideEffect &&
         !invocation?.irreversibleSideEffect
       ) {
         this.rememberProcessed(messageId);
@@ -1538,7 +1541,7 @@ export class AgentBridge {
         continue;
       }
       if (
-        invocation?.irreversibleSideEffect &&
+        (invocation?.irreversibleSideEffect || invocation?.pendingSideEffect) &&
         !resolved &&
         (status === "running" || status === "timed_out" || status === "queued")
       ) {
@@ -1546,7 +1549,7 @@ export class AgentBridge {
         this.room.report({
           messageId,
           status: "uncertain",
-          irreversibleSideEffect: true,
+          ...(invocation.irreversibleSideEffect ? { irreversibleSideEffect: true } : {}),
           ...said(bridgeText("bridge.uncertain", { reason: bridgeText("bridge.externalCheck") })),
         });
         continue;
@@ -2511,6 +2514,8 @@ export class AgentBridge {
       this.room.report({
         messageId: message.id,
         status: "running",
+        ...(active.irreversibleSideEffect ? { irreversibleSideEffect: true } : {}),
+        ...(active.pendingTitles.size ? { pendingSideEffect: true } : {}),
         ...said(bridgeText("bridge.steered", { seq: host.seq })),
       });
       this.syncTyping();
@@ -2867,6 +2872,7 @@ export class AgentBridge {
       executionId,
       steps: mutatingSteps,
       pendingTools: new Set(),
+      pendingTitles: new Set(),
       ...(prior ? { toolUsed: true, mutated: Boolean(prior.mutated) } : {}),
       messages: [...messages],
       controller: new AbortController(),
@@ -3369,12 +3375,49 @@ export class AgentBridge {
             this.room.reportHiveTools(status, clean);
           },
           onIrreversibleSideEffect: () => {
-            if (slot.active === active && !active.controller.signal.aborted)
+            if (slot.active === active && active.turn === turn && !active.controller.signal.aborted)
               this.noteSideEffect(active, true);
+          },
+          confirmSideEffect: async (pendingTitleId) => {
+            // traceTool 已同步登记。必须等包含本次保护的快照写完，不能用更早的写入代替。
+            const signal = active.controller.signal;
+            const protectedTurn = () =>
+              slot.active === active &&
+              active.turn === turn &&
+              active.accepting &&
+              !signal.aborted &&
+              this.getInflight(scope) === currentInflight &&
+              (currentInflight.irreversibleSideEffect ||
+                (pendingTitleId !== undefined &&
+                  active.pendingTitles.has(pendingTitleId) &&
+                  currentInflight.pendingTool === true));
+            if (!protectedTurn()) return false;
+            try {
+              await this.saveState();
+            } catch {
+              if (!protectedTurn()) return false;
+              // 文件系统不可用时，同批每条消息都必须有当前轮的 SQLite 写入回执。
+              const protection = currentInflight.irreversibleSideEffect
+                ? ({ irreversibleSideEffect: true } as const)
+                : ({ pendingSideEffect: true } as const);
+              const receipts = await Promise.all(
+                active.messages.map(({ id }) =>
+                  this.room.confirmSideEffect(
+                    id,
+                    currentInflight.attempts?.[id] ?? 1,
+                    protection,
+                    signal,
+                  ),
+                ),
+              );
+              if (!receipts.every(Boolean)) return false;
+            }
+            return protectedTurn();
           },
           onTrace: (step) => {
             turn.firstOutputAt ??= Date.now();
-            if (slot.active !== active || active.controller.signal.aborted) return;
+            if (slot.active !== active || active.turn !== turn || active.controller.signal.aborted)
+              return;
             const clean = sanitizeTraceStep(step);
             const inflight = this.getInflight(scope);
             let changed = false;
@@ -3387,15 +3430,29 @@ export class AgentBridge {
             // pendingTools 中，断线或崩溃时不可重放，同一调用补报只读实参后才能解除。
             const pendingTitle = step.irreversibleCommand === "title";
             if (step.kind === "tool") {
+              const wasPending = active.pendingTitles.size > 0;
+              if (pendingTitle) active.pendingTitles.add(step.id);
+              else if (
+                step.irreversibleCommand === false ||
+                step.tool === "read" ||
+                step.tool === "search"
+              )
+                active.pendingTitles.delete(step.id);
+              const pendingSideEffect = active.pendingTitles.size > 0;
               if (done && !pendingTitle) active.pendingTools.delete(step.id);
               else active.pendingTools.add(step.id);
-              const pending = active.pendingTools.size > 0;
+              const pending = pendingSideEffect || active.pendingTools.size > 0;
               if (
                 inflight?.executionId === executionId &&
                 Boolean(inflight.pendingTool) !== pending
               ) {
                 if (pending) inflight.pendingTool = true;
                 else delete inflight.pendingTool;
+                changed = true;
+              }
+              if (wasPending !== pendingSideEffect) {
+                // 不能等执行过程合批。此后即使直接退出且本机不可写，快照也能阻止重放。
+                this.reportAll(active.messages, { status: "running", pendingSideEffect });
                 changed = true;
               }
             }
@@ -4281,6 +4338,7 @@ export class AgentBridge {
     if (
       !isCancelled(error, active.controller.signal) &&
       (active.irreversibleSideEffect ||
+        active.pendingTitles.size > 0 ||
         active.pendingTools.size > 0 ||
         steps.some((step) => step.irreversible && !step.done))
     ) {

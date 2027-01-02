@@ -291,7 +291,7 @@ describe("AcpResponder", () => {
     ["access denied", "no", false],
     ["cancelled", undefined, false],
     ["no allow option", undefined, false],
-    ["other session", "yes", false],
+    ["other session", undefined, false],
   ] as const)(
     "tracks only selected permissions for the active call (%s)",
     async (scenario, choice, write) => {
@@ -319,8 +319,8 @@ describe("AcpResponder", () => {
                 },
               },
             });
-            // 等异步审批的应答，再让另一个调用与本次调用交错结束。
-            queueMicrotask(() => {
+            // 先等审批和写前确认，再让另一个调用与本次调用交错结束。
+            setImmediate(() => {
               for (const toolCallId of ["two", "one"]) {
                 agent.update(sessionId, {
                   sessionUpdate: "tool_call",
@@ -351,13 +351,16 @@ describe("AcpResponder", () => {
       );
       const steps: TraceStep[] = [];
       const approval = vi.fn(async () => scenario === "approved");
+      const confirm = vi.fn(async () => true);
       await responder.reply({
         instructions: "r",
         prompt: "p",
         requestApproval: approval,
+        confirmSideEffect: confirm,
         onTrace: (step) => steps.push(step),
       });
       expect(approval).toHaveBeenCalledTimes(ask ? 1 : 0);
+      expect(confirm).toHaveBeenCalledTimes(write ? 1 : 0);
       expect(agents[0]!.responseTo("request")?.result.outcome).toEqual(
         choice ? { outcome: "selected", optionId: choice } : { outcome: "cancelled" },
       );
@@ -369,6 +372,69 @@ describe("AcpResponder", () => {
       expect(
         JSON.stringify([steps.map(sanitizeTraceStep), approval.mock.calls, agents[0]!.sent]),
       ).not.toMatch(/private-body|irreversibleCommand/);
+      await responder.close();
+    },
+  );
+
+  it.each(["saved", "failed", "threw", "absent", "cancelled", "settled", "read"] as const)(
+    "waits for a current write receipt but never delays a query (%s)",
+    async (mode) => {
+      const { responder, agents } = setup(defaultHandlers({ "session/prompt": () => {} }), {
+        access: "full",
+      });
+      const controller = new AbortController();
+      let release!: (ok: boolean) => void;
+      const receipt = new Promise<boolean>((resolve) => (release = resolve));
+      const confirm = vi.fn(async () => {
+        if (mode === "threw") throw new Error("unwritable");
+        return receipt;
+      });
+      const reply = responder.reply({
+        prompt: "test",
+        instructions: "r",
+        signal: controller.signal,
+        ...(mode !== "absent" ? { confirmSideEffect: confirm } : {}),
+      });
+      await flush();
+      const agent = agents[0]!;
+      const prompt = agent.request("session/prompt")!;
+      const sessionId = prompt.params.sessionId;
+      agent.emit({
+        id: "gate",
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          options: [{ kind: "allow_once", optionId: "yes" }],
+          toolCall: {
+            kind: "execute",
+            title: "Search deploy history",
+            rawInput: { command: mode === "read" ? "gh pr list" : "gh pr comment 4 -b fixture" },
+          },
+        },
+      });
+      if (mode === "read") {
+        expect(confirm).not.toHaveBeenCalled();
+        expect(agent.responseTo("gate")?.result.outcome.optionId).toBe("yes");
+      } else if (mode !== "absent") {
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(agent.responseTo("gate")).toBeUndefined();
+      }
+      const finish = () => {
+        agent.update(sessionId, text("done"));
+        agent.emit({ id: prompt.id, result: { stopReason: "end_turn" } });
+      };
+      if (mode === "cancelled") controller.abort();
+      if (mode === "settled") finish();
+      release(mode !== "failed");
+      await flush();
+      expect(agent.responseTo("gate")?.result.outcome).toEqual(
+        mode === "read" || mode === "saved"
+          ? { outcome: "selected", optionId: "yes" }
+          : { outcome: "cancelled" },
+      );
+      if (mode !== "settled") finish();
+      if (mode === "cancelled") await expect(reply).rejects.toThrow();
+      else await reply;
       await responder.close();
     },
   );

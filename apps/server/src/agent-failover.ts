@@ -274,6 +274,7 @@ export class AgentFailover {
           current.resolution ||
           current.failoverTo ||
           current.irreversibleSideEffect ||
+          current.pendingSideEffect ||
           current.replyMessageId ||
           current.questionMessageId ||
           database.questionStopped(current) ||

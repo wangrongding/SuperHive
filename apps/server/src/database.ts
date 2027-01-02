@@ -264,6 +264,7 @@ type RoomRow = {
 
 type InvocationRow = {
   irreversible_side_effect?: number | null;
+  pending_side_effect?: number | null;
   failover_to?: string | null;
   session_id?: string | null;
   id: string;
@@ -386,6 +387,7 @@ export const CONTINUATION_READY_STATUSES: readonly InvocationStatus[] = [
 
 export type InvocationPatch = {
   irreversibleSideEffect?: true;
+  pendingSideEffect?: boolean;
   gitHead?: string | null;
   continuation?: "pending";
   status?: InvocationStatus;
@@ -734,6 +736,7 @@ function mapInvocation(row: InvocationRow): Invocation {
   return {
     ...(runtime ? { runtime } : {}),
     ...(row.irreversible_side_effect ? { irreversibleSideEffect: true } : {}),
+    ...(row.pending_side_effect ? { pendingSideEffect: true } : {}),
     ...(row.failover_to ? { failoverTo: row.failover_to } : {}),
     ...(usage ? { usage } : {}),
     id: row.id,
@@ -1349,6 +1352,8 @@ export class HiveDatabase {
     }
     if (!invocationColumns.some((column) => column.name === "irreversible_side_effect"))
       this.db.exec("ALTER TABLE invocations ADD COLUMN irreversible_side_effect INTEGER");
+    if (!invocationColumns.some((column) => column.name === "pending_side_effect"))
+      this.db.exec("ALTER TABLE invocations ADD COLUMN pending_side_effect INTEGER");
     // 转交后原调用不可重开。即使另一连接已经读过旧状态，迟到的结果也不能把它改回失败或执行中。
     if (!invocationColumns.some((column) => column.name === "failover_to"))
       this.db.exec("ALTER TABLE invocations ADD COLUMN failover_to TEXT");
@@ -3774,6 +3779,7 @@ export class HiveDatabase {
     const columns: Record<Exclude<keyof InvocationPatch, "failure">, string> = {
       status: "status",
       irreversibleSideEffect: "irreversible_side_effect",
+      pendingSideEffect: "pending_side_effect",
       blockReason: "block_reason",
       detail: "detail",
       progress: "progress",
@@ -3790,6 +3796,9 @@ export class HiveDatabase {
     };
     const assignments: string[] = ["updated_at = ?"];
     const values: unknown[] = [new Date().toISOString()];
+    // 已正常交付或人明确开启新轮，旧轮的标题不再待确认。失败和超时必须留给人核对。
+    if (patch.status === "completed" || patch.attempts !== undefined)
+      assignments.push("pending_side_effect = NULL");
     // 停止一条消息时，合批里的其他消息可能仍在执行。stopDeferred 和随后的心跳
     // 会恢复 running，不能再把提问挂回这条消息，或让迟到的旧键转给同批的其他人。
     if (
@@ -3829,9 +3838,11 @@ export class HiveDatabase {
       values.push(
         key === "irreversibleSideEffect"
           ? 1
-          : key === "runtime" && patch.runtime
-            ? JSON.stringify(patch.runtime)
-            : patch[key],
+          : key === "pendingSideEffect"
+            ? Number(patch[key])
+            : key === "runtime" && patch.runtime
+              ? JSON.stringify(patch.runtime)
+              : patch[key],
       );
     }
     this.db
@@ -4158,6 +4169,7 @@ export class HiveDatabase {
              AND d.status = 'completed' AND d.created_at > c.created_at) AS later_completed
          FROM invocations c
          WHERE c.resolved_at IS NULL AND COALESCE(c.irreversible_side_effect, 0) = 0
+           AND COALESCE(c.pending_side_effect, 0) = 0
            AND (? IS NULL OR c.room_id = ?)
            AND (c.status IN ('failed', 'timed_out')
              OR (c.status = 'blocked' AND COALESCE(c.block_reason, '') <> 'guest_approval'))
@@ -4173,7 +4185,8 @@ export class HiveDatabase {
     const now = new Date().toISOString();
     const statement = this.db.prepare(
       `UPDATE invocations SET resolution_kind = 'superseded', resolved_at = ?, resolution_note = ?,
-         resolution_note_text = ? WHERE id = ? AND resolved_at IS NULL AND COALESCE(irreversible_side_effect, 0) = 0`,
+         resolution_note_text = ? WHERE id = ? AND resolved_at IS NULL AND COALESCE(irreversible_side_effect, 0) = 0
+         AND COALESCE(pending_side_effect, 0) = 0`,
     );
     this.db.transaction(() => {
       for (const row of rows) {

@@ -74,7 +74,10 @@ describe("Kimi Code ACP profile", () => {
       { command: "kimi", cwd: "/workspace", hive, access: "read-only" },
       { createTransport },
     );
-    await responder.reply({ instructions: "rules", prompt: "hi" });
+    // 发送消息属于可能对外写入的操作，实际 Bridge 在许可前先确认保护已保存。
+    const confirmSideEffect = vi.fn(async () => true);
+    await responder.reply({ instructions: "rules", prompt: "hi", confirmSideEffect });
+    expect(confirmSideEffect).toHaveBeenCalledExactlyOnceWith("0:c1");
     expect(createTransport.mock.calls[0]!.slice(0, 2)).toEqual(["kimi", ["acp"]]);
     // 不让它启动时套用下好的更新、换掉自己（rd-claude #12476）
     expect(
