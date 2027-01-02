@@ -1,4 +1,4 @@
-import { serverText } from "@superhive/protocol";
+import { MENTIONABLE_NAME_PATTERN, serverText } from "@superhive/protocol";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Invite } from "@superhive/protocol";
@@ -713,6 +713,9 @@ export class AccessStore {
           invite: this.getInvite(row.id)!,
           joined: "added" as const,
         };
+      }
+      if (!MENTIONABLE_NAME_PATTERN.test(username)) {
+        throw new HiveError("INVALID_NAME", serverText("error.name.format"));
       }
       if (isNameTaken(row.room_id, username)) {
         throw new HiveError("USERNAME_TAKEN", serverText("error.name.takenInRoom"));

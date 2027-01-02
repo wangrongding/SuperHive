@@ -10,10 +10,27 @@
  */
 export function maskMarkdownCode(content: string): string {
   const blank = (text: string) => text.replace(/[^\n]/g, " ");
-  const fenced = content.replace(
-    /^([ \t]{0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\2[`~]*[ \t]*$|(?![\s\S]))/gm,
-    blank,
-  );
+  let fence: { char: string; length: number } | null = null;
+  const fenced = content
+    .split("\n")
+    .map((rawLine) => {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (fence) {
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+          fence = null;
+        }
+        return " ".repeat(rawLine.length);
+      }
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      // CommonMark §4.5：反引号围栏的信息串不能含反引号（避免把单行 ```code``` 当成围栏开头）
+      if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
+        fence = { char: open[1]![0]!, length: open[1]!.length };
+        return " ".repeat(rawLine.length);
+      }
+      return rawLine;
+    })
+    .join("\n");
   return fenced.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, blank);
 }
 

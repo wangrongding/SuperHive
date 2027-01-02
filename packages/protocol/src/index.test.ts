@@ -403,6 +403,29 @@ describe("parseMentions 跳过代码", () => {
     expect(parseMentions("未闭合的 ` 反引号 @carol")).toEqual(["carol"]);
     expect(parseMentions("邮件 me@example.com 与中文后直接@小明")).toEqual(["小明"]);
   });
+
+  it("围栏代码块按 CommonMark 逐行记录符号与长度，混合围栏不提前闭合、信息串提及不误唤醒", () => {
+    // 混合符号行 ```~ / ~~~` 不能提前闭合围栏
+    expect(parseMentions("```console\n```~\n@codex.\n```")).toEqual([]);
+    expect(parseMentions("```console\n```~\n@codex.\n```\n@bob.")).toEqual(["bob"]);
+    expect(parseMentions("~~~console\n~~~`\n@codex.\n~~~")).toEqual([]);
+    expect(parseMentions("~~~console\n~~~`\n@codex.\n~~~\n@bob.")).toEqual(["bob"]);
+    // 更长开启围栏不能被短围栏闭合，可被更长同符号围栏闭合
+    expect(parseMentions("````md\n```ts\n@codex.\n```\n````\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("```md\n@codex.\n````\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("```md\n    ```\n@codex.\n```")).toEqual([]);
+    expect(parseMentions("```md\n``` trailing\n@codex.\n```")).toEqual([]);
+    // 单行围栏起始信息串里的 @ 不误唤醒；含反引号的同行 ```code``` 仍按行内代码遮罩
+    expect(parseMentions("```@codex.")).toEqual([]);
+    expect(parseMentions("```console @codex.")).toEqual([]);
+    expect(parseMentions("~~~ @codex.")).toEqual([]);
+    expect(parseMentions("~~~ @codex. ~~~")).toEqual([]);
+    expect(parseMentions("```@codex.``` @bob.")).toEqual(["bob"]);
+    // CRLF 换行下围栏遮罩与位置偏移保持等长
+    const crlf = "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.";
+    expect(maskNonMentionText(crlf)).toHaveLength(crlf.length);
+    expect(parseMentions(crlf)).toEqual(["bob"]);
+  });
 });
 
 describe("parseMentions 跳过引号和引用行", () => {

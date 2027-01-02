@@ -657,6 +657,14 @@ describe("isMentioned 跳过引号和引用行", () => {
       "`「` @rd `」` ```\n「@x\n```\n@y」 a@b.com",
       `can you check this, @codex. @claude... @gpt-5.5. @gpt-5.5... @. @... @${u32}. @${u31}.. @${u31}.x 请@小明。`,
       "@worker. Please review, Thanks @worker.. and @worker hi",
+      "```console\n```~\n@codex.\n```",
+      "```console\n```~\n@codex.\n```\n@bob.",
+      "~~~console\n~~~`\n@codex.\n~~~\n@bob.",
+      "````md\n```ts\n@codex.\n```\n````\n@bob",
+      "```@codex.",
+      "~~~ @codex.",
+      "```@codex.``` @bob.",
+      "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
       undefined,
@@ -691,7 +699,22 @@ describe("isMentioned 跳过引号和引用行", () => {
     const u31 = "a".repeat(31);
     const u32 = "b".repeat(32);
     const u33 = "c".repeat(33);
-    const prefixes = ["", " ", "中文", "(", "a", "user", "「", "`", "> "];
+    const prefixes = [
+      "",
+      " ",
+      "中文",
+      "(",
+      "a",
+      "user",
+      "「",
+      "`",
+      "> ",
+      "```console\n```~\n",
+      "~~~console\n~~~`\n",
+      "````md\n```ts\n",
+      "```",
+      "~~~ ",
+    ];
     const cores = [
       "codex",
       "gpt-5",

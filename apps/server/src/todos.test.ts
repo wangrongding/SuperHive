@@ -551,7 +551,6 @@ describe("room to-dos", () => {
   it("keeps explicit to-do handoff queued for an offline trailing-dot agent instead of letting the lead agent take over", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-todos-offline-dot-"));
     const filename = path.join(dir, "hive.sqlite");
-    let now = Date.parse("2027-01-02T10:00:00.000Z");
     try {
       const seed = new HiveDatabase(filename);
       const legacyDot = seed.upsertParticipant({
@@ -559,6 +558,12 @@ describe("room to-dos", () => {
         username: "worker.",
         type: "agent",
       });
+      // 真实回拨 last_seen_at 到 160 秒前（对齐 app.ts awayAgent 的 Date.now() 判定）
+      const staleSeenAt = new Date(Date.now() - 160_000).toISOString();
+      seed
+        .connection()
+        .prepare("UPDATE participants SET status = 'offline', last_seen_at = ? WHERE id = ?")
+        .run(staleSeenAt, legacyDot.id);
       seed.upsertParticipant({ roomId: "general", username: "lead", type: "agent" });
       seed.updateRoom("general", { leadAgent: "lead", leadMode: "manual" });
       seed.close();
@@ -568,7 +573,6 @@ describe("room to-dos", () => {
         token: "test-token",
         staticDir: "/not-present",
         sandbox: true,
-        now: () => now,
       });
       await app.listen({ host: "127.0.0.1", port: 0 });
       close = () => app.close();
@@ -589,8 +593,6 @@ describe("room to-dos", () => {
       };
       await connect("owner", "human");
       const lead = await connect("lead", "agent");
-      // worker. 已经离线超过 160 秒（超过 awayAgent 阈值）
-      now += 160_000;
 
       const created = await app.inject({
         method: "POST",
@@ -628,6 +630,7 @@ describe("room to-dos", () => {
         agentId: string;
         agentName: string;
         status: string;
+        lead?: boolean;
       }>;
       const forTodo = invocations.filter((inv) => inv.messageId === payload.message.id);
       expect(forTodo).toHaveLength(1);
@@ -635,6 +638,7 @@ describe("room to-dos", () => {
         agentId: legacyDot.id,
         agentName: "worker.",
         status: "queued",
+        lead: false,
       });
     } finally {
       await close?.();

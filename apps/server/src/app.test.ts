@@ -6412,7 +6412,16 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     const plannerMcp = mcpClient(port, "planner");
     await plannerMcp.connect();
     try {
-      const tasks = ["> quoted @codex.", "~~~\n@codex.\n~~~", "```\n@codex."];
+      const tasks = [
+        "> quoted @codex.",
+        "~~~\n@codex.\n~~~",
+        "```\n@codex.",
+        "```console\n```~\n@codex.\n```",
+        "~~~console\n~~~`\n@codex.\n~~~",
+        "````md\n```ts\n@codex.\n```\n````",
+        "```@codex.",
+        "~~~ @codex.",
+      ];
       for (const [index, task] of tasks.entries()) {
         const res = await plannerMcp.client.callTool({
           name: "hive_invoke",
@@ -6439,29 +6448,45 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       headers: { Authorization: "Bearer test-token" },
     });
     const allInvocations = (invRes.json() as { invocations: Invocation[] }).invocations;
-    expect(allInvocations.filter((inv) => inv.agentName === "target")).toHaveLength(3);
+    expect(allInvocations.filter((inv) => inv.agentName === "target")).toHaveLength(8);
     expect(allInvocations.some((inv) => inv.agentName === "codex")).toBe(false);
     void codex;
   });
 
-  it("到期历史带点访客 Guest. 凭有效新邀请复用旧 token 必须被 400 拒绝，活跃历史访客加第二房仍允许复用", async () => {
+  it("到期历史带点访客 Guest. 凭有效新邀请复用旧 token 必须被 400 拒绝，跨到期 1ms 单次取时绝不新建尾点身份", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-expired-dot-guest-"));
     const dbPath = path.join(dir, "hive.sqlite");
-    let now = Date.parse("2027-01-02T10:00:00.000Z");
+    const startMs = Date.parse("2027-01-02T10:00:00.000Z");
+    const expiresAtMs = startMs + 10 * 60_000;
+    let now = startMs;
+    let clockStep = 0;
     try {
-      // 基线建库并写入一个带有效期的历史 Guest. 访客身份与活跃房间授权
+      // 基线建库并模拟升级前遗留的带有效期历史 Guest. 访客身份
       const { AccessStore } = await import("./access-store.js");
       const seed = new HiveDatabase(dbPath);
       seed.createRoom({ id: "second", name: "Second" });
+      seed.createRoom({ id: "third", name: "Third" });
       const access = new AccessStore(seed.connection());
       const oldInvite = access.createInvite({
         roomId: "general",
-        expiresAt: new Date(now + 10 * 60_000).toISOString(),
+        expiresAt: new Date(expiresAtMs).toISOString(),
         allowAgents: false,
         showTrace: false,
         showFiles: false,
       });
-      const redeemed = access.redeemInvite(oldInvite.token, "Guest.", now, () => false);
+      // 新版直接兑换新建尾点名本身必须被 AccessStore 拒绝
+      expect(() => access.redeemInvite(oldInvite.token, "New.", startMs, () => false)).toThrowError(
+        /INVALID_NAME|句点|字母/,
+      );
+      const redeemed = access.redeemInvite(oldInvite.token, "Guest", startMs, () => false);
+      seed
+        .connection()
+        .prepare("UPDATE guest_identities SET username = 'Guest.' WHERE id = ?")
+        .run(redeemed.session.identityId);
+      seed
+        .connection()
+        .prepare("UPDATE access_sessions SET username = 'Guest.' WHERE id = ?")
+        .run(redeemed.session.id);
       seed.close();
 
       const app = await buildApp({
@@ -6469,11 +6494,15 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
         token: "test-token",
         staticDir: "/not-present",
         sandbox: true,
-        now: () => now,
+        now: () => {
+          const current = now;
+          if (clockStep > 0) now += clockStep;
+          return current;
+        },
       });
       closeApp = () => app.close();
 
-      // 1. 访客仍在有效期内：用原 token 兑换第二房邀请 -> 200 复用原身份
+      // 1. 模拟单次请求内时钟从到期前 1ms 步进到到期：整条兑换链路共用首次采样，沿用原身份而不新建第二份 Guest.
       const secondInviteRes = await app.inject({
         method: "POST",
         url: "/api/rooms/second/invites",
@@ -6482,7 +6511,9 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       });
       expect(secondInviteRes.statusCode).toBe(201);
       const { token: secondInviteToken } = secondInviteRes.json() as { token: string };
-      const addRoomRes = await app.inject({
+      now = expiresAtMs - 1;
+      clockStep = 1;
+      const boundaryRes = await app.inject({
         method: "POST",
         url: "/api/invites/redeem",
         payload: {
@@ -6491,14 +6522,26 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
           currentToken: redeemed.token,
         },
       });
-      expect(addRoomRes.statusCode).toBe(200);
-      expect((addRoomRes.json() as { token: string; username: string }).token).toBe(redeemed.token);
+      clockStep = 0;
+      expect(boundaryRes.statusCode).toBe(200);
+      expect((boundaryRes.json() as { token: string }).token).toBe(redeemed.token);
+
+      // 确认库里始终只有 1 份 Guest. 身份，没有新建第二份尾点身份
+      const checkDb = new HiveDatabase(dbPath);
+      const identityCount = (
+        checkDb
+          .connection()
+          .prepare("SELECT COUNT(*) AS count FROM guest_identities WHERE username = 'Guest.'")
+          .get() as { count: number }
+      ).count;
+      checkDb.close();
+      expect(identityCount).toBe(1);
 
       // 2. 推进时间让 Guest. 所有授权均过期后再凭有效新邀请兑换 -> 必须 400 INVALID_NAME，不能新建 Guest.
-      now += 2 * 60 * 60_000;
+      now = expiresAtMs + 2 * 60 * 60_000;
       const freshInviteRes = await app.inject({
         method: "POST",
-        url: "/api/rooms/general/invites",
+        url: "/api/rooms/third/invites",
         headers: { Authorization: "Bearer test-token" },
         payload: { expiresInMinutes: 60 },
       });

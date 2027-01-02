@@ -10597,7 +10597,7 @@ async function configureApp(
    * 批准附近的人申请加入时一次选了好几个房间：链接里的那个房间进去以后，其余的也加到他的身份上，
    * 期限、能不能带 Agent 和链接一样。房间这期间被删、归档了，或者名字被别人占了的，只是这个房间不加
    */
-  function addInvitedRooms(session: AccessSession, invite: Invite): void {
+  function addInvitedRooms(session: AccessSession, invite: Invite, now = clock()): void {
     for (const roomId of invite.alsoRoomIds ?? []) {
       const room = database.getRoom(roomId);
       if (!room || room.archivedAt || roomId === session.roomId) continue;
@@ -10612,7 +10612,7 @@ async function configureApp(
             showFiles: invite.showFiles === true,
             allowInvite: invite.allowInvite === true,
           },
-          clock(),
+          now,
           isNameTaken,
         );
         guestRoomAdded(added);
@@ -10627,10 +10627,12 @@ async function configureApp(
     const body = redeemInviteRequestSchema.safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    // 整条兑换链路共用同一次采样时间，防止校验放行后 1ms 跨越到期边界而误建新尾点身份
+    const now = clock();
     const keepingLegacyName =
       Boolean(body.data.currentToken) &&
       (() => {
-        const current = access.resolveToken(body.data.currentToken!, clock());
+        const current = access.resolveToken(body.data.currentToken!, now);
         return (
           current?.kind === "human" &&
           Boolean(current.identity) &&
@@ -10651,14 +10653,14 @@ async function configureApp(
       const { session, token, joined, invite } = access.redeemInvite(
         body.data.token,
         body.data.username,
-        clock(),
+        now,
         isNameTaken,
         body.data.currentToken,
       );
       // 已经是访客的人多了一个房间：开着的页面侧栏跟着加上
       if (joined === "added") guestRoomAdded(session);
-      if (joined !== "already") addInvitedRooms(session, invite);
-      const principal = guestPrincipal(access.accessOf(session, clock()))!;
+      if (joined !== "already") addInvitedRooms(session, invite, now);
+      const principal = guestPrincipal(access.accessOf(session, now))!;
       return { token, ...guestView(principal, principal.rooms.get(session.roomId)) };
     } catch (error) {
       if (error instanceof HiveError && inviteErrorStatus[error.code]) {

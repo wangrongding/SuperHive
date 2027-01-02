@@ -1879,11 +1879,13 @@ export class ImHub {
     explicitTargetIds?: string[],
   ): Promise<ChatMessage | undefined> {
     const transport = this.transports.get(connection.id);
-    // 下载和写附件期间，明确点名的人可能已被移出或替换，未点名的消息也可能换了主 Agent。
-    const names = sessionId
-      ? this.parseRoomMentions(connection.roomId, text).map((name) => name.toLocaleLowerCase())
-      : [];
+    // 下载和写附件期间，明确点名的人可能已被移出、改名或替换，未点名的消息也可能换了主 Agent。
+    // 每次按最新房间成员重算解析结果（不能缓存下载前的 names，否则尾点成员改名后正文里的
+    // @helper. 会剥点退化成 @helper 误派给未选的无点同名成员），私聊与群聊附件同步核对。
     const recipients = () => {
+      const names = this.parseRoomMentions(connection.roomId, text).map((name) =>
+        name.toLocaleLowerCase(),
+      );
       const agents = this.targetAgents(connection.roomId);
       const ids = agents
         .filter(
@@ -1891,12 +1893,12 @@ export class ImHub {
             explicitTargetIds?.includes(agent.id) ||
             names.includes(agent.username.toLocaleLowerCase()),
         )
-        .map((agent) => agent.id);
+        .map((agent) => `${agent.id}:${agent.username}`);
       if (ids.length) return ids.sort().join(",");
       const lead = this.leadOf(connection.roomId);
       return `default:${agents.find((agent) => agent.username === lead)?.id ?? ""}`;
     };
-    const before = sessionId ? recipients() : undefined;
+    const before = recipients();
     const quote = sessionId ? this.quoteStamp(connection, message) : undefined;
     const downloaded: Array<{ name: string; data: Buffer; kind: "image" | "file" }> = [];
     const failures: string[] = [];
@@ -1931,20 +1933,38 @@ export class ImHub {
     let posted: ChatMessage;
     let unsaved: UnsavedFile[] = [];
     const expired = () => {
-      if (!sessionId) return false;
-      const active =
-        this.liveRoom(connection.roomId) &&
-        this.ownerOf(connection)?.id === owner.id &&
-        this.validSession({ roomId: connection.roomId, sessionId });
-      const staleQuote = active && this.quoteExpired(connection, message, quote);
-      if (active && !staleQuote && before === recipients()) return false;
+      if (sessionId) {
+        const active =
+          this.liveRoom(connection.roomId) &&
+          this.ownerOf(connection)?.id === owner.id &&
+          this.validSession({ roomId: connection.roomId, sessionId });
+        const staleQuote = active && this.quoteExpired(connection, message, quote);
+        if (active && !staleQuote && before === recipients()) return false;
+        this.reply(
+          connection,
+          message.chatId,
+          this.t(
+            connection,
+            !active ? "im.session.missing" : staleQuote ? "im.session.quote" : "im.session.changed",
+          ),
+          message.externalId,
+        );
+        return true;
+      }
+      if (!this.liveRoom(connection.roomId)) {
+        this.reply(
+          connection,
+          message.chatId,
+          this.t(connection, "im.session.missing"),
+          message.externalId,
+        );
+        return true;
+      }
+      if (before === recipients()) return false;
       this.reply(
         connection,
         message.chatId,
-        this.t(
-          connection,
-          !active ? "im.session.missing" : staleQuote ? "im.session.quote" : "im.session.changed",
-        ),
+        this.t(connection, "im.session.changed"),
         message.externalId,
       );
       return true;
