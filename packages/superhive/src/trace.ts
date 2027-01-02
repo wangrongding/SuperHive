@@ -60,6 +60,7 @@ export function sanitizeTraceStep(step: TraceStep): TraceStep {
   const reported = { ...step };
   delete reported.hiveProgress;
   delete reported.hiveGroupSend;
+  delete reported.irreversibleCommand;
   return {
     ...reported,
     id: step.id.slice(0, 120),
@@ -560,23 +561,68 @@ export function isIrreversibleStep(step: TraceStep): boolean {
     if (hive.startsWith("hive_")) return !readOnlyHiveTools.has(hive);
     return /send|post|publish|create|invoke|ask_human|deploy/i.test(name);
   }
-  const text = step.summary ?? "";
-  // 用 shell 分词后的参数跳过 Git 全局选项。搜索文档里的 "git push" 只是一个参数。
-  const { segments, unsafe } = parseShell(unwrapShell(text), true);
-  if (unsafe && /\bgit\b[\s\S]*\bpush\b/.test(text)) return true;
-  if (
-    unsafe &&
-    /\bgh(?:\.exe)?\b/.test(text) &&
-    /\b(?:comment|create|merge|close|review|edit|api|delete|reopen|upload|ready)\b/.test(text)
-  )
-    return true;
-  if (!unsafe && segments.every(readOnlySegment)) return false;
-  for (const words of segments) {
-    if (readOnlySegment(words)) continue;
+  return !!step.irreversibleCommand || isIrreversibleCommand(step.summary ?? "");
+}
+
+/** 只在命令位置展开 shell。env、变量和控制词可以出现在每个管道或 && 分段的开头。 */
+function commandWords(words: string[]) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i]!;
+    if (shellKeywords.has(word) || /^[a-zA-Z_]\w*=/.test(word)) {
+      i++;
+      continue;
+    }
+    if (!/(?:^|\/)(?:env|command|exec|time|nohup)$/.test(word)) break;
+    i++;
+    while (words[i]?.startsWith("-")) {
+      const flag = words[i++]!;
+      if (flag === "--") break;
+      if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(flag)) i++;
+    }
+  }
+  return words.slice(i);
+}
+
+function shellScript(words: string[]): string | undefined {
+  if (!/(?:^|\/)(?:sh|bash|zsh|dash|ksh|ash|fish)(?:\.exe)?$/.test(words[0] ?? "")) return;
+  for (let i = 1; words[i]?.startsWith("-"); i++) {
+    const flag = words[i]!;
+    if (flag === "--") break;
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(flag)) return words[i + (words[i + 1] === "--" ? 2 : 1)];
+    if (/^(?:-o|-O|--rcfile|--init-file)$/.test(flag)) i++;
+  }
+}
+
+/** ACP 有时直接给 argv，不能重新拼成 shell 文本而丢掉参数边界。 */
+export function isIrreversibleCommand(command: string | string[], depth = 0): boolean {
+  const { segments, unsafe } =
+    typeof command === "string"
+      ? parseShell(command, true)
+      : { segments: [command], unsafe: false };
+  if (unsafe && typeof command === "string") {
+    // 命令替换等无法可靠分词的情况仍保守处理。
+    return (
+      /\bgit\b[\s\S]*\bpush\b/.test(command) ||
+      (/\bgh(?:\.exe)?\b/.test(command) &&
+        /\b(?:comment|create|merge|close|review|edit|api|delete|reopen|upload|ready)\b/.test(
+          command,
+        )) ||
+      otherExternalWrite(command)
+    );
+  }
+  return segments.some((segment) => {
+    if (readOnlySegment(segment)) return false;
+    const words = commandWords(segment);
+    if (words.length !== segment.length && readOnlySegment(words)) return false;
+    const script = shellScript(words);
+    if (script !== undefined) return depth >= 16 || isIrreversibleCommand(script, depth + 1);
+    // gh 的搜索词也可能含 deploy、migration 等字样，只按它自己的子命令和选项判断。
     const gh = words.findIndex((word) => /(?:^|\/)gh(?:\.exe)?$/.test(word));
-    if (gh >= 0 && publishesWithGh(words.slice(gh + 1))) return true;
+    if (gh === 0) return publishesWithGh(words.slice(1));
+    if (gh > 0 && publishesWithGh(words.slice(gh + 1))) return true;
     const git = words.findIndex((word) => /(?:^|\/)git(?:\.exe)?$/.test(word));
-    if (git < 0) continue;
+    if (git < 0) return otherExternalWrite(words.join(" "));
     let i = git + 1;
     while (words[i]?.startsWith("-")) {
       if (
@@ -585,8 +631,11 @@ export function isIrreversibleStep(step: TraceStep): boolean {
         i++;
       i++;
     }
-    if (words[i] === "push") return true;
-  }
+    return words[i] === "push" || otherExternalWrite(words.join(" "));
+  });
+}
+
+function otherExternalWrite(text: string) {
   return [
     /\b(?:npm|pnpm|yarn|bun|changeset)\b[^|;&]*\bpublish\b/,
     /\bdocker\s+push\b|\bvercel\b[^|;&]*--prod\b|\bdeploy\b/,

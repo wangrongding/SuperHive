@@ -41,6 +41,49 @@ afterEach(() => {
 
 describe("clickable invocation details", () => {
   it.each([
+    ["failed", "暂时没成功，稍后点「重试」即可。"],
+    ["timed_out", "工具启动前进程退出，请点「继续」或「忽略」。"],
+  ] as const)(
+    "moves an unclassified %s error to technical details on handoff",
+    async (status, detail) => {
+      const user = userEvent.setup();
+      const failed: Invocation = {
+        ...invocation,
+        status,
+        detail,
+        progress: "第 2 次尝试失败，稍后自动重试",
+      };
+      const view = render(<InvocationChips {...props} invocations={[failed]} />);
+      await user.click(screen.getByRole("button", { name: /查看调用详情/ }));
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByText(detail).closest("details")).toBeNull();
+      view.rerender(
+        <InvocationChips
+          {...props}
+          invocations={[
+            {
+              ...failed,
+              failoverTo: "next",
+              resolution: { kind: "superseded", at, note: "已自动转交给 Kepler（1/2）" },
+            },
+          ]}
+        />,
+      );
+      expect(dialog.getByRole("status").textContent).toContain("已转交");
+      expect(dialog.getByText(/Kepler/)).toBeTruthy();
+      expect(dialog.queryByText("原失败原因")).toBeNull();
+      expect(dialog.queryByRole("button", { name: /继续|重试/ })).toBeNull();
+      const metadata = dialog.getByText("技术细节").closest("details")!;
+      expect(metadata.open).toBe(false);
+      for (const line of dialog.getAllByText(/重试|继续|忽略/))
+        expect(metadata.contains(line)).toBe(true);
+      await user.click(dialog.getByText("技术细节"));
+      expect(metadata.open).toBe(true);
+      expect(within(metadata).getByText(detail)).toBeTruthy();
+    },
+  );
+
+  it.each([
     "quota",
     "billing",
     "context_overflow",

@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitBranch } from "./git-branch.js";
+import { gitBranch, handoffBranch } from "./git-branch.js";
+import { worktreeGit } from "./worktrees.js";
 
 let dirs: string[] = [];
 afterEach(() => {
@@ -14,6 +15,47 @@ const temp = () => {
   dirs.push(dir);
   return dir;
 };
+
+describe("handoffBranch", () => {
+  it("requires a resolvable commit, including for a packed branch in a linked checkout", async () => {
+    const repo = temp();
+    const linked = path.join(temp(), "linked tree");
+    const git = async (...args: string[]) => {
+      const result = await worktreeGit(repo, args);
+      expect(result.code, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    expect(handoffBranch(repo)).toBeUndefined();
+    await git("init", "-b", "main");
+    expect(handoffBranch(repo)).toBeNull();
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    );
+    await git("worktree", "add", "-b", "feature/linked", linked);
+    await git("pack-refs", "--all");
+    expect(handoffBranch(repo)).toBe("main");
+    expect(handoffBranch(linked)).toBe("feature/linked");
+    const other = temp();
+    copyFileSync(path.join(linked, ".git"), path.join(other, ".git"));
+    expect(gitBranch(other)).toBe("feature/linked");
+    expect(handoffBranch(other)).toBeNull();
+    const head = await git("rev-parse", "HEAD");
+    rmSync(path.join(repo, ".git", "objects", head.slice(0, 2), head.slice(2)));
+    // 普通展示仍能读分支名，交接却不能再相信同一个 HEAD。
+    expect(gitBranch(linked)).toBe("feature/linked");
+    expect(handoffBranch(repo)).toBeNull();
+    expect(handoffBranch(linked)).toBeNull();
+  });
+});
 
 describe("gitBranch", () => {
   it("reads the branch from a subdirectory, a worktree pointer and a detached HEAD", () => {

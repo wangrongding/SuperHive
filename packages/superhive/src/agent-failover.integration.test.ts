@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, realpath, rm, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, realpath, rename, rm, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -13,6 +13,7 @@ import { ImHub } from "../../../apps/server/src/im/im-hub.js";
 import { MailHub } from "../../../apps/server/src/mail/mail-hub.js";
 import { Peer } from "../../../apps/server/src/test-peer.js";
 import { worktreeGit, WorktreeManager } from "../../../apps/server/src/worktrees.js";
+import { AcpResponder } from "./acp-responder.js";
 import { AgentBridge } from "./bridge.js";
 import { FAILOVER_FEATURE } from "./hive-protocol.js";
 import { RoomClient } from "./room-client.js";
@@ -30,36 +31,32 @@ afterEach(async () => {
 });
 
 // 真正经过本机 WS、HTTP MCP、任务目录选择和数据库。所有运行时、邮箱、IM 端都只用夹具。
-async function start({ plugins = false, sweep = false } = {}) {
+async function start({ plugins = false, sweep = false, linked = false } = {}) {
   let now = Date.now();
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), "hive-handoff-")));
   cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }));
-  const cwd = path.join(dir, "room with spaces");
-  await mkdir(cwd);
-  if (plugins) {
-    // 用临时仓库保留一条有效的旧任务分支，保证它确实能被普通任务选中。
-    for (const args of [
-      ["init", "-b", "main"],
-      [
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=test@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "fixture",
-      ],
-    ]) {
-      const result = await worktreeGit(cwd, args);
-      expect(result.code, result.stderr).toBe(0);
-    }
-  } else {
-    await mkdir(path.join(cwd, ".git"));
-    await writeFile(path.join(cwd, ".git", "HEAD"), "ref: refs/heads/source\n");
-  }
+  const repo = path.join(dir, "room with spaces");
+  const cwd = linked ? path.join(dir, "linked checkout") : repo;
+  await mkdir(repo);
+  // 接力需要能解析到真实提交的分支，只有 HEAD 的空目录不能证明仓库可用。
+  const git = async (...args: string[]) => {
+    const result = await worktreeGit(repo, args);
+    expect(result.code, result.stderr).toBe(0);
+  };
+  await git("init", "-b", "main");
+  await git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=test@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  if (linked) await git("worktree", "add", "-b", "feat/linked", cwd);
   const ids = new Map<string, string>();
   const pluginDir = path.join(dir, "plugins");
   if (plugins)
@@ -186,9 +183,16 @@ async function start({ plugins = false, sweep = false } = {}) {
     username: string,
     access: AgentAccessMode,
     reply: AgentResponder["reply"],
-    mode?: "delay" | "legacy" | "unacknowledged" | "openclaw" | "noFactory",
+    mode?: "delay" | "legacy" | "unacknowledged" | "openclaw" | "noFactory" | "acp",
   ) => {
-    const provider = username === "source" ? "codex" : mode === "openclaw" ? "openclaw" : "claude";
+    const provider =
+      mode === "acp"
+        ? "opencode"
+        : username === "source"
+          ? "codex"
+          : mode === "openclaw"
+            ? "openclaw"
+            : "claude";
     const result = await app.inject({
       url: "/api/local/agents",
       method: "POST",
@@ -286,6 +290,8 @@ async function start({ plugins = false, sweep = false } = {}) {
     send,
     owner,
     cwd,
+    repo,
+    serverUrl,
     advance: () => {
       now += LIMITS.invocationStaleMs + 60_000;
     },
@@ -402,6 +408,52 @@ describe("AgentBridge and Server failover", () => {
       expect(backup).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    "normal",
+    "linked",
+    "bad common",
+    "missing objects",
+    "late common",
+    "late objects",
+    "late ref",
+  ])("verifies the Git repository on both sides of dispatch (%s)", async (scenario) => {
+    const { db, agent, send, cwd, repo } = await start({ linked: scenario !== "normal" });
+    const meta = await worktreeGit(cwd, ["rev-parse", "--absolute-git-dir"]);
+    expect(meta.code).toBe(0);
+    const pointer = path.join(meta.stdout.trim(), "commondir");
+    const common = scenario === "normal" ? "" : await readFile(pointer, "utf8");
+    const objects = path.join(repo, ".git", "objects");
+    const saved = path.join(repo, "saved-objects");
+    const backup = vi.fn(async () => ({ text: "done" }));
+    await agent("backup", "full", backup);
+    await agent("source", "workspace", async () => {
+      // 派发时坏、报告前恢复也不能接力。反方向则要求在失败出口重新核实。
+      if (scenario === "bad common") await writeFile(pointer, common);
+      if (scenario === "missing objects") await rename(saved, objects);
+      if (scenario === "late common") await writeFile(pointer, "absent\n");
+      if (scenario === "late objects") await rename(objects, saved);
+      if (scenario === "late ref") {
+        const result = await worktreeGit(cwd, ["update-ref", "-d", "refs/heads/feat/linked"]);
+        if (result.code) throw new Error(result.stderr);
+      }
+      throw new AgentUpstreamError("quota", "s", "quota");
+    });
+    if (scenario === "bad common") await writeFile(pointer, "absent\n");
+    if (scenario === "missing objects") await rename(objects, saved);
+    const id = await send("source", "verify checkout");
+    await vi.waitFor(() => expect(db.invocationsForMessage(id)[0]?.failure).toBe("quota"), {
+      timeout: 4000,
+    });
+    if (scenario === "normal" || scenario === "linked") {
+      await vi.waitFor(() => expect(backup).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      expect(db.invocationsForMessage(id)).toHaveLength(2);
+    } else {
+      expect(db.invocationsForMessage(id)).toHaveLength(1);
+      expect(db.invocationsForMessage(id)[0]?.resolution).toBeUndefined();
+      expect(backup).not.toHaveBeenCalled();
+    }
+  });
 
   it.each(["main", "subsession", "interleaved"] as const)(
     "does not consume the normal cursor during a %s handoff",
@@ -659,6 +711,122 @@ describe("AgentBridge and Server failover", () => {
         { irreversibleSideEffect: true, status: "timed_out" },
       ]);
       expect(backup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["env", "/usr/bin/env bash -lc 'gh pr merge 1 --squash'", true],
+    ["cd", "cd project && bash -lc 'gh pr merge 4 --squash'", true],
+    ["nested", `bash -lc "sh -c 'gh pr comment 7 -b fixture'"`, true],
+    ["view", "cd project && bash -lc 'gh pr view 4'", false],
+    ["search", `env bash -lc 'gh pr list --search "deploy"'`, false],
+    ["ACP late kind", "gh pr comment 2 -b fixture", true],
+    ["ACP raw input", "gh pr comment 3 -b fixture", true],
+    ["ACP late input", "gh issue comment 4 -b fixture", true],
+    ["ACP view", "gh pr view 5 --comments", false],
+  ] as const)(
+    "does not repeat external commands after a network failure (%s)",
+    async (scenario, command, write) => {
+      const { db, agent, send, cwd, serverUrl } = await start();
+      const backup = vi.fn(async () => ({ text: "done" }));
+      await agent("backup", "full", backup);
+      let attempts = 0;
+      if (scenario.startsWith("ACP")) {
+        // 用实际 ACP 解析和 RPC 错误分类；只有线路另一端是替身，命令日志不执行。
+        const responder = new AcpResponder(
+          {
+            label: "Fixture",
+            command: "test-agent",
+            args: [],
+            cwd,
+            access: "full",
+            hive: { roomId, serverUrl, token, username: "source" },
+          },
+          {
+            createTransport: () => {
+              let emit: (line: string) => void;
+              return {
+                onLine(listener) {
+                  emit = listener;
+                },
+                onExit() {},
+                kill() {},
+                write(line) {
+                  const { id, method } = JSON.parse(line);
+                  if (id === undefined) return;
+                  queueMicrotask(() => {
+                    const sessionId = "fixture";
+                    if (method !== "session/prompt") {
+                      const result =
+                        method === "initialize"
+                          ? { protocolVersion: 1, agentCapabilities: {} }
+                          : { sessionId };
+                      emit(JSON.stringify({ id, result }));
+                      return;
+                    }
+                    attempts++;
+                    const update = (data: object) =>
+                      emit(
+                        JSON.stringify({
+                          method: "session/update",
+                          params: { sessionId, update: { toolCallId: "tc", ...data } },
+                        }),
+                      );
+                    update({
+                      sessionUpdate: "tool_call",
+                      title: scenario === "ACP late kind" ? command : "Shell",
+                      ...(scenario === "ACP late kind" ? {} : { kind: "execute" }),
+                      ...(scenario === "ACP raw input" || scenario === "ACP view"
+                        ? { rawInput: { command } }
+                        : {}),
+                    });
+                    update({
+                      sessionUpdate: "tool_call_update",
+                      status: "completed",
+                      ...(scenario === "ACP late kind" ? { kind: "execute" } : {}),
+                      ...(scenario === "ACP late input" ? { rawInput: { command } } : {}),
+                    });
+                    emit(
+                      JSON.stringify({
+                        id,
+                        error: { code: -32000, message: "connection dropped" },
+                      }),
+                    );
+                  });
+                },
+              };
+            },
+          },
+        );
+        cleanup.push(() => responder.close());
+        await agent("source", "full", (input) => responder.reply(input), "acp");
+      } else {
+        await agent("source", "full", async (input) => {
+          attempts++;
+          input.onTrace?.({
+            id: "step",
+            kind: "tool",
+            tool: "command",
+            summary: command,
+            status: "ok",
+            startedAt: new Date().toISOString(),
+          });
+          throw new AgentUpstreamError("workspace routing discovery timed out", "retry", "network");
+        });
+      }
+      const id = await send("source", "verify command handling");
+      await vi.waitFor(
+        () =>
+          expect(db.invocationsForMessage(id).at(-1)?.status).toMatch(/^(timed_out|completed)$/),
+        { timeout: 4000 },
+      );
+      expect(attempts).toBe(write ? 1 : 3);
+      expect(backup).toHaveBeenCalledTimes(write ? 0 : 1);
+      if (write)
+        expect(db.invocationsForMessage(id)).toMatchObject([
+          { irreversibleSideEffect: true, status: "timed_out" },
+        ]);
+      else expect(db.invocationsForMessage(id)).toHaveLength(2);
     },
   );
 

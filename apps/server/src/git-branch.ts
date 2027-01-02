@@ -1,5 +1,6 @@
-import { userFs } from "./user-fs.js";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { userFs } from "./user-fs.js";
 
 const { lstatSync, readFileSync, statSync } = userFs;
 
@@ -23,6 +24,61 @@ export function gitBranch(dir: string): string | undefined {
 /** undefined 表示普通目录，null 表示发现了 Git 元数据但不能核实分支。后者不能交接。 */
 export function handoffBranch(dir: string) {
   return inspectBranch(dir, true);
+}
+
+/** 只在接力核验时让 Git 自己解析引用（含 packed-refs）和提交对象。
+ * 固定检查实际发现的仓库，不能因工作树损坏而误认父仓库，也不能联网补取缺失的对象。 */
+function usableCheckout(root: string, gitDir: string): boolean {
+  const check = spawnSync(
+    "git",
+    [
+      "--no-replace-objects",
+      "-C",
+      root,
+      "rev-parse",
+      "--absolute-git-dir",
+      "--git-common-dir",
+      "--show-toplevel",
+      "--verify",
+      "--quiet",
+      "HEAD^{commit}",
+    ],
+    {
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+        GIT_OPTIONAL_LOCKS: "0",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "",
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 1000,
+      maxBuffer: 16 * 1024,
+    },
+  );
+  if (check.status !== 0 || check.error) return false;
+  const [own, common, top, commit] = check.stdout.split(/\r?\n/);
+  if (!own || !common || !top || !commit || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit))
+    return false;
+  const shared = realGitPath(root, common);
+  const actual = realGitPath(root, own);
+  const checkout = userFs.realpathSync.native(root);
+  if (actual !== shared) {
+    // 工作树移动或指针串到另一棵树时，只有正向 gitdir 和 HEAD 看起来仍然正常。
+    const backlink = readFileSync(path.join(actual, "gitdir"), "utf8").replace(/[\r\n]+$/, "");
+    if (
+      path.dirname(actual) !== path.join(shared, "worktrees") ||
+      realGitPath(actual, backlink) !== path.join(checkout, ".git")
+    )
+      return false;
+  }
+  return (
+    actual === userFs.realpathSync.native(gitDir) &&
+    realGitPath(root, top) === checkout &&
+    statSync(path.join(shared, "objects")).isDirectory()
+  );
 }
 
 function inspectBranch(dir: string, handoff: boolean): string | null | undefined {
@@ -72,7 +128,9 @@ function headOf(dotGit: string, root: string, handoff: boolean): string | undefi
         branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))
       )
         return;
-      return branch;
+      return usableCheckout(root, gitDir) && readFileSync(file, "utf8") === raw
+        ? branch
+        : undefined;
     }
     const ref = head.match(/^ref:\s*refs\/heads\/(.+)$/)?.[1];
     if (ref) return ref;

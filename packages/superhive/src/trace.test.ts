@@ -120,7 +120,11 @@ describe("ClaudeStream session", () => {
 });
 
 describe("isMutatingStep", () => {
-  const step = (tool: TraceStep["tool"], summary: string, name?: string): TraceStep => ({
+  const step = (
+    tool: NonNullable<TraceStep["tool"]>,
+    summary: string,
+    name?: string,
+  ): TraceStep => ({
     id: "x",
     kind: "tool",
     tool,
@@ -435,6 +439,33 @@ describe("ThinkingTrace", () => {
 });
 
 describe("isIrreversibleStep", () => {
+  it.each([
+    ["/usr/bin/env bash -lc 'gh pr merge 1 --squash'", true],
+    ["cd project && bash -lc 'gh pr merge 4 --squash'", true],
+    [`/bin/zsh -lc "sh -c 'gh pr comment 9 --body ok'"`, true],
+    ["X=1 env -u LANG Y=ok /bin/bash -l -c 'gh pr review 3 --approve'", true],
+    ["command bash --noprofile -o pipefail -ec 'gh issue comment 3 -b ok' arg", true],
+    [`sh -c 'cd repo && env /usr/bin/zsh -lc "git push"' > log`, true],
+    ["echo hello | env bash -lc 'gh pr close 4' 2>/dev/null", true],
+    ["gh pr list --search 'deploy' && gh pr merge 7", true],
+    ["gh pr list --search 'deploy' | head", false],
+    ["env rg 'gh pr merge or deploy' docs", false],
+    ["gh issue list --search 'npm publish migration'", false],
+    [`gh search prs "docker push" --repo a/b`, false],
+    [`gh pr view 4 --json body --jq '.body | contains("deploy")'`, false],
+    [`env bash -lc 'gh pr list --search "gh pr comment"' `, false],
+    [`cd project && bash -lc "sh -c 'gh pr view 4 --comments'"`, false],
+    [`rg "env bash -lc 'gh pr merge 4'" docs`, false],
+    ["printf '%s' bash -lc 'gh pr merge 4'", false],
+    ["gh pr list --search bash -lc 'gh pr merge 4'", false],
+    ["env bash -lc 'gh pr comment --help'", false],
+    ["bash -c 'echo ok' example 'gh pr comment 3'", false],
+  ] as const)("checks each actual command in %s", (summary, expected) => {
+    expect(
+      isIrreversibleStep({ id: "s", kind: "tool", tool: "command", summary, startedAt: "" }),
+    ).toBe(expected);
+  });
+
   it("flags pushes, publishes, deploys, migrations and outbound sends", () => {
     const tool = (summary: string, name = "command") =>
       ({ id: "x", kind: "tool", tool: "command", name, summary, startedAt: "" }) as const;

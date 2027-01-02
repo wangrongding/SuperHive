@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { acpHiveMcpServer, type HiveMcpConnection } from "./hive-mcp-config.js";
 import type { AgentUsage, QuotaWindow, TraceStep } from "./hive-protocol.js";
-import { ThinkingTrace } from "./trace.js";
+import { isIrreversibleCommand, ThinkingTrace } from "./trace.js";
 import { omitOversizedUsageLabels } from "./usage.js";
 import { classifyAcp, classifyText } from "./failure.js";
 import {
@@ -519,6 +519,33 @@ const acpToolCategories: Record<string, NonNullable<TraceStep["tool"]>> = {
   search: "search",
   fetch: "search",
 };
+
+/** 工具名、类别和实参可以分几次到达。只把标题放进摘要，原始命令留在本机判断。 */
+function toolTraceFields(update: AcpToolCall, previous?: TraceStep) {
+  const raw = (update.rawInput as { command?: unknown } | null)?.command;
+  const command =
+    typeof raw === "string" || (Array.isArray(raw) && raw.every((arg) => typeof arg === "string"))
+      ? raw
+      : undefined;
+  const execute = update.kind === "execute" || previous?.tool === "command" || !!command;
+  const name = execute ? "execute" : typeof update.kind === "string" ? update.kind : previous?.name;
+  const summary =
+    typeof update.title === "string" && update.title ? update.title : (previous?.summary ?? "");
+  const irreversible =
+    previous?.irreversibleCommand ||
+    (command && isIrreversibleCommand(command)) ||
+    // 同一条更新既补报 execute 又换掉了原命令标题。
+    (execute &&
+      previous?.summary &&
+      previous.summary !== summary &&
+      isIrreversibleCommand(previous.summary));
+  return {
+    tool: acpToolCategories[name ?? ""] ?? "other",
+    ...(name ? { name } : {}),
+    summary,
+    ...(irreversible ? { irreversibleCommand: true as const } : {}),
+  };
+}
 
 /**
  * select 型 configOption 的全部可选值：ACP 允许把选项分组（{ group, name, options: [...] }，dsh 按服务商分组列模型），
@@ -2233,10 +2260,13 @@ export class AcpResponder implements AgentResponder {
           const step: TraceStep = {
             id,
             kind: "tool",
-            tool: acpToolCategories[update.kind] ?? "other",
-            ...(typeof update.kind === "string" ? { name: update.kind } : {}),
-            summary: typeof update.title === "string" ? update.title : "",
-            status: update.status === "failed" ? "error" : "running",
+            ...toolTraceFields(update),
+            status:
+              update.status === "failed"
+                ? "error"
+                : update.status === "completed"
+                  ? "ok"
+                  : "running",
             startedAt: new Date().toISOString(),
           };
           turn.traceSteps.set(id, step);
@@ -2249,11 +2279,18 @@ export class AcpResponder implements AgentResponder {
         // opencode 先以工具名创建调用，执行时才更新为具体命令/路径；标题变化时再上报一次
         const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
         const started = turn.traceSteps.get(id);
-        if (started) {
+        const fields = toolTraceFields(update, started);
+        // 有些运行时直接发执行更新。第一条可见事件里的命令同样不能漏记。
+        if (started || (id && fields.tool === "command" && turn.traceSteps.size < 1024)) {
           const finished = update.status === "completed" || update.status === "failed";
           const next: TraceStep = {
-            ...started,
-            ...(typeof update.title === "string" && update.title ? { summary: update.title } : {}),
+            ...(started ?? {
+              id,
+              kind: "tool",
+              status: "running",
+              startedAt: new Date().toISOString(),
+            }),
+            ...fields,
             ...(finished
               ? {
                   status: update.status === "failed" ? "error" : "ok",
@@ -2263,7 +2300,14 @@ export class AcpResponder implements AgentResponder {
           };
           if (finished) turn.traceSteps.delete(id);
           else turn.traceSteps.set(id, next);
-          if (finished || next.summary !== started.summary) this.traceStep(turn, next);
+          if (
+            !started ||
+            finished ||
+            next.summary !== started.summary ||
+            next.tool !== started.tool ||
+            next.irreversibleCommand !== started.irreversibleCommand
+          )
+            this.traceStep(turn, next);
         }
         if (
           typeof update.title !== "string" ||

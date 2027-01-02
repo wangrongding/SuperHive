@@ -250,6 +250,8 @@ export function InvocationDetails({
 
   const state = explainInvocationState({ invocation, agentOnline, others: others ?? [], now });
   const activity = recentActivity(invocation, steps, context?.progress, context?.allowRawProgress);
+  // 前任的最后一条进展也可能是「稍后自动重试」。和原始报错一起留在技术细节里。
+  const note = invocation.failoverTo ? undefined : activity.note;
   const pending = context?.pending;
   const explanation =
     invocation.failoverTo || (pending && state.code !== "running_offline")
@@ -259,7 +261,7 @@ export function InvocationDetails({
   const tone = inProgress && warning ? "attention" : statusTone(invocation);
   const detail =
     invocation.detail !== label &&
-    invocation.detail !== activity.note?.text &&
+    invocation.detail !== note?.text &&
     !(context?.question && invocation.detailText?.key === "invocation.waitingAnswer")
       ? invocation.detail
       : undefined;
@@ -407,7 +409,9 @@ export function InvocationDetails({
             leave={onClose}
           />
         )}
-        {detail && !help && <p className="invocation-details-callout">{detail}</p>}
+        {detail && !help && !invocation.failoverTo && (
+          <p className="invocation-details-callout">{detail}</p>
+        )}
         {!invocation.failoverTo && invocation.resolution && (
           <p className="invocation-details-callout">
             {invocation.resolution.kind === "dismissed"
@@ -441,12 +445,12 @@ export function InvocationDetails({
             )}
           </section>
         )}
-        {showActivity && (activity.operation || activity.note) && (
+        {showActivity && (activity.operation || note) && (
           <section className="invocation-details-recent" aria-label={t("最近进展")}>
-            {activity.note && (
+            {note && (
               <ActivityLine
                 label={activity.heartbeatOnly ? t("上次进展") : t("进度消息")}
-                {...activity.note}
+                {...note}
                 options={timeOptions}
               />
             )}
@@ -544,7 +548,12 @@ export function InvocationDetails({
               <dd>{invocation.id}</dd>
             </div>
           </dl>
-          {help && detail && <p className="invocation-details-callout">{detail}</p>}
+          {(invocation.failoverTo || help) && detail && (
+            <p className="invocation-details-callout">{detail}</p>
+          )}
+          {invocation.failoverTo && activity.note && activity.note.text !== detail && (
+            <ActivityLine label={t("上次进展")} {...activity.note} options={timeOptions} />
+          )}
         </Disclosure>
       </div>
       {(onJump || onQuestion || onOpenTerminal || onViewChanges || report) && (

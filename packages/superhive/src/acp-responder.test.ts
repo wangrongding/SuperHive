@@ -18,6 +18,7 @@ import {
   AgentUpstreamError,
 } from "./responder.js";
 import type { StdioExit, StdioTransport } from "./stdio-transport.js";
+import { isIrreversibleStep, sanitizeTraceStep } from "./trace.js";
 
 const hive = {
   serverUrl: "http://localhost:8787",
@@ -210,6 +211,79 @@ describe("AcpResponder", () => {
     expect(new Set(thinking.map((step) => step.id)).size).toBe(1);
     expect(thinking.at(-1)).toMatchObject({ status: "ok", text: "先读 README，token=***" });
   });
+
+  it.each([
+    ["late kind", { title: "gh pr merge 3" }, { kind: "execute", title: "Shell" }, true],
+    [
+      "late input",
+      { kind: "execute" },
+      { rawInput: { command: "gh pr comment 4 -b private-body" } },
+      true,
+    ],
+    [
+      "argv",
+      {},
+      { rawInput: { command: ["/bin/sh", "-c", "gh issue comment 1 -b private-body"] } },
+      true,
+    ],
+    [
+      "update only",
+      null,
+      { rawInput: { command: "gh pr comment 5 -b private-body" }, title: "Shell" },
+      true,
+    ],
+    ["query", {}, { rawInput: { command: ["gh", "pr", "list", "--search", "deploy"] } }, false],
+  ] as const)(
+    "classifies an ACP command before completion without publishing raw arguments (%s)",
+    async (_name, first, extra, write) => {
+      const { responder } = setup(
+        defaultHandlers({
+          "session/prompt": (message, agent) => {
+            const session = message.params.sessionId;
+            if (first)
+              agent.update(session, {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc",
+                title: "Shell",
+                ...first,
+              });
+            agent.update(session, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc",
+              status: "in_progress",
+              ...extra,
+            });
+            agent.update(session, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc",
+              status: "completed",
+            });
+            agent.update(session, text("done"));
+            agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+          },
+        }),
+      );
+      const steps: TraceStep[] = [];
+      await responder.reply({
+        instructions: "r",
+        prompt: "p",
+        onTrace: (step) => steps.push(step),
+      });
+      const command = steps.find(
+        (step) =>
+          step.status === "running" &&
+          step.tool === "command" &&
+          step.summary === "Shell" &&
+          isIrreversibleStep(step) === write,
+      );
+      expect(command).toBeDefined();
+      expect(isIrreversibleStep(steps.at(-1)!)).toBe(write);
+      expect(JSON.stringify(steps.map(sanitizeTraceStep))).not.toMatch(
+        /private-body|irreversibleCommand/,
+      );
+      await responder.close();
+    },
+  );
 
   it("returns the final answer after tool calls and reports tool progress", async () => {
     const { responder } = setup(
@@ -1290,7 +1364,8 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
         "session/resume": ok({ modes: modes("default") }),
         "session/set_mode": ok({}),
       }),
-      { sessionMode: "default", idleTimeoutMs: 0 },
+      { sessionMode: "default" },
+      { idleTimeoutMs: 0 },
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     expect(agents[0]!.methods()).toEqual([
@@ -1353,8 +1428,8 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
       {
         sessionMeta: { vendor: { modeId: "hive", agents: ["hive"] }, other: 1 },
         systemPromptMeta: (instructions) => ({ vendor: { steering: instructions } }),
-        idleTimeoutMs: 0,
       },
+      { idleTimeoutMs: 0 },
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     const expected = { vendor: { modeId: "hive", agents: ["hive"], steering: "rules" }, other: 1 };

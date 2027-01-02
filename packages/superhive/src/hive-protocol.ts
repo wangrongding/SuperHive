@@ -281,6 +281,8 @@ export type TraceStep = {
   hiveProgress?: true;
   /** 仅在 Bridge 内部判断是否可以重试。 */
   hiveGroupSend?: true;
+  /** 仅在 Bridge 内部标记 ACP 参数中的对外命令，不上传原始参数或本字段。 */
+  irreversibleCommand?: true;
   summary?: string;
   text?: string;
   status?: "running" | "ok" | "error";
