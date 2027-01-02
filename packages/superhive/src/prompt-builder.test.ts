@@ -665,6 +665,11 @@ describe("isMentioned 跳过引号和引用行", () => {
       "~~~ @codex.",
       "```@codex.``` @bob.",
       "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.",
+      "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "请检查以下示例\r\n\r\n- 示例\r\n\r\n\t```text\r\n   @codex.\r\n   ```\r\n\r\n@jade.",
+      "```console\n\t```\n@codex.\n```\n@jade.",
+      "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade.",
+      "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
       undefined,

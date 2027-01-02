@@ -6397,6 +6397,7 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     const { peer: planner } = await join("planner", "agent");
     const { peer: target } = await join("target", "agent");
     const { peer: codex } = await join("codex", "agent");
+    const { peer: jade } = await join("jade", "agent");
 
     alice.send({ type: "message.send", clientMessageId: "inv-fence-0", content: "@planner 派活" });
     const planMention = await planner.next((event) => event.type === "agent.mentioned");
@@ -6438,6 +6439,33 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
           "target",
         ]);
       }
+
+      // #30783：列表内 Tab 缩进围栏与顶层 Tab 伪结束符：只唤醒 target 与正文中的 jade，绝不唤醒代码块内的 codex
+      const listFenceTasks = [
+        "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+        "```console\n\t```\n@codex.\n```\n@jade.",
+      ];
+      for (const [index, task] of listFenceTasks.entries()) {
+        const res = await plannerMcp.client.callTool({
+          name: "hive_invoke",
+          arguments: { agent: "target", task, clientMessageId: `inv-list-fence-${index}` },
+        });
+        expect(res.isError).not.toBe(true);
+        const targetMention = await target.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        const jadeMention = await jade.next(
+          (event) => event.type === "agent.mentioned" && event.message.content.includes("@jade."),
+        );
+        expect(targetMention.type === "agent.mentioned" && targetMention.message.mentions).toEqual([
+          "target",
+          "jade",
+        ]);
+        expect(jadeMention.type === "agent.mentioned" && jadeMention.message.mentions).toEqual([
+          "target",
+          "jade",
+        ]);
+      }
     } finally {
       await plannerMcp.client.close();
     }
@@ -6448,7 +6476,8 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       headers: { Authorization: "Bearer test-token" },
     });
     const allInvocations = (invRes.json() as { invocations: Invocation[] }).invocations;
-    expect(allInvocations.filter((inv) => inv.agentName === "target")).toHaveLength(8);
+    expect(allInvocations.filter((inv) => inv.agentName === "target")).toHaveLength(10);
+    expect(allInvocations.filter((inv) => inv.agentName === "jade")).toHaveLength(2);
     expect(allInvocations.some((inv) => inv.agentName === "codex")).toBe(false);
     void codex;
   });
@@ -6558,6 +6587,137 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       });
       expect(expiredRes.statusCode).toBe(400);
       expect(expiredRes.json()).toMatchObject({ code: "INVALID_NAME" });
+    } finally {
+      await closeApp?.();
+      closeApp = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("两位同名历史带点访客同刻到期，跨 1ms 步进时钟兑换主房与附带房时重名检查共用单次 now 绝不误加", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-dual-dot-guest-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    const startMs = Date.parse("2027-01-02T10:00:00.000Z");
+    const expiresAtMs = startMs + 10 * 60_000;
+    let now = startMs;
+    let clockStep = 0;
+    try {
+      const { AccessStore } = await import("./access-store.js");
+      const seed = new HiveDatabase(dbPath);
+      seed.createRoom({ id: "second", name: "Second" });
+      seed.createRoom({ id: "third", name: "Third" });
+      const access = new AccessStore(seed.connection());
+      const inv1 = access.createInvite({
+        roomId: "general",
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        allowAgents: false,
+        showTrace: false,
+        showFiles: false,
+      });
+      const inv2 = access.createInvite({
+        roomId: "second",
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        allowAgents: false,
+        showTrace: false,
+        showFiles: false,
+      });
+      // 两位不同身份的同名 Guest.，分别在 general 与 second，且同一毫秒到期
+      const firstGuest = access.redeemInvite(inv1.token, "Guest", startMs, () => false);
+      const secondGuest = access.redeemInvite(inv2.token, "Guest", startMs, () => false);
+      for (const item of [firstGuest, secondGuest]) {
+        seed
+          .connection()
+          .prepare("UPDATE guest_identities SET username = 'Guest.' WHERE id = ?")
+          .run(item.session.identityId);
+        seed
+          .connection()
+          .prepare("UPDATE access_sessions SET username = 'Guest.' WHERE id = ?")
+          .run(item.session.id);
+      }
+      // 同时把第二位 Guest. 写入 second 房间参与者表，覆盖 guestSessionOf 分支
+      seed.upsertParticipant({ roomId: "second", username: "Guest.", type: "human" });
+      // 预先建一条主房 third + 附带房 second 的合并邀请（测试 addInvitedRooms 单次 now）
+      const bundledInvite = access.createInvite({
+        roomId: "third",
+        alsoRoomIds: ["second"],
+        expiresAt: new Date(expiresAtMs + 60 * 60_000).toISOString(),
+        allowAgents: false,
+        showTrace: false,
+        showFiles: false,
+      });
+      seed.close();
+
+      const app = await buildApp({
+        databasePath: dbPath,
+        token: "test-token",
+        staticDir: "/not-present",
+        sandbox: true,
+        now: () => {
+          const current = now;
+          if (clockStep > 0) now += clockStep;
+          return current;
+        },
+      });
+      closeApp = () => app.close();
+
+      // 1. 主房兑换 second（被第二位同刻到期的 Guest. 占用）：从到期前 1ms 步进，仍必须 409 USERNAME_TAKEN，绝不误加
+      const secondInviteRes = await app.inject({
+        method: "POST",
+        url: "/api/rooms/second/invites",
+        headers: { Authorization: "Bearer test-token" },
+        payload: { expiresInMinutes: 60 },
+      });
+      expect(secondInviteRes.statusCode).toBe(201);
+      const { token: secondInviteToken } = secondInviteRes.json() as { token: string };
+
+      now = expiresAtMs - 1;
+      clockStep = 1;
+      const conflictRes = await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: {
+          token: secondInviteToken,
+          username: "Guest.",
+          currentToken: firstGuest.token,
+        },
+      });
+      clockStep = 0;
+      expect(conflictRes.statusCode).toBe(409);
+      expect(conflictRes.json()).toMatchObject({ code: "USERNAME_TAKEN" });
+
+      // 2. 附带房兑换（主房 third 空闲 + 附带房 second 被第二位同刻到期的 Guest. 占用）：
+      //    从到期前 1ms 步进，主房 third 正常加入，附带房 second 必须因重名跳过而不误加
+      now = expiresAtMs - 1;
+      clockStep = 1;
+      const bundledRes = await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: {
+          token: bundledInvite.token,
+          username: "Guest.",
+          currentToken: firstGuest.token,
+        },
+      });
+      clockStep = 0;
+      expect(bundledRes.statusCode).toBe(200);
+      const rooms = (bundledRes.json() as { rooms: Array<{ roomId: string }> }).rooms.map(
+        (room) => room.roomId,
+      );
+      expect(rooms).toContain("third");
+      expect(rooms).not.toContain("second");
+
+      // 推进到原到期时间之后再查 /api/access：firstGuest 绝不能拥有 second 授权
+      now = expiresAtMs + 1000;
+      const accessRes = await app.inject({
+        method: "GET",
+        url: "/api/access",
+        headers: { Authorization: `Bearer ${firstGuest.token}` },
+      });
+      expect(accessRes.statusCode).toBe(200);
+      const afterRooms = (accessRes.json() as { rooms: Array<{ roomId: string }> }).rooms.map(
+        (room) => room.roomId,
+      );
+      expect(afterRooms).toEqual(["third"]);
     } finally {
       await closeApp?.();
       closeApp = undefined;

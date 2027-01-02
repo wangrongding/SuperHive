@@ -3502,11 +3502,12 @@ async function configureApp(
   }
 
   /** 成员最近的访客会话（同类型）；房主与本机 Agent 没有 */
-  function guestSessionOf(participant: Pick<Participant, "roomId" | "username" | "type">) {
+  function guestSessionOf(
+    participant: Pick<Participant, "roomId" | "username" | "type">,
+    now = clock(),
+  ) {
     const session = access.latestSessionFor(participant.roomId, participant.username);
-    return session && session.kind === participant.type
-      ? access.resolve(session, clock())
-      : undefined;
+    return session && session.kind === participant.type ? access.resolve(session, now) : undefined;
   }
 
   /** 在线 Agent 的代码版本，以及是否在跑旧代码（本机 Agent 按同一份代码精确判断，别处的只比包版本） */
@@ -3884,13 +3885,13 @@ async function configureApp(
   }
 
   /** 兑换邀请时：同名的有效成员不能被顶替；曾经的访客到期或被移除后，可以用同名重新加入 */
-  function isNameTaken(roomId: string, username: string): boolean {
+  function isNameTaken(roomId: string, username: string, now = clock()): boolean {
     // 同一链接多人共用：已兑换但还没连上的访客也占着名字
     const pending = access.latestSessionFor(roomId, username);
-    if (pending && access.resolve(pending, clock()).state === "active") return true;
+    if (pending && access.resolve(pending, now).state === "active") return true;
     const existing = database.findParticipant(roomId, username);
     if (!existing) return false;
-    const resolved = guestSessionOf(existing);
+    const resolved = guestSessionOf(existing, now);
     return !(existing.type === "human" && resolved && resolved.state !== "active");
   }
 
@@ -10598,6 +10599,8 @@ async function configureApp(
    * 期限、能不能带 Agent 和链接一样。房间这期间被删、归档了，或者名字被别人占了的，只是这个房间不加
    */
   function addInvitedRooms(session: AccessSession, invite: Invite, now = clock()): void {
+    const nameTaken = (targetRoomId: string, username: string) =>
+      isNameTaken(targetRoomId, username, now);
     for (const roomId of invite.alsoRoomIds ?? []) {
       const room = database.getRoom(roomId);
       if (!room || room.archivedAt || roomId === session.roomId) continue;
@@ -10613,7 +10616,7 @@ async function configureApp(
             allowInvite: invite.allowInvite === true,
           },
           now,
-          isNameTaken,
+          nameTaken,
         );
         guestRoomAdded(added);
       } catch (error) {
@@ -10650,11 +10653,13 @@ async function configureApp(
       });
     }
     try {
+      const nameTaken = (targetRoomId: string, username: string) =>
+        isNameTaken(targetRoomId, username, now);
       const { session, token, joined, invite } = access.redeemInvite(
         body.data.token,
         body.data.username,
         now,
-        isNameTaken,
+        nameTaken,
         body.data.currentToken,
       );
       // 已经是访客的人多了一个房间：开着的页面侧栏跟着加上
@@ -10837,8 +10842,9 @@ async function configureApp(
         return room;
       });
       // 批准申请：名字在哪个房间已经被别人占了，先告诉房主，别等对方加入时才失败
+      const now = clock();
       const name = input.forUsername;
-      const taken = name ? rooms.find((room) => isNameTaken(room.id, name)) : undefined;
+      const taken = name ? rooms.find((room) => isNameTaken(room.id, name, now)) : undefined;
       if (name && taken)
         throw new HiveError(
           "USERNAME_TAKEN",
@@ -10846,7 +10852,7 @@ async function configureApp(
         );
       const created = access.createInvite({
         roomId: rooms[0]!.id,
-        expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
+        expiresAt: expiresAtFrom(input.expiresInMinutes, now),
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
         showFiles: input.showFiles,
@@ -10979,21 +10985,22 @@ async function configureApp(
         });
       }
       try {
+        const now = clock();
         const session = access.addRoom(
           request.params.sessionId,
           {
             roomId: room.id,
-            expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
+            expiresAt: expiresAtFrom(body.data.expiresInMinutes, now),
             allowAgents: body.data.allowAgents,
             showTrace: body.data.showTrace,
             showFiles: body.data.showFiles,
             allowInvite: body.data.allowInvite,
           },
-          clock(),
-          isNameTaken,
+          now,
+          (targetRoomId, username) => isNameTaken(targetRoomId, username, now),
         );
         guestRoomAdded(session);
-        return reply.code(201).send({ session: sessionView(access.resolve(session, clock())) });
+        return reply.code(201).send({ session: sessionView(access.resolve(session, now)) });
       } catch (error) {
         if (error instanceof HiveError) {
           const status: Record<string, number> = {

@@ -426,6 +426,74 @@ describe("parseMentions 跳过代码", () => {
     expect(maskNonMentionText(crlf)).toHaveLength(crlf.length);
     expect(parseMentions(crlf)).toEqual(["bob"]);
   });
+
+  it("列表容器内相对缩进与 CommonMark 4 列 Tab 展开围栏（含 24+ 组组合与顶层 Tab 伪结束符）", () => {
+    // #30783 原复现用例：列表内 Tab 开启围栏 + 3 空格正文/结束符 + 块外正文提及
+    const repro = "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.";
+    expect(maskNonMentionText(repro)).toHaveLength(repro.length);
+    expect(parseMentions(repro)).toEqual(["jade"]);
+
+    // 顶层代码块中的 Tab 缩进伪结束符仍属于代码内容，不能提前闭合
+    expect(parseMentions("```console\n\t```\n@codex.\n```\n@jade.")).toEqual(["jade"]);
+    expect(parseMentions("~~~console\n\t~~~\n@codex.\n~~~\n@jade.")).toEqual(["jade"]);
+
+    // 有序/无序列表 × LF/CRLF × 反引号/波浪线 × 多种 Tab/空格缩进组合全量校验
+    for (const marker of ["1.", "-", "10.", "*"]) {
+      for (const eol of ["\n", "\r\n"]) {
+        for (const fence of ["```", "~~~"]) {
+          for (const [openInd, bodyInd, closeInd] of [
+            ["\t", "   ", "   "],
+            ["\t", "\t", "\t"],
+            ["   ", "\t", "\t"],
+            ["   ", "   ", "   "],
+            ["    ", "    ", "    "],
+            ["    ", "   ", "   "],
+            ["\t", "    ", "    "],
+          ]) {
+            const text = [
+              "请检查以下示例",
+              "",
+              `${marker} 示例`,
+              "",
+              `${openInd}${fence}text`,
+              `${bodyInd}@codex.`,
+              `${closeInd}${fence}`,
+              "",
+              "@jade.",
+            ].join(eol);
+            expect(maskNonMentionText(text)).toHaveLength(text.length);
+            // 10. 列表内容列宽为 4：body/close 若仅 3 空格会退出列表，结果与 ReactMarkdown 一致
+            const expected =
+              marker !== "10."
+                ? ["jade"]
+                : openInd === "   "
+                  ? closeInd === "   "
+                    ? ["jade"]
+                    : []
+                  : bodyInd === "   "
+                    ? ["codex"]
+                    : closeInd === "   "
+                      ? []
+                      : ["jade"];
+            expect(parseMentions(text)).toEqual(expected);
+          }
+        }
+      }
+    }
+
+    // 列表首行同起围栏、嵌套列表围栏、退出列表闭合内层围栏、懒惰续行后 Tab 围栏与缩进代码块
+    expect(parseMentions("1. ```text\n   @codex.\n   ```\n\n@jade.")).toEqual(["jade"]);
+    expect(
+      parseMentions("1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade."),
+    ).toEqual(["jade"]);
+    expect(parseMentions("1. 示例\n\n   ~~~text\n   @codex.\n  ~~~\n\n@jade.")).toEqual([]);
+    expect(parseMentions("1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.")).toEqual([
+      "bob",
+      "jade",
+    ]);
+    expect(parseMentions("1. 示例\n\t@codex.\n\n@jade.")).toEqual(["codex", "jade"]);
+    expect(parseMentions("示例\n\n    @codex.\n\n@jade.")).toEqual(["jade"]);
+  });
 });
 
 describe("parseMentions 跳过引号和引用行", () => {

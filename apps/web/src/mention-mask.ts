@@ -4,30 +4,229 @@
  * 服务端按这套规则决定唤醒谁，输入框高亮、消息里的 @ 高亮也按它来，看到高亮的才是真的 @。
  */
 
+type MarkdownLineCursor = { index: number; col: number; virtualSpaces: number };
+type MarkdownContainer =
+  { kind: "list"; indent: number; emptyFirstLine: boolean } | { kind: "blockquote" };
+
+function skipMarkdownSpaces(
+  line: string,
+  cursor: MarkdownLineCursor,
+  maxCols = Number.POSITIVE_INFINITY,
+): number {
+  let consumed = 0;
+  while (consumed < maxCols) {
+    if (cursor.virtualSpaces > 0) {
+      const take = Math.min(cursor.virtualSpaces, maxCols - consumed);
+      cursor.virtualSpaces -= take;
+      cursor.col += take;
+      consumed += take;
+      continue;
+    }
+    const ch = line[cursor.index];
+    if (ch === " ") {
+      cursor.index += 1;
+      cursor.col += 1;
+      consumed += 1;
+    } else if (ch === "\t") {
+      // CommonMark §2.2：制表符按 4 列制表位展开，被容器部分消耗后剩余列保留为虚拟空格
+      const tabWidth = 4 - (cursor.col % 4);
+      cursor.index += 1;
+      const take = Math.min(tabWidth, maxCols - consumed);
+      cursor.col += take;
+      cursor.virtualSpaces = tabWidth - take;
+      consumed += take;
+    } else {
+      break;
+    }
+  }
+  return consumed;
+}
+
+function peekMarkdownSpaces(
+  line: string,
+  cursor: MarkdownLineCursor,
+): { spaces: number; blank: boolean } {
+  const probe: MarkdownLineCursor = { ...cursor };
+  const spaces = skipMarkdownSpaces(line, probe);
+  return { spaces, blank: probe.index >= line.length };
+}
+
+function startsInterruptingBlock(line: string, cursor: MarkdownLineCursor): boolean {
+  const info = peekMarkdownSpaces(line, cursor);
+  if (info.blank || info.spaces > 3) return false;
+  const probe: MarkdownLineCursor = { ...cursor };
+  skipMarkdownSpaces(line, probe, info.spaces);
+  const rest = line.slice(probe.index);
+  if (rest[0] === ">") return true;
+  if (/^#{1,6}(?:$|[ \t])/.test(rest)) return true;
+  if (/^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) return true;
+  const open = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+  if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) return true;
+  const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(rest);
+  if (listMatch) {
+    const marker = listMatch[1]!;
+    const isOrdered = marker.length > 1;
+    const afterMarker: MarkdownLineCursor = {
+      index: probe.index + marker.length,
+      col: probe.col + marker.length,
+      virtualSpaces: 0,
+    };
+    const after = peekMarkdownSpaces(line, afterMarker);
+    if (!after.blank && (!isOrdered || Number(marker.slice(0, -1)) === 1)) return true;
+  }
+  return false;
+}
+
 /**
- * 把 Markdown 代码（``` / ~~~ 代码块、行内 `code`）替换成等长空白：代码里写的 @名字 是示例，不算提及。
- * 等长替换保留其余文字的位置。未闭合的反引号按普通文字处理（与 CommonMark 一致）；未闭合的代码块延续到结尾。
+ * 把 Markdown 代码（``` / ~~~ 代码块、缩进代码块、行内 `code`）替换成等长空白：代码里写的 @名字 是示例，不算提及。
+ * 等长替换保留其余文字的位置。按 CommonMark §2.2 / §4.4 / §4.5 / §5.1 / §5.2 跟踪列表与引用容器相对缩进
+ * 与 4 列 Tab 展开；未闭合的反引号按普通文字处理，未闭合的代码块延续到容器结束或文末。
  */
 export function maskMarkdownCode(content: string): string {
   const blank = (text: string) => text.replace(/[^\n]/g, " ");
-  let fence: { char: string; length: number } | null = null;
+  const containers: MarkdownContainer[] = [];
+  let fence: { char: string; length: number; depth: number } | null = null;
+  let inParagraph = false;
   const fenced = content
     .split("\n")
     .map((rawLine) => {
       const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      const cursor: MarkdownLineCursor = { index: 0, col: 0, virtualSpaces: 0 };
+      let matched = 0;
+      let isBlank = false;
+      for (const container of containers) {
+        const info = peekMarkdownSpaces(line, cursor);
+        if (container.kind === "blockquote") {
+          if (info.spaces <= 3 && !info.blank) {
+            const probe: MarkdownLineCursor = { ...cursor };
+            skipMarkdownSpaces(line, probe, info.spaces);
+            if (line[probe.index] === ">") {
+              probe.index += 1;
+              probe.col += 1;
+              skipMarkdownSpaces(line, probe, 1);
+              cursor.index = probe.index;
+              cursor.col = probe.col;
+              cursor.virtualSpaces = probe.virtualSpaces;
+              matched += 1;
+              continue;
+            }
+          }
+          break;
+        }
+        if (info.blank) {
+          if (container.emptyFirstLine) break;
+          isBlank = true;
+          matched += 1;
+          continue;
+        }
+        if (info.spaces >= container.indent) {
+          skipMarkdownSpaces(line, cursor, container.indent);
+          container.emptyFirstLine = false;
+          matched += 1;
+          continue;
+        }
+        break;
+      }
+      if (peekMarkdownSpaces(line, cursor).blank) isBlank = true;
+      if (matched < containers.length) {
+        // CommonMark 懒惰段落续行：未遇空行、未在围栏内且不开启新块时保留外层容器栈
+        if (!isBlank && !fence && inParagraph && !startsInterruptingBlock(line, cursor)) {
+          return rawLine;
+        }
+        containers.length = matched;
+        if (fence && fence.depth > matched) fence = null;
+        inParagraph = false;
+      }
+      if (isBlank) {
+        inParagraph = false;
+        return fence ? " ".repeat(rawLine.length) : rawLine;
+      }
       if (fence) {
-        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-        if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
-          fence = null;
+        const { spaces } = peekMarkdownSpaces(line, cursor);
+        if (spaces <= 3) {
+          const probe: MarkdownLineCursor = { ...cursor };
+          skipMarkdownSpaces(line, probe, spaces);
+          const rest = line.slice(probe.index);
+          const close = /^(`{3,}|~{3,})[ \t]*$/.exec(rest);
+          if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+            fence = null;
+          }
         }
         return " ".repeat(rawLine.length);
       }
-      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      // CommonMark §4.5：反引号围栏的信息串不能含反引号（避免把单行 ```code``` 当成围栏开头）
-      if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
-        fence = { char: open[1]![0]!, length: open[1]!.length };
+      while (true) {
+        const containerStartCol = cursor.col;
+        const info = peekMarkdownSpaces(line, cursor);
+        if (info.blank || info.spaces > 3) break;
+        const probe: MarkdownLineCursor = { ...cursor };
+        skipMarkdownSpaces(line, probe, info.spaces);
+        const rest = line.slice(probe.index);
+        if (rest[0] === ">") {
+          probe.index += 1;
+          probe.col += 1;
+          skipMarkdownSpaces(line, probe, 1);
+          cursor.index = probe.index;
+          cursor.col = probe.col;
+          cursor.virtualSpaces = probe.virtualSpaces;
+          containers.push({ kind: "blockquote" });
+          inParagraph = false;
+          continue;
+        }
+        if (/^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) {
+          inParagraph = false;
+          break;
+        }
+        const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(rest);
+        if (listMatch) {
+          const marker = listMatch[1]!;
+          const isOrdered = marker.length > 1;
+          const afterMarker: MarkdownLineCursor = {
+            index: probe.index + marker.length,
+            col: probe.col + marker.length,
+            virtualSpaces: 0,
+          };
+          const after = peekMarkdownSpaces(line, afterMarker);
+          if (inParagraph && (after.blank || (isOrdered && Number(marker.slice(0, -1)) !== 1))) {
+            break;
+          }
+          const padding = after.blank || after.spaces >= 5 ? 1 : after.spaces;
+          skipMarkdownSpaces(line, afterMarker, padding);
+          const relIndent = afterMarker.col - containerStartCol + (after.blank ? 1 : 0);
+          cursor.index = afterMarker.index;
+          cursor.col = afterMarker.col;
+          cursor.virtualSpaces = afterMarker.virtualSpaces;
+          containers.push({ kind: "list", indent: relIndent, emptyFirstLine: after.blank });
+          inParagraph = false;
+          if (after.blank) break;
+          continue;
+        }
+        break;
+      }
+      const leaf = peekMarkdownSpaces(line, cursor);
+      if (leaf.blank) {
+        inParagraph = false;
+        return rawLine;
+      }
+      if (leaf.spaces >= 4 && !inParagraph) {
         return " ".repeat(rawLine.length);
       }
+      if (leaf.spaces <= 3) {
+        const probe: MarkdownLineCursor = { ...cursor };
+        skipMarkdownSpaces(line, probe, leaf.spaces);
+        const rest = line.slice(probe.index);
+        const open = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+        // CommonMark §4.5：反引号围栏的信息串不能含反引号（避免把单行 ```code``` 当成围栏开头）
+        if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
+          fence = { char: open[1]![0]!, length: open[1]!.length, depth: containers.length };
+          inParagraph = false;
+          return " ".repeat(rawLine.length);
+        }
+        if (/^#{1,6}(?:$|[ \t])/.test(rest) || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) {
+          inParagraph = false;
+          return rawLine;
+        }
+      }
+      inParagraph = true;
       return rawLine;
     })
     .join("\n");

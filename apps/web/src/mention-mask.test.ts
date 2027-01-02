@@ -1,3 +1,8 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 import { describe, expect, it } from "vitest";
 import * as protocol from "@superhive/protocol";
 import {
@@ -32,6 +37,11 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       "~~~ @codex.",
       "```@codex.``` @bob.",
       "```console\r\n```~\r\n@codex.\r\n```\r\n@bob.",
+      "请检查以下示例\n\n1. 示例\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
+      "请检查以下示例\r\n\r\n- 示例\r\n\r\n\t```text\r\n   @codex.\r\n   ```\r\n\r\n@jade.",
+      "```console\n\t```\n@codex.\n```\n@jade.",
+      "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade.",
+      "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade.",
       "",
     ];
     const knownSets: Array<readonly string[] | undefined> = [
@@ -112,5 +122,73 @@ describe("网页的 @ 遮挡与提及解析规则", () => {
       }
     }
     expect(checked).toBe(prefixes.length * cores.length * suffixes.length * knownSets.length);
+  });
+
+  it("列表容器内相对缩进、Tab 展开与顶层伪结束符，与 ReactMarkdown（remark-gfm + remark-breaks）渲染结果 100% 一致", () => {
+    const renderedMentions = (md: string): string[] => {
+      const html = renderToStaticMarkup(
+        React.createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkBreaks] }, md),
+      );
+      const stripped = html
+        .replace(/<blockquote[\s\S]*?<\/blockquote>/g, " ")
+        .replace(/<pre[\s\S]*?<\/pre>/g, " ")
+        .replace(/<code[\s\S]*?<\/code>/g, " ")
+        .replace(/<[^>]+>/g, " ");
+      const names = new Set<string>();
+      for (const match of stripped.matchAll(/@([a-zA-Z0-9_-]+)/g)) {
+        names.add(match[1]!);
+      }
+      return [...names];
+    };
+
+    const cases: Array<[string, string]> = [];
+    // 有序/无序列表 × LF/CRLF × 反引号/波浪线 × 7 组 Tab/空格缩进（含 #30783 全部 24 组）
+    for (const marker of ["1.", "-", "10.", "*"]) {
+      for (const eol of ["\n", "\r\n"]) {
+        for (const fence of ["```", "~~~"]) {
+          for (const [openInd, bodyInd, closeInd] of [
+            ["\t", "   ", "   "],
+            ["\t", "\t", "\t"],
+            ["   ", "\t", "\t"],
+            ["   ", "   ", "   "],
+            ["    ", "    ", "    "],
+            ["    ", "   ", "   "],
+            ["\t", "    ", "    "],
+          ]) {
+            const md = [
+              "请检查以下示例",
+              "",
+              `${marker} 示例`,
+              "",
+              `${openInd}${fence}text`,
+              `${bodyInd}@codex.`,
+              `${closeInd}${fence}`,
+              "",
+              "@jade.",
+            ].join(eol);
+            cases.push([`${marker}/${eol === "\n" ? "LF" : "CRLF"}/${fence}/${openInd}`, md]);
+          }
+        }
+      }
+    }
+    cases.push(
+      ["top-level tab pseudo close", "```console\n\t```\n@codex.\n```\n@jade."],
+      ["top-level tilde tab pseudo close", "~~~console\n\t~~~\n@codex.\n~~~\n@jade."],
+      ["top-level mixed close", "```console\n```~\n@codex.\n```\n@jade."],
+      ["list same-line fence", "1. ```text\n   @codex.\n   ```\n\n@jade."],
+      ["nested list fence", "1. outer\n   - inner\n     ```text\n     @codex.\n     ```\n@jade."],
+      ["ol exit closes fence", "1. 示例\n\n   ~~~text\n   @codex.\n  ~~~\n\n@jade."],
+      ["empty list item + blank + tab", "1.\n\n\t~~~text\n   @codex.\n   ~~~\n\n@jade."],
+      ["lazy para + tab fence", "1. 示例\n@bob\n\t~~~text\n   @codex.\n   ~~~\n\n@jade."],
+      ["list + tab para no blank", "1. 示例\n\t@codex.\n\n@jade."],
+      ["top-level 4-space indented code", "示例\n\n    @codex.\n\n@jade."],
+    );
+
+    for (const [label, md] of cases) {
+      expect(maskMarkdownCode(md), label).toBe(protocol.maskMarkdownCode(md));
+      expect(maskMarkdownCode(md), label).toHaveLength(md.length);
+      expect(parseMentions(md), label).toEqual(protocol.parseMentions(md));
+      expect(parseMentions(md), label).toEqual(renderedMentions(md));
+    }
   });
 });
