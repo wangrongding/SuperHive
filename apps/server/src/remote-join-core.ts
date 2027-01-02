@@ -169,6 +169,8 @@ export const STORED_KEYS = [GUEST_TOKEN_KEY, OWNER_TOKEN_KEY, USERNAME_KEY] as c
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字，不能以句点结尾） */
 const NAME = /^(?=.{1,32}$)[\p{L}\p{N}_.-]*[\p{L}\p{N}_-]$/u;
+/** 历史已存在访客身份的名字（兼容升级前创建的末尾带句点名字，仅用于识别已有有效会话与复用原身份） */
+const LEGACY_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
 const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
 /** 房主登录票：扫码的是 hop_ 加一段 base64url，飞书卡片的是 hoi_ 加「载荷.签名」 */
 const LOGIN_TICKET = /^[A-Za-z0-9_.-]{8,1024}$/;
@@ -303,7 +305,7 @@ function guestOf(body: Record<string, unknown>, token: string): GuestSession | u
     body.role !== "guest" ||
     (body.kind !== undefined && body.kind !== "human") ||
     typeof body.username !== "string" ||
-    !NAME.test(body.username) ||
+    !LEGACY_NAME.test(body.username) ||
     typeof body.roomId !== "string" ||
     !ROOM_ID.test(body.roomId) ||
     expiresAt === undefined
@@ -607,9 +609,12 @@ export async function runJoin(
     if (!guest || !preview.roomId || !canEnter(guest, preview.roomId)) {
       if (preview.state !== "valid") return { status: "failed", code: inviteError(preview.state) };
       const username = request.username?.trim();
-      if (!validJoinName(username)) return { status: "failed", code: "INVALID_NAME" };
-      // 同一个名字就是同一个人：对方支持时带上现在的身份，把这个房间加上去，令牌不变
-      const keep = guest?.rooms && sameName(guest.username, username) ? guest : undefined;
+      // 同一个名字就是同一个人：对方支持时带上现在的有效身份，把这个房间加上去，令牌不变（兼容历史带点旧身份）
+      const keep =
+        guest?.rooms && username && sameName(guest.username, username) ? guest : undefined;
+      if (!username || (!keep && !validJoinName(username))) {
+        return { status: "failed", code: "INVALID_NAME" };
+      }
       const redeemed = await call(deps, `${link.origin}/api/invites/redeem`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

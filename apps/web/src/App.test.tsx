@@ -2619,9 +2619,47 @@ describe("App mention autocomplete", () => {
     expect(FakeWebSocket.instances).toHaveLength(0);
 
     await user.clear(input);
+    await user.type(input, "New.");
+    expect(screen.getByRole("alert").textContent).toBe("名字不能以句点 . 结尾。");
+    expect((screen.getByRole("button", { name: /进入聊天室/ }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    await user.clear(input);
     await user.type(input, "荣顶{Enter}");
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     expect(localStorage.getItem("superhive.username")).toBe("荣顶");
+  });
+
+  it("stops reconnecting and returns to the editable login form when the server rejects initial join with INVALID_NAME", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "New.");
+    render(<App />);
+
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => {
+      socket.open();
+      socket.serverEvent({
+        type: "error",
+        code: "INVALID_NAME",
+        message: "名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。",
+      });
+    });
+
+    const input = await screen.findByLabelText<HTMLInputElement>("你的用户名");
+    expect(input.value).toBe("New.");
+    expect(localStorage.getItem("superhive.username")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("不能以句点 . 结尾");
+    // 不再循环重连
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    await user.clear(input);
+    await user.type(input, "New{Enter}");
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+    expect(localStorage.getItem("superhive.username")).toBe("New");
   });
 
   it("lets the join button be pressed again when the login page stays up", () => {

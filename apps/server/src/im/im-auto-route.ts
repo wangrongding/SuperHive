@@ -61,9 +61,40 @@ const SEPARATORS = /^[\s,，:：]+/u;
 const ROOM_TOKEN = /^[^\s,，:：#＃@＠]{1,64}/u;
 // 先匹配完整连续 token 再剥离句末句点并校验长度，避免超长词（如 codex + 59 个点 + x）被截断成误路由
 const AGENT_TOKEN = /^[\p{L}\p{N}_.-]+/u;
+const ANY_MENTION_TOKEN = /(?<![A-Za-z0-9_.])[@＠]([\p{L}\p{N}_.-]+)/gu;
 
 function lower(value: string): string {
   return value.toLocaleLowerCase();
+}
+
+function collectDotNames(rooms: RouteRoom[], humans: string[] = []): Set<string> | undefined {
+  let knownDotNames: Set<string> | undefined;
+  for (const room of rooms) {
+    for (const agent of room.agents) {
+      if (agent.endsWith(".") && agent.replace(/\.+$/, "").length > 0) {
+        knownDotNames ??= new Set();
+        knownDotNames.add(lower(agent));
+      }
+    }
+  }
+  for (const human of humans) {
+    if (human.endsWith(".") && human.replace(/\.+$/, "").length > 0) {
+      knownDotNames ??= new Set();
+      knownDotNames.add(lower(human));
+    }
+  }
+  return knownDotNames;
+}
+
+/** 剥离超长或空 @/＠ 提及词，防止关键词匹配把前缀（如 codex + 59 个点 + x 中的 codex）误当房间/成员名 */
+function stripOverlongMentions(
+  text: string,
+  knownDotNames: ReadonlySet<string> | undefined,
+): string {
+  return text.replace(ANY_MENTION_TOKEN, (whole, rawToken: string) => {
+    const resolved = resolveMentionToken(rawToken, knownDotNames);
+    return !resolved || resolved.length > MENTION_MAX_LENGTH ? " " : whole;
+  });
 }
 
 /** 去处后面要么结束，要么是空白、逗号、冒号 */
@@ -167,21 +198,7 @@ function agentDirective(
   humans: string[],
 ): Directive {
   const rawToken = AGENT_TOKEN.exec(rest)?.[0];
-  let knownDotNames: Set<string> | undefined;
-  for (const room of rooms) {
-    for (const agent of room.agents) {
-      if (agent.endsWith(".") && agent.replace(/\.+$/, "").length > 0) {
-        knownDotNames ??= new Set();
-        knownDotNames.add(lower(agent));
-      }
-    }
-  }
-  for (const human of humans) {
-    if (human.endsWith(".") && human.replace(/\.+$/, "").length > 0) {
-      knownDotNames ??= new Set();
-      knownDotNames.add(lower(human));
-    }
-  }
+  const knownDotNames = collectDotNames(rooms, humans);
   const token = rawToken ? resolveMentionToken(rawToken, knownDotNames) : "";
   if (!token || token.length > MENTION_MAX_LENGTH) return { kind: "none" };
   const current = rooms.find((room) => room.id === currentRoomId);
@@ -192,7 +209,15 @@ function agentDirective(
   const names = [...new Set(others.flatMap((room) => room.agents))];
   const hits = matchAgents(token, names, "loose");
   if (!hits.length) return { kind: "missing", sigil: "@", token };
-  const content = `@${hits[0]}${rest.slice(token.length)}`;
+  const tail = rest.slice(token.length);
+  const trailing = tail.startsWith(".") ? /^[\p{L}\p{N}_.-]+/u.exec(tail)?.[0] : undefined;
+  const sep =
+    trailing &&
+    resolveMentionToken(`${hits[0]}${trailing}`, knownDotNames).toLocaleLowerCase() !==
+      lower(hits[0]!)
+      ? " "
+      : "";
+  const content = `@${hits[0]}${sep}${tail}`;
   if (hits.length > 1) {
     return {
       kind: "ambiguous",
@@ -260,6 +285,8 @@ export function keywordGuess(
   currentRoomId: string,
 ): RoomGuess | undefined {
   if (rooms.length < 2) return undefined;
+  const cleaned = stripOverlongMentions(text, collectDotNames(rooms));
+  if (!cleaned.trim()) return undefined;
   const agentHomes = new Map<string, number>();
   for (const room of rooms) {
     for (const agent of room.agents) agentHomes.set(agent, (agentHomes.get(agent) ?? 0) + 1);
@@ -267,16 +294,16 @@ export function keywordGuess(
   const scored = rooms
     .map((room) => {
       let score = 0;
-      if (mentions(text, room.name) || (room.id !== room.name && mentions(text, room.id))) {
+      if (mentions(cleaned, room.name) || (room.id !== room.name && mentions(cleaned, room.id))) {
         score += 3;
       }
       const folder = basename(room.workspace);
       // 工作区目录名够长才算明确（「web」「app」这种太常见）
-      if (folder && folder !== room.name && folder !== room.id && mentions(text, folder)) {
+      if (folder && folder !== room.name && folder !== room.id && mentions(cleaned, folder)) {
         score += folder.length >= 5 ? 3 : 2;
       }
       // 只在这个房间里的 Agent 名写全了，和写房间名一样明确
-      if (room.agents.some((agent) => agentHomes.get(agent) === 1 && mentions(text, agent))) {
+      if (room.agents.some((agent) => agentHomes.get(agent) === 1 && mentions(cleaned, agent))) {
         score += 3;
       }
       return { room, score };

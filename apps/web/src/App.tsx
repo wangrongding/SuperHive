@@ -347,6 +347,7 @@ export function App({
   const [username, setUsername] = useState(
     () => guest?.username ?? localStorage.getItem(storedUsernameKey) ?? "",
   );
+  const [loginDraft, setLoginDraft] = useState<{ username?: string; error?: string }>();
   /**
    * 访客能进的房间，各房间的期限和权限各管各的。在别的页面兑换了新房间、房主让他也进、某个房间结束时跟着刷新。
    * 换房间的判断读 ref：刚兑换完就要切过去，等不到这一轮渲染
@@ -2125,6 +2126,17 @@ export function App({
     upsertRoom,
     removeRoom,
     onAccessLost,
+    onInvalidName: (message) => {
+      if (!guest) {
+        const rejected = username;
+        localStorage.removeItem(storedUsernameKey);
+        setLoginDraft({ username: rejected, error: message });
+        setError(undefined);
+        setUsername("");
+        return;
+      }
+      setError(message);
+    },
     setConnectionState,
     setError,
     setArtifactsEpoch,
@@ -2633,8 +2645,13 @@ export function App({
   if (!username) {
     return (
       <LoginDialog
+        key={loginDraft ? `retry:${loginDraft.username ?? ""}` : "default"}
         reduceMotion={reduceMotion}
+        initialUsername={loginDraft?.username}
+        initialError={loginDraft?.error}
         onJoin={(nextUsername) => {
+          setLoginDraft(undefined);
+          setError(undefined);
           localStorage.setItem(storedUsernameKey, nextUsername);
           setUsername(nextUsername);
           if (messageNotifications !== "off") void ensureNotificationPermission();

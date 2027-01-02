@@ -7690,6 +7690,71 @@ describe("IM 推送档位", () => {
     }
   });
 
+  it("helper 与 helper. 共存时，飞书选人卡选无点 helper（纯文本与带附件）仅唤醒 helper，绝不误派给 helper.", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-pick-dot-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    try {
+      const seed = new HiveDatabase(dbPath);
+      seed.upsertParticipant({ roomId: "general", username: "helper.", type: "agent" });
+      seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+      seed.close();
+
+      const {
+        fake,
+        join,
+        helper: helperPlain,
+      } = await setup({
+        richCards: true,
+        databasePath: dbPath,
+      });
+      const helperDot = await join("helper.", "agent");
+
+      const cases: Array<{ text: string; files?: Array<{ key: string; kind: "image" }> }> = [
+        { text: "Could you check this @hel." },
+        { text: "Could you check this @hel..." },
+        { text: "Could you check this @hel.", files: [{ key: "img_pick_1", kind: "image" }] },
+        { text: "Could you check this @hel...", files: [{ key: "img_pick_2", kind: "image" }] },
+      ];
+      for (const [index, sample] of cases.entries()) {
+        const extId = `pick-dot-${index}`;
+        fake.emit({
+          text: sample.text,
+          externalId: extId,
+          ...(sample.files ? { files: sample.files } : {}),
+        });
+        const card = await until(() =>
+          fake.sent.find(
+            (item) =>
+              item.replyTo === extId &&
+              item.rich?.picker === true &&
+              item.rich.actions?.some((action) => action.label === "helper") &&
+              item.rich.actions?.some((action) => action.label === "helper."),
+          ),
+        );
+        const pickPlain = card.rich!.actions!.find((action) => action.label === "helper")!;
+        expect(fake.click(card, pickPlain.value)).toBeTruthy();
+
+        const delivered = (
+          (await helperPlain.next((event) => event.type === "agent.mentioned")) as {
+            message: ChatMessage;
+          }
+        ).message;
+        expect(delivered.mentions).toEqual(["helper"]);
+        expect(delivered.content).toContain("@helper ");
+        if (sample.files) {
+          expect(delivered.attachments?.length).toBe(1);
+        }
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(helperDot.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("回复飞书群卡片时，引用行和围栏代码块里的 @ 不误唤醒其他成员，群内邮箱不改写，新访客去掉末尾句点", async () => {
     const env = await setup({ richCards: true });
     const { fake, helper, rd, join } = env;

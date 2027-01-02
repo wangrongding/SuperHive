@@ -190,5 +190,16 @@ describe("关键词兜底", () => {
     expect(keywordGuess("rd-claude 看下", ROOMS, "zwork")).toBeUndefined();
     expect(keywordGuess("zworking on it", ROOMS, "build")).toBeUndefined();
     expect(keywordGuess("zwork 看下", ROOMS.slice(1, 2), "build")).toBeUndefined();
+    // 65 字符超长 @/＠ 提及词（codex + 59 个点 + x）不按点切开把前缀 codex 当成关键词跨房路由
+    const simpleRooms: RouteRoom[] = [
+      { id: "general", name: "general", agents: ["claude"] },
+      { id: "zwork", name: "zwork", agents: ["codex"] },
+    ];
+    const overlong = `codex${".".repeat(59)}x`;
+    expect(keywordGuess(`@${overlong} 看下`, simpleRooms, "general")).toBeUndefined();
+    expect(keywordGuess(`＠${overlong} 看下`, simpleRooms, "general")).toBeUndefined();
+    expect(keywordGuess(`请看 @${overlong}`, simpleRooms, "general")).toBeUndefined();
+    // 正常句末句点的关键词照常生效
+    expect(keywordGuess("ask codex.", simpleRooms, "general")).toMatchObject({ roomId: "zwork" });
   });
 });

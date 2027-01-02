@@ -2170,7 +2170,7 @@ export function NearbyKnockSection({
                       autoComplete="nickname"
                       spellCheck={false}
                       autoFocus
-                      invalid={Boolean(error)}
+                      invalid={Boolean(error || name.trim().endsWith("."))}
                       placeholder={t("例如 alice")}
                       onChange={(event) => {
                         setName(event.target.value);
@@ -2185,9 +2185,9 @@ export function NearbyKnockSection({
                     />
                     <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
                   </label>
-                  {error && (
+                  {(error || name.trim().endsWith(".")) && (
                     <small className="nearby-peer-error" role="alert">
-                      {error}
+                      {error ?? t("名字不能以句点 . 结尾。")}
                     </small>
                   )}
                   <div className="nearby-knock-form-foot">
@@ -2206,7 +2206,7 @@ export function NearbyKnockSection({
                         size="sm"
                         variant="primary"
                         loading={sending === peer.id}
-                        disabled={!name.trim()}
+                        disabled={!name.trim() || name.trim().endsWith(".")}
                         aria-label={t("发送申请")}
                         onClick={() => void send(peer)}
                       >

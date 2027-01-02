@@ -11,15 +11,23 @@ export const LOGIN_BUSY_RESET_MS = 4_000;
 
 export function LoginDialog({
   reduceMotion,
+  initialUsername,
+  initialError,
   onJoin,
 }: {
   reduceMotion: boolean;
+  initialUsername?: string;
+  initialError?: string;
   onJoin: (username: string) => void;
 }) {
-  const [username, setUsername] = useState(localStorage.getItem(storedUsernameKey) ?? "");
-  const [error, setError] = useState<string>();
+  const [username, setUsername] = useState(
+    initialUsername ?? localStorage.getItem(storedUsernameKey) ?? "",
+  );
+  const [error, setError] = useState<string | undefined>(initialError);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const endsWithDot = username.trim().endsWith(".");
+  const shownError = error ?? (endsWithDot ? t("名字不能以句点 . 结尾。") : undefined);
   useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
@@ -85,6 +93,11 @@ export function LoginDialog({
                   input?.focus();
                   return;
                 }
+                if (clean.endsWith(".")) {
+                  setError(t("名字不能以句点 . 结尾。"));
+                  input?.focus();
+                  return;
+                }
                 if (input?.validity.patternMismatch) {
                   setError(t("只能用中英文、数字、点、下划线与连字符。"));
                   input.focus();
@@ -100,7 +113,7 @@ export function LoginDialog({
               }}
             >
               <label htmlFor="username">{t("你的用户名")}</label>
-              <div className={`login-field ${error ? "invalid" : ""}`}>
+              <div className={`login-field ${shownError ? "invalid" : ""}`}>
                 <Input
                   ref={inputRef}
                   size="lg"
@@ -117,16 +130,16 @@ export function LoginDialog({
                   placeholder={t("例如 rongding…")}
                   autoComplete="username"
                   spellCheck={false}
-                  invalid={Boolean(error)}
+                  invalid={Boolean(shownError)}
                   aria-describedby="username-hint"
                 />
               </div>
               <p
                 id="username-hint"
-                className={`fine-print ${error ? "error" : ""}`}
-                role={error ? "alert" : undefined}
+                className={`fine-print ${shownError ? "error" : ""}`}
+                role={shownError ? "alert" : undefined}
               >
-                {error ?? t("支持中英文、数字、点、下划线与连字符。")}
+                {shownError ?? t("支持中英文、数字、点、下划线与连字符。")}
               </p>
               <Button
                 type="submit"
@@ -134,6 +147,7 @@ export function LoginDialog({
                 size="lg"
                 block
                 className="login-submit"
+                disabled={endsWithDot}
                 loading={busy}
               >
                 <span>{busy ? t("正在进入…") : t("进入聊天室")}</span>

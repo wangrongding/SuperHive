@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPromptResult } from "./desktop-bridge";
 import { installDesktopPrompts } from "./desktop-prompts";
@@ -1290,5 +1290,88 @@ describe("浏览器里（网页版）：由本机 Hive 代查、代加入，点�
         "名字只能用字母、数字、下划线、点和短横线，最多 32 个字，不能以句点 . 结尾。",
       ),
     ).toBeTruthy();
+  });
+
+  it("有效历史带点访客复用原身份加入第二房时保持可用，不出现文案与禁用按钮矛盾", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const join = vi.fn(async () => ({
+      status: "joined" as const,
+      openUrl: "http://10.0.0.2:8787/#design",
+      identity: { kind: "guest" as const, username: "Guest.", roomId: "design", expiresAt: null },
+    }));
+    const api = guestRooms({
+      inspect: vi.fn(async () => ({
+        origin: "http://10.0.0.2:8787",
+        host: "10.0.0.2:8787",
+        roomId: "design",
+        lastName: "Guest.",
+        identity: {
+          kind: "invite" as const,
+          state: "valid" as const,
+          roomId: "design",
+          roomName: "设计评审",
+          expiresAt: null,
+          previous: { username: "Guest.", roomId: "general", multiRoom: true },
+        },
+      })),
+      join,
+    });
+    try {
+      render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+      await pasteLink();
+      await screen.findByText("# 设计评审");
+      expect(screen.queryByText("名字不能以句点 . 结尾。")).toBeNull();
+      expect(screen.getByText("Guest.")).toBeTruthy();
+      expect((joinButton() as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(joinButton());
+      await waitFor(() =>
+        expect(join).toHaveBeenCalledWith(expect.objectContaining({ username: "Guest." })),
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("加入弹窗通过 Esc、点遮罩和点关闭按钮关闭后把焦点还给触发按钮，且 Shift+Tab 不跳出弹窗", async () => {
+    const api = guestRooms();
+    const { container } = render(
+      <div>
+        <button type="button" onClick={() => openJoinDialog()}>
+          加入别人的房间
+        </button>
+        <JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />
+      </div>,
+    );
+    const trigger = screen.getByRole("button", { name: "加入别人的房间" });
+
+    // 1. 打开后从首个可聚焦元素按 Shift+Tab 留在弹窗内，按 Esc 关闭回焦
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "加入别人的房间" });
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+    closeBtn.focus();
+    fireEvent.keyDown(closeBtn, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(closeBtn);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    // 2. 点遮罩关闭回焦
+    trigger.focus();
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "加入别人的房间" });
+    const scrim = container.querySelector<HTMLButtonElement>(".room-dialog-scrim")!;
+    fireEvent.click(scrim);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    // 3. 点关闭 × 按钮关闭回焦
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog3 = await screen.findByRole("dialog", { name: "加入别人的房间" });
+    fireEvent.click(within(dialog3).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
   });
 });

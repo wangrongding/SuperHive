@@ -547,4 +547,99 @@ describe("room to-dos", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps explicit to-do handoff queued for an offline trailing-dot agent instead of letting the lead agent take over", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-todos-offline-dot-"));
+    const filename = path.join(dir, "hive.sqlite");
+    let now = Date.parse("2027-01-02T10:00:00.000Z");
+    try {
+      const seed = new HiveDatabase(filename);
+      const legacyDot = seed.upsertParticipant({
+        roomId: "general",
+        username: "worker.",
+        type: "agent",
+      });
+      seed.upsertParticipant({ roomId: "general", username: "lead", type: "agent" });
+      seed.updateRoom("general", { leadAgent: "lead", leadMode: "manual" });
+      seed.close();
+
+      const app = await buildApp({
+        databasePath: filename,
+        token: "test-token",
+        staticDir: "/not-present",
+        sandbox: true,
+        now: () => now,
+      });
+      await app.listen({ host: "127.0.0.1", port: 0 });
+      close = () => app.close();
+      const port = (app.server.address() as AddressInfo).port;
+      const connect = async (name: string, type: "human" | "agent") => {
+        const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+        peers.push(peer);
+        peer.send({
+          type: "participant.join",
+          username: name,
+          participantType: type,
+          roomId: "general",
+          token: "test-token",
+        });
+        const snapshot = await peer.next((event) => event.type === "room.snapshot");
+        if (snapshot.type !== "room.snapshot") throw new Error("No snapshot");
+        return { peer, self: snapshot.self };
+      };
+      await connect("owner", "human");
+      const lead = await connect("lead", "agent");
+      // worker. 已经离线超过 160 秒（超过 awayAgent 阈值）
+      now += 160_000;
+
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/rooms/general/todos",
+        headers: OWNER,
+        payload: { username: "owner", title: "Offline worker dot handoff" },
+      });
+      expect(created.statusCode).toBe(201);
+      const todo = created.json().todo as Todo;
+
+      const handed = await app.inject({
+        method: "POST",
+        url: `/api/rooms/general/todos/${todo.id}/handoff`,
+        headers: OWNER,
+        payload: {
+          username: "owner",
+          agentId: legacyDot.id,
+          clientMessageId: "handoff-offline-dot-1",
+          locale: "zh-CN",
+        },
+      });
+      expect(handed.statusCode).toBe(200);
+      const payload = handed.json();
+      expect(payload.message.mentions).toEqual(["worker."]);
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(lead.peer.events.filter((event) => event.type === "agent.mentioned")).toEqual([]);
+      const invRes = await app.inject({
+        method: "GET",
+        url: "/api/invocations",
+        headers: OWNER,
+      });
+      const invocations = invRes.json().invocations as Array<{
+        messageId: string;
+        agentId: string;
+        agentName: string;
+        status: string;
+      }>;
+      const forTodo = invocations.filter((inv) => inv.messageId === payload.message.id);
+      expect(forTodo).toHaveLength(1);
+      expect(forTodo[0]).toMatchObject({
+        agentId: legacyDot.id,
+        agentName: "worker.",
+        status: "queued",
+      });
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

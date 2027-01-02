@@ -1885,11 +1885,13 @@ export class ImHub {
       : [];
     const recipients = () => {
       const agents = this.targetAgents(connection.roomId);
-      const ids = explicitTargetIds?.length
-        ? agents.filter((agent) => explicitTargetIds.includes(agent.id)).map((agent) => agent.id)
-        : agents
-            .filter((agent) => names.includes(agent.username.toLocaleLowerCase()))
-            .map((agent) => agent.id);
+      const ids = agents
+        .filter(
+          (agent) =>
+            explicitTargetIds?.includes(agent.id) ||
+            names.includes(agent.username.toLocaleLowerCase()),
+        )
+        .map((agent) => agent.id);
       if (ids.length) return ids.sort().join(",");
       const lead = this.leadOf(connection.roomId);
       return `default:${agents.find((agent) => agent.username === lead)?.id ?? ""}`;
@@ -5235,6 +5237,11 @@ export class ImHub {
     if ((sessionId && !candidate) || !this.canTarget(connection.roomId, agent, candidate?.id)) {
       return { ok: false, reason: this.t(connection, "im.pick.notInRoom", { name: agent }) };
     }
+    const targetAgent =
+      (candidate
+        ? this.targetAgents(connection.roomId).find((item) => item.id === candidate.id)
+        : undefined) ??
+      this.targetAgents(connection.roomId).find((item) => item.username === agent);
     const inbound: ImInbound = {
       externalId: pending.externalId,
       chatId: pending.chatId,
@@ -5246,7 +5253,9 @@ export class ImHub {
       ...(pending.replyToExternalId ? { replyToExternalId: pending.replyToExternalId } : {}),
       ...(pending.rootExternalId ? { rootExternalId: pending.rootExternalId } : {}),
     };
-    const content = applyChoice(pending.text, pending.token, agent, Boolean(sessionId));
+    const roomNames = this.deps.participants(connection.roomId).map((item) => item.username);
+    const content = applyChoice(pending.text, pending.token, agent, Boolean(sessionId), roomNames);
+    const explicitTargetIds = targetAgent ? [targetAgent.id] : undefined;
     const inputId = pending.externalId;
     // 与原消息直接发进房间时同一个幂等键：重复点击只发一次。
     const clientMessageId =
@@ -5263,6 +5272,7 @@ export class ImHub {
           pending.files,
           clientMessageId,
           sessionId,
+          explicitTargetIds,
         ),
       };
     }
@@ -5271,6 +5281,7 @@ export class ImHub {
       posted = this.postAsImBridge(connection, () =>
         this.deps.post(owner, {
           ...this.composeInbound(connection, inbound, content, sessionId),
+          ...(explicitTargetIds ? { explicitTargetIds } : {}),
           ...(sessionId && sessionId !== "main" ? { sessionId } : {}),
           clientMessageId,
           via: { channel: connection.channel },

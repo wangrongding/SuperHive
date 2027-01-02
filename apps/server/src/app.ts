@@ -4974,9 +4974,16 @@ async function configureApp(
     const targets = [...message.mentions];
     // 访客（及其 Agent）发出的 @：房主的 Agent 可能有本机完全权限，未获授权时等房主批准
     const senderGuest = options.receipt ? undefined : guestSessionOf(participant);
-    // 房间设了主 Agent 时，人发的、没有 @ 任何人的消息也有人接（未授权访客的不算，免得闲聊堆满待批准）
+    // 房间设了主 Agent 时，人发的、没有 @ 任何人的消息也有人接（未授权访客、待办显式交接，
+    // 或显式目标里仍有未离开的在线成员时跳过）
+    const hasActiveExplicitTarget = explicitTargets.some((agent) => !awayAgent(agent));
     const implicit =
-      !answered && !(senderGuest && !senderGuest.allowAgents) ? implicitTarget(message) : undefined;
+      !answered &&
+      !input.todoHandoff &&
+      !hasActiveExplicitTarget &&
+      !(senderGuest && !senderGuest.allowAgents)
+        ? implicitTarget(message)
+        : undefined;
     if (implicit) targets.push(implicit.agent.username);
     if (
       answered &&
@@ -8987,9 +8994,10 @@ async function configureApp(
       ...database.roomTrailingDotNames(requester.roomId),
       target.username,
     ]);
+    const sep = /^[ \t]{0,3}(?:>|```|~~~)/.test(input.task) ? "\n" : " ";
     const content = mentions.some((mention) => mention.toLocaleLowerCase() === name)
       ? input.task
-      : `@${target.username} ${input.task}`;
+      : `@${target.username}${sep}${input.task}`;
     const existing = database.findMessageByClientId(requester.id, input.clientMessageId);
     if (existing && parent && existing.sessionId !== parent.sessionId)
       throw new HiveError("SESSION_MISMATCH", serverText("error.request.invalid"));
@@ -10625,7 +10633,9 @@ async function configureApp(
         const current = access.resolveToken(body.data.currentToken!, clock());
         return (
           current?.kind === "human" &&
-          current.username.toLocaleLowerCase() === body.data.username.toLocaleLowerCase()
+          Boolean(current.identity) &&
+          current.username.toLocaleLowerCase() === body.data.username.toLocaleLowerCase() &&
+          current.grants.some((grant) => grant.state === "active")
         );
       })();
     if (

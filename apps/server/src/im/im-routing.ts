@@ -72,6 +72,18 @@ function dotNamesOf(names: Iterable<string>): Set<string> | undefined {
   return set;
 }
 
+function needsDotSeparator(
+  agent: string,
+  rest: string,
+  knownDotNames: ReadonlySet<string> | undefined,
+): boolean {
+  if (!rest.startsWith(".")) return false;
+  const trailing = /^[\p{L}\p{N}_.-]+/u.exec(rest)?.[0];
+  if (!trailing) return false;
+  const resolved = resolveMentionToken(`${agent}${trailing}`, knownDotNames);
+  return resolved.toLocaleLowerCase() !== agent.toLocaleLowerCase();
+}
+
 export function resolveAliases(text: string, agents: string[], privateFeishu = false): AliasResult {
   if (!agents.length) return { kind: "none" };
   const exact = new Set(agents.map((name) => name.toLowerCase()));
@@ -89,7 +101,8 @@ export function resolveAliases(text: string, agents: string[], privateFeishu = f
     const hits = matchAgents(trimmed, agents, "loose");
     if (hits.length === 1) {
       changed = true;
-      return `@${hits[0]}${suffix}`;
+      const sep = needsDotSeparator(hits[0]!, suffix, knownDotNames) ? " " : "";
+      return `@${hits[0]}${sep}${suffix}`;
     }
     if (hits.length > 1) ambiguous = { kind: "ambiguous", token: trimmed, candidates: hits };
     return whole;
@@ -109,21 +122,22 @@ export function resolveAliases(text: string, agents: string[], privateFeishu = f
   return { kind: "none" };
 }
 
-/** 选好之后：把简写换成选中的全名（保留句末的 . / ...，开头不带 @ 的词也一起换掉） */
+/** 选好之后：把简写换成选中的全名（保留句末的 . / ...，若会与房间内带点成员名碰撞则用空格隔开） */
 export function applyChoice(
   text: string,
   token: string,
   agent: string,
   privateFeishu = false,
+  knownNames?: Iterable<string>,
 ): string {
   void privateFeishu;
-  const knownDotNames = dotNamesOf([token, agent]);
+  const knownDotNames = dotNamesOf(knownNames ? [token, agent, ...knownNames] : [token, agent]);
   for (const match of maskNonMentionText(text).matchAll(MENTION)) {
     const trimmed = resolveMentionToken(match[1]!, knownDotNames);
     if (trimmed === token) {
-      return (
-        text.slice(0, match.index) + `@${agent}` + text.slice(match.index + 1 + trimmed.length)
-      );
+      const rest = text.slice(match.index + 1 + trimmed.length);
+      const sep = needsDotSeparator(agent, rest, knownDotNames) ? " " : "";
+      return text.slice(0, match.index) + `@${agent}${sep}` + rest;
     }
   }
   if (LEADING_WORD.exec(text)?.[1] === token) return `@${agent}${text.slice(token.length)}`;

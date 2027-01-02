@@ -126,5 +126,15 @@ describe("引号里的 @简写", () => {
     // 历史末尾带点成员（helper. 与 helper 共存）保持精确命中，不剥点也不重复加点
     expect(resolveAliases("@helper. 看下", ["helper.", "helper"], true)).toEqual({ kind: "none" });
     expect(resolveAliases("@helper. 看下", ["helper."], false)).toEqual({ kind: "none" });
+    // 选人卡从 helper / helper. 中选无点 helper 时，与句末句点/省略号隔开，避免拼回 @helper. 误派给 helper.
+    expect(
+      applyChoice("Could you check this @hel.", "hel", "helper", true, ["helper", "helper."]),
+    ).toBe("Could you check this @helper .");
+    expect(
+      applyChoice("Could you check this @hel...", "hel", "helper", true, ["helper", "helper."]),
+    ).toBe("Could you check this @helper ...");
+    expect(
+      applyChoice("Could you check this @hel.", "hel", "helper.", true, ["helper", "helper."]),
+    ).toBe("Could you check this @helper..");
   });
 });
