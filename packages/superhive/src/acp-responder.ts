@@ -719,6 +719,7 @@ type ActiveTurn = {
   signal?: AbortSignal | undefined;
   onProgress?: ((progress: string) => void) | undefined;
   onTrace?: ((step: TraceStep) => void) | undefined;
+  onIrreversibleSideEffect?: AgentReplyInput["onIrreversibleSideEffect"];
   onUsage?: ((usage: AgentUsage) => void) | undefined;
   /** session/prompt 发出的时间：用量里的第一次请求时间 */
   promptAt: number;
@@ -925,6 +926,7 @@ export class AcpResponder implements AgentResponder {
         signal: input.signal,
         onProgress: input.onProgress,
         onTrace: input.onTrace,
+        onIrreversibleSideEffect: input.onIrreversibleSideEffect,
         onUsage: input.onUsage,
         promptAt: Date.now(),
         toolRounds: 0,
@@ -2227,7 +2229,16 @@ export class AcpResponder implements AgentResponder {
     source: "tool_call" | "tool_call_update" | "permission",
   ) {
     const id = update.toolCallId;
-    if (typeof id !== "string" || !id) return;
+    if (typeof id !== "string" || !id) {
+      // RPC 请求编号不能用来关联工具。只在已放行或确已完成时记入本回合，不拼接无编号事件。
+      if (
+        !turn.cancelled &&
+        (source === "permission" || update.status === "completed") &&
+        toolTraceFields(update).irreversibleCommand
+      )
+        turn.onIrreversibleSideEffect?.();
+      return;
+    }
     const started = turn.traceSteps.get(id) ?? turn.finishedCommands.get(id);
     const fields = toolTraceFields(update, started);
     if (source === "permission") {
@@ -2262,7 +2273,8 @@ export class AcpResponder implements AgentResponder {
       )
         turn.finishedCommands.set(id, next);
     } else if (started || turn.traceSteps.size < 1024) turn.traceSteps.set(id, next);
-    if (permissionOnly) return;
+    // 许可也可能在完成之后才给出真实命令，已有步骤的标题误判仍可据此纠正。
+    if (permissionOnly && !started?.status) return;
     if (
       !started ||
       source === "tool_call" ||

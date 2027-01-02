@@ -3368,6 +3368,10 @@ export class AgentBridge {
               this.log(`[hive] Hive 工具（MCP）连不上${clean ? `：${clean}` : ""}`);
             this.room.reportHiveTools(status, clean);
           },
+          onIrreversibleSideEffect: () => {
+            if (slot.active === active && !active.controller.signal.aborted)
+              this.noteSideEffect(active, true);
+          },
           onTrace: (step) => {
             turn.firstOutputAt ??= Date.now();
             if (slot.active !== active || active.controller.signal.aborted) return;
@@ -3379,8 +3383,11 @@ export class AgentBridge {
               changed = true;
             }
             const done = step.status === "ok" || step.status === "error";
+            // ACP 的 completed 可能早于命令实参。只凭标题的疑似写入按调用编号保留在
+            // pendingTools 中，断线或崩溃时不可重放，同一调用补报只读实参后才能解除。
+            const pendingTitle = step.irreversibleCommand === "title";
             if (step.kind === "tool") {
-              if (done) active.pendingTools.delete(step.id);
+              if (done && !pendingTitle) active.pendingTools.delete(step.id);
               else active.pendingTools.add(step.id);
               const pending = active.pendingTools.size > 0;
               if (
@@ -3392,10 +3399,7 @@ export class AgentBridge {
                 changed = true;
               }
             }
-            // ACP 的展示标题可能早于命令实参。未完成的调用已有 pendingTools 兜底，
-            // 仅凭标题的判断等到完成再落盘，避免误判后即使补报只读实参也无法撤销。
-            const irreversible =
-              (done || step.irreversibleCommand !== "title") && isIrreversibleStep(step);
+            const irreversible = !pendingTitle && isIrreversibleStep(step);
             // 本机任务目录由服务端幂等绑定，完成后允许在新目录继续。未确认的创建仍交给人。
             if (
               irreversible &&

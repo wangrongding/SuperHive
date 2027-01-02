@@ -14,7 +14,7 @@ import { ImHub } from "../../../apps/server/src/im/im-hub.js";
 import { MailHub } from "../../../apps/server/src/mail/mail-hub.js";
 import { Peer } from "../../../apps/server/src/test-peer.js";
 import { worktreeGit, WorktreeManager } from "../../../apps/server/src/worktrees.js";
-import { AcpResponder } from "./acp-responder.js";
+import { AcpResponder, decideGuardedAcpPermission } from "./acp-responder.js";
 import { AgentBridge } from "./bridge.js";
 import { FAILOVER_FEATURE } from "./hive-protocol.js";
 import { RoomClient } from "./room-client.js";
@@ -742,6 +742,11 @@ describe("AgentBridge and Server failover", () => {
   const query = { command: ["gh", "pr", "list", "--search", "input-only-marker"] };
   const permission = { permission: { title: "Shell", kind: "execute", rawInput } };
   const display = { ...shell, title: "Search deploy history" };
+  // JSON 序列化只省略工具编号，许可仍保留独立的 JSON-RPC 请求 id。
+  const anonymous = { toolCallId: undefined };
+  const grant = { permission: { ...permission.permission, ...anonymous } };
+  const completed = { ...display, status: "completed" };
+  const lateQuery = { sessionUpdate: "tool_call_update", rawInput: query };
   it.each([
     ["env", "/usr/bin/env bash -lc 'gh pr merge 1 --squash'", true],
     ["cd", "cd project && bash -lc 'gh pr merge 4 --squash'", true],
@@ -768,6 +773,24 @@ describe("AgentBridge and Server failover", () => {
     ["ACP permission", [shell, permission, done], true],
     ["ACP permission first", [permission, shell, done], true],
     ["ACP permission alone", [permission], true],
+    ["ACP anonymous full", [grant], true, "full"],
+    ["ACP anonymous workspace", [grant], true, "workspace"],
+    ["ACP anonymous approved", [grant], true, "approve"],
+    ["ACP anonymous permission title", [{ permission: { ...anonymous, title: comment } }], true],
+    ["ACP anonymous completed", [{ ...completed, ...anonymous, rawInput }], true],
+    ["ACP anonymous completed title", [{ ...announced, ...anonymous, status: "completed" }], true],
+    ["ACP anonymous update", [{ ...done, ...anonymous, rawInput }], true],
+    ["ACP anonymous write then read", [grant, { ...done, rawInput: query }], true],
+    ["ACP anonymous query", [{ permission: { ...anonymous, rawInput: query } }], false],
+    ["ACP anonymous completed query", [{ ...completed, ...anonymous, rawInput: query }], false],
+    ["ACP anonymous denied", [grant], false, "decline"],
+    ["ACP anonymous cancelled", [grant], false, "cancel"],
+    [
+      "ACP anonymous foreign session",
+      [grant, { ...done, ...anonymous, rawInput }],
+      false,
+      "foreign",
+    ],
     ["ACP completed without kind", [{ ...announced, status: "completed" }], true],
     ["ACP completed other", [{ ...announced, status: "completed", kind: "other" }], true],
     ["ACP completed update only", [{ ...done, title: comment }], true],
@@ -781,6 +804,35 @@ describe("AgentBridge and Server failover", () => {
       false,
     ],
     ["ACP late query", [display, { ...done, rawInput: query }], false],
+    ["ACP completed then query", [completed, lateQuery], false],
+    [
+      "ACP completed then query permission",
+      [completed, { permission: { rawInput: query } }],
+      false,
+    ],
+    ["ACP completed title alone", [completed], true],
+    ["ACP completed then write", [completed, { ...lateQuery, rawInput }], true],
+    ["ACP completed write then query", [{ ...completed, rawInput }, lateQuery], true],
+    [
+      "ACP query for another id",
+      [completed, { ...done, toolCallId: "other", rawInput: query }],
+      true,
+    ],
+    [
+      "ACP two titles one query",
+      [completed, { ...completed, toolCallId: "other" }, lateQuery],
+      true,
+    ],
+    [
+      "ACP two titles two queries",
+      [
+        completed,
+        { ...completed, toolCallId: "other" },
+        lateQuery,
+        { ...lateQuery, toolCallId: "other" },
+      ],
+      false,
+    ],
     ["ACP permission query", [{ permission: { rawInput: query } }, display, done], false],
     ["ACP query permission only", [{ permission: { rawInput: query } }], false],
     [
@@ -818,28 +870,38 @@ describe("AgentBridge and Server failover", () => {
     ],
   ] as const)(
     "does not repeat external commands after a network failure (%s)",
-    async (_scenario, command, write) => {
+    async (_scenario, command, write, mode = "full") => {
       const { db, agent, send, owner, cwd, serverUrl } = await start();
       const backup = vi.fn(async () => ({ text: "done" }));
       await agent("backup", "full", backup);
       let attempts = 0;
       const sent = vi.spyOn(WebSocket.prototype, "send");
       const states: string[] = [];
+      const rpc: string[] = [];
+      const blockedAtDisconnect: boolean[] = [];
+      let blocked = false;
       const save = StateStore.prototype.save;
       vi.spyOn(StateStore.prototype, "save").mockImplementation(function (this: StateStore, state) {
         states.push(JSON.stringify(state));
+        const current = state.inflight;
+        if (current) blocked = Boolean(current.pendingTool || current.irreversibleSideEffect);
         return save.call(this, state);
       });
-      const approvals: string[] = [];
+      const approvals: unknown[] = [];
+      const ask = mode === "approve" || mode === "decline";
+      const requestApproval = vi.fn(async () => mode === "approve");
       if (typeof command !== "string") {
         // 用实际 ACP 解析和 RPC 错误分类；只有线路另一端是替身，命令日志不执行。
+        const access = ask || mode === "workspace" ? "workspace" : "full";
         const responder = new AcpResponder(
           {
             label: "Fixture",
             command: "test-agent",
             args: [],
             cwd,
-            access: "full",
+            access,
+            ...(ask ? { decidePermission: decideGuardedAcpPermission } : {}),
+            ...(mode === "cancel" ? { decidePermission: () => "cancel" as const } : {}),
             hive: { roomId, serverUrl, token, username: "source" },
           },
           {
@@ -852,23 +914,24 @@ describe("AgentBridge and Server failover", () => {
                 onExit() {},
                 kill() {},
                 write(line) {
+                  rpc.push(line);
                   const { id, method, result } = JSON.parse(line);
                   if (id === "permission") {
-                    approvals.push(result.outcome.optionId);
+                    approvals.push(result.outcome);
                     return;
                   }
                   if (id === undefined) return;
                   queueMicrotask(() => {
-                    const sessionId = "fixture";
                     if (method !== "session/prompt") {
                       const result =
                         method === "initialize"
                           ? { protocolVersion: 1, agentCapabilities: {} }
-                          : { sessionId };
+                          : { sessionId: "fixture" };
                       emit(JSON.stringify({ id, result }));
                       return;
                     }
                     attempts++;
+                    const sessionId = mode === "foreign" ? "another-session" : "fixture";
                     const update = (data: object) =>
                       emit(
                         JSON.stringify({
@@ -885,18 +948,25 @@ describe("AgentBridge and Server failover", () => {
                             params: {
                               sessionId,
                               toolCall: { toolCallId: "tc", ...event.permission },
-                              options: [{ kind: "allow_once", optionId: "yes" }],
+                              options: [
+                                { kind: "allow_once", optionId: "yes" },
+                                { kind: "reject_once", optionId: "no" },
+                              ],
                             },
                           }),
                         );
                       else update(event);
                     }
-                    emit(
-                      JSON.stringify({
-                        id,
-                        error: { code: -32000, message: "connection dropped" },
-                      }),
-                    );
+                    // 包括异步审批，先让许可应答发出，再模拟上游断线。
+                    queueMicrotask(() => {
+                      blockedAtDisconnect.push(blocked);
+                      emit(
+                        JSON.stringify({
+                          id,
+                          error: { code: -32000, message: "connection dropped" },
+                        }),
+                      );
+                    });
                   });
                 },
               };
@@ -904,7 +974,12 @@ describe("AgentBridge and Server failover", () => {
           },
         );
         cleanup.push(() => responder.close());
-        await agent("source", "full", (input) => responder.reply(input), "acp");
+        await agent(
+          "source",
+          access,
+          (input) => responder.reply(ask ? { ...input, requestApproval } : input),
+          "acp",
+        );
       } else {
         await agent("source", "full", async (input) => {
           attempts++;
@@ -916,6 +991,7 @@ describe("AgentBridge and Server failover", () => {
             status: "ok",
             startedAt: new Date().toISOString(),
           });
+          blockedAtDisconnect.push(blocked);
           throw new AgentUpstreamError("workspace routing discovery timed out", "retry", "network");
         });
       }
@@ -927,19 +1003,31 @@ describe("AgentBridge and Server failover", () => {
       );
       expect(attempts).toBe(write ? 1 : 3);
       expect(backup).toHaveBeenCalledTimes(write ? 0 : 1);
-      if (typeof command !== "string" && command.some((event) => "permission" in event))
-        expect(approvals).toEqual(Array(attempts).fill("yes"));
+      // 每轮断线前保存的在途记录也要能阻止崩溃重放，迟到的只读实参应清掉临时保护。
+      expect(blockedAtDisconnect).toEqual(Array(attempts).fill(write));
+      expect(requestApproval).toHaveBeenCalledTimes(ask ? attempts : 0);
+      if (typeof command !== "string" && command.some((event) => "permission" in event)) {
+        const expected =
+          mode === "cancel"
+            ? { outcome: "cancelled" }
+            : { outcome: "selected", optionId: mode === "decline" ? "no" : "yes" };
+        expect(approvals).toEqual(Array(attempts).fill(expected));
+      }
       expect(sent).toHaveBeenCalled();
       expect(states.length).toBeGreaterThan(0);
       expect(owner.events.some((event) => event.type === "invocation.updated")).toBe(true);
       for (const records of [
         sent.mock.calls.map(([data]) => String(data)),
+        rpc,
+        requestApproval.mock.calls,
         states,
         owner.events,
         db.invocationsForMessage(id),
         db.getRecentMessages(roomId, 20),
       ])
-        expect(JSON.stringify(records)).not.toMatch(/input-only-marker|irreversibleCommand/);
+        expect(JSON.stringify(records)).not.toMatch(
+          /input-only-marker|irreversibleCommand|onIrreversibleSideEffect/,
+        );
       if (write)
         expect(db.invocationsForMessage(id)).toMatchObject([
           { irreversibleSideEffect: true, status: "timed_out" },

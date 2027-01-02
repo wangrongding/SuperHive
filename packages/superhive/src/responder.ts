@@ -83,6 +83,8 @@ export type AgentReplyInput = {
    * 可以带原始内容，Bridge 统一脱敏、截断、合批后上报。
    */
   onTrace?: (step: TraceStep) => void;
+  /** 已放行或已完成的对外写入没有工具编号，无法关联步骤。只通知本回合禁止重放，不传参数。 */
+  onIrreversibleSideEffect?: () => void;
   /** 一拿到这一轮用的 Provider 会话 ID 就告诉 Bridge（不用等回合结束），人可以在终端里接着它 */
   onSession?: (sessionId: string) => void;
   /** 发出回合前等 Bridge 落盘。拿到本轮 ID、处理完缓存事件后调用返回的确认函数。 */
