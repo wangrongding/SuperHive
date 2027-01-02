@@ -710,7 +710,10 @@ describe("local agent routes", () => {
       (await app.inject({ method: "GET", url: "/api/local/host-approvers", headers: owner }))
         .statusCode,
     ).toBe(404);
-    // 只有会在那台电脑屏幕上开窗口的只限本机
+    // 检查共同修改也仅限本机房主。
+    expect((await call("POST", "/api/local/worktrees/general/overlap")).json().code).toBe(
+      "LOCAL_ONLY",
+    );
     expect(
       (
         await call("POST", "/api/local/rooms/general/workspace/reveal", {

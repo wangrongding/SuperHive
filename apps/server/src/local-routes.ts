@@ -32,9 +32,12 @@ import {
   repairWorktreeRequestSchema,
   discardWorktreeRequestSchema,
   cleanupWorktreesRequestSchema,
+  worktreeRoomSchema,
   manualWorktreeListRequestSchema,
   manualWorktreePreviewRequestSchema,
   type ManualWorktreeContext,
+  type WorktreeRoom,
+  type WorktreeOverlap,
   type ManualWorktreeListRequest,
   removeManualWorktreeRequestSchema,
   type CleanupWorktreesRequest,
@@ -234,6 +237,7 @@ export type LocalRoomActions = {
   };
   worktrees?: {
     list: (roomId: string, options?: { fresh?: boolean }) => Promise<unknown>;
+    overlap?: (roomId: string, input: WorktreeRoom) => Promise<WorktreeOverlap>;
     notice?: (roomId: string) => unknown;
     cleanup: (roomId: string, input: CleanupWorktreesRequest) => Promise<unknown>;
     /** 已合入但留有忽略文件的任务目录：清理前给房主看的文件清单 */
@@ -864,6 +868,22 @@ export function registerLocalAgentRoutes(
       code: "WORKTREE_CONTEXT_CHANGED",
       ...errorText(serverText("error.worktree.manualContextChanged")),
     });
+  app.post<{ Params: { roomId: string }; Body: unknown }>(
+    "/api/local/worktrees/:roomId/overlap",
+    async (request, reply) => {
+      if (!authorize(request, reply, "here")) return reply;
+      if (!rooms.worktrees?.overlap)
+        return reply.code(404).send({ error: "Worktrees unavailable" });
+      const input = worktreeRoomSchema.strict().safeParse(request.body);
+      if (!input.success) return manualContextRequired(reply);
+      try {
+        return await rooms.worktrees.overlap(request.params.roomId, input.data);
+      } catch (error) {
+        if (!(error instanceof HiveError)) throw error;
+        return reply.code(ERROR_STATUS[error.code] ?? 409).send(hiveErrorBody(error));
+      }
+    },
+  );
   app.route<{ Params: { roomId: string }; Body: unknown }>({
     method: ["GET", "POST"],
     url: "/api/local/worktrees/:roomId/manual",

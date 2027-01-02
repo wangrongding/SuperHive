@@ -229,6 +229,7 @@ const SOURCE_KEY = "superhive.workspace-source";
 export type WorkspaceFocus = {
   agent?: string;
   source?: string;
+  path?: string;
   commit?: string;
   nonce: number;
 };
@@ -461,6 +462,7 @@ export function WorkspacePanel({
   const pendingFocus = useRef(focus?.agent);
   const pendingSource = useRef(focus?.source);
   const [focusCommit, setFocusCommit] = useState(focus?.commit);
+  const [focusPath, setFocusPath] = useState(focus?.path);
   useEffect(() => {
     if (!overview.data) return;
     if (sourceId !== undefined && overview.data.sources.some((item) => item.id === sourceId))
@@ -484,6 +486,7 @@ export function WorkspacePanel({
   }, [roomId]);
   // 「看改动」、点消息里的提交号 / 分支名：切到对应的那份代码，提交号还要打开「最近提交」里的那一条
   useEffect(() => {
+    setFocusPath(focus?.path);
     if (!focus) return;
     pendingFocus.current = focus.agent;
     pendingSource.current = focus.source;
@@ -492,6 +495,7 @@ export function WorkspacePanel({
     setTab(focus.commit ? "commits" : "changes");
   }, [focus]);
   const chooseSource = (id: string) => {
+    setFocusPath(undefined);
     localStorage.setItem(`${SOURCE_KEY}:${roomId}`, id);
     setSourceId(id);
   };
@@ -546,6 +550,16 @@ export function WorkspacePanel({
         <Button onClick={() => void overview.reload()}>{t("重试")}</Button>
       </div>
     );
+  } else if (
+    focusPath &&
+    overview.data &&
+    !sources.some((item) => item.id === focus?.source && !item.missing)
+  ) {
+    body = (
+      <p className="workspace-empty" role="alert">
+        {t("任务线已不可用，请返回并刷新检查。")}
+      </p>
+    );
   } else if (!overview.data || !source) {
     body = <div className="workspace-loading">{t("加载中…")}</div>;
   } else if (tab === "files") {
@@ -586,6 +600,7 @@ export function WorkspacePanel({
         api={api}
         source={sourceQuery}
         base={source?.base}
+        initialPath={focus?.source === source.id ? focusPath : undefined}
         defaultMode={source?.kind === "worktree" ? "base" : "local"}
         canReveal={overview.data.canReveal}
         narrow={narrow}
@@ -720,6 +735,7 @@ function ChangesView({
   source,
   base,
   defaultMode,
+  initialPath,
   canReveal,
   narrow,
   refreshTick,
@@ -729,6 +745,7 @@ function ChangesView({
   source: string;
   base: string | undefined;
   defaultMode: "local" | "base";
+  initialPath: string | undefined;
   canReveal: boolean;
   narrow: boolean;
   refreshTick: number;
@@ -756,6 +773,7 @@ function ChangesView({
     true,
   );
   const [selected, setSelected] = useState<SelectedChange>();
+  const [wanted, setWanted] = useState(initialPath);
   const entries: Array<{
     group?: WorkspaceChangeGroup;
     change: WorkspaceChange;
@@ -784,8 +802,14 @@ function ChangesView({
     if (revision !== selected.revision) setSelected({ ...selected, revision });
   }, [entries, selected, refreshTick, status.loading, compare.loading]);
   useEffect(() => {
-    if (narrow || selected || !entries.length) return;
-    const first = entries[0]!;
+    if (selected || (narrow && !wanted)) return;
+    // 从共同修改跳来时只打开指定文件；重命名也可以由旧路径定位。
+    const first = wanted
+      ? (entries.find(({ change }) => change.path === wanted) ??
+        entries.find(({ change }) => change.oldPath === wanted))
+      : entries[0];
+    if (!first) return;
+    setWanted(undefined);
     setSelected({
       path: first.change.path,
       ...(first.change.oldPath ? { oldPath: first.change.oldPath } : {}),
@@ -793,7 +817,7 @@ function ChangesView({
       status: first.change.status,
       revision: `${first.change.additions ?? ""}/${first.change.deletions ?? ""}/${refreshTick}`,
     });
-  }, [entries, narrow, selected, refreshTick]);
+  }, [entries, narrow, selected, refreshTick, wanted]);
 
   const data = status.data;
   const loading = mode === "base" ? compare.loading && !compare.data : status.loading && !data;
@@ -830,6 +854,7 @@ function ChangesView({
                 aria-checked={mode === "local"}
                 className={mode === "local" ? "active" : ""}
                 onClick={() => {
+                  setWanted(undefined);
                   setMode("local");
                   setSelected(undefined);
                 }}
@@ -842,6 +867,7 @@ function ChangesView({
                   aria-checked={mode === "base"}
                   className={mode === "base" ? "active" : ""}
                   onClick={() => {
+                    setWanted(undefined);
                     setMode("base");
                     setSelected(undefined);
                   }}
@@ -864,6 +890,15 @@ function ChangesView({
               {error}
             </p>
           )}
+          {wanted &&
+            !loading &&
+            !error &&
+            compare.data &&
+            !entries.some(({ change }) => change.path === wanted || change.oldPath === wanted) && (
+              <p className="workspace-muted workspace-list-note" role="status">
+                {t("改动列表中没有 {0}，请返回并刷新检查。", { 0: wanted })}
+              </p>
+            )}
           {loading ? (
             <p className="workspace-muted workspace-list-note">{t("加载中…")}</p>
           ) : !entries.length && !error ? (
@@ -881,15 +916,16 @@ function ChangesView({
             <ChangeList
               entries={entries}
               selected={selected}
-              onSelect={(entry) =>
+              onSelect={(entry) => {
+                setWanted(undefined);
                 setSelected({
                   path: entry.change.path,
                   ...(entry.change.oldPath ? { oldPath: entry.change.oldPath } : {}),
                   mode: entry.mode,
                   status: entry.change.status,
                   revision: `${entry.change.additions ?? ""}/${entry.change.deletions ?? ""}/${refreshTick}`,
-                })
-              }
+                });
+              }}
             />
           )}
           {(data?.truncated || compare.data?.truncated) && (

@@ -100,6 +100,8 @@ import type {
   WorktreeDiscardPreview,
   WorktreeLeftoversPreview,
   WorktreeStatus,
+  WorktreeRoom,
+  WorktreeOverlap,
   AgentAvatar,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
@@ -190,6 +192,7 @@ export type LocalAgentsState = {
     branchErrorText?: WireServerText;
     discarded: string[];
   }>;
+  worktreeOverlap(roomId: string, input: WorktreeRoom): Promise<WorktreeOverlap>;
   /** 已合入但留有忽略文件的任务目录：会一起删掉的文件清单 */
   worktreeLeftovers(roomId: string, id: string): Promise<WorktreeLeftoversPreview>;
   /** 仓库里不是 Hive 建的工作树 */
@@ -924,6 +927,16 @@ export function useLocalAgents(
           }),
         },
       );
+      return response.json();
+    },
+    [request],
+  );
+  const worktreeOverlap = useCallback(
+    async (roomId: string, input: WorktreeRoom) => {
+      const response = await request(`/api/local/worktrees/${encodeURIComponent(roomId)}/overlap`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
       return response.json();
     },
     [request],
@@ -2366,6 +2379,7 @@ export function useLocalAgents(
     repairWorktree,
     worktreeDiscardPreview,
     discardWorktree,
+    worktreeOverlap,
     worktreeLeftovers,
     manualWorktrees,
     manualWorktreePreview,

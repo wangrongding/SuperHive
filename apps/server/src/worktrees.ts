@@ -26,6 +26,8 @@ import {
   type WorktreeDiscardPreview,
   type WorktreeLeftovers,
   type WorktreeLeftoversPreview,
+  type WorktreeOverlap,
+  type WorktreeRoom,
   type WorktreeStatus,
   type WorktreeUnmatched,
 } from "@superhive/protocol";
@@ -33,6 +35,7 @@ import { HiveDatabase, HiveError } from "./database.js";
 import { gitPath, realGitPath } from "./git-branch.js";
 import { branchName, foldName } from "./git-names.js";
 import { gitOperationName, slowOps } from "./slow-ops.js";
+import { WorkspaceView, WORKSPACE_LIMITS } from "./workspace-files.js";
 import { unmatchedOnTarget } from "./worktree-content.js";
 import { hiddenChanges, withIndexSnapshot } from "./worktree-hidden.js";
 import {
@@ -5543,6 +5546,70 @@ export class WorktreeManager {
       if (error instanceof HiveError && error.code === "WORKTREE_GIT_LIMIT") throw error;
       throw manualContextChanged();
     }
+  }
+
+  /** 仅房主手动检查。每条任务线取一次路径，按文件汇总，不比较任务线对，也不计算 diff 内容。 */
+  async overlap(room: ManualRoom, expected: WorktreeRoom): Promise<WorktreeOverlap> {
+    const { repository, context, origin } = await this.manualContext(room, expected);
+    const records = () =>
+      this.records(repository.repo).filter(
+        (item) => item.roomId === room.roomId && item.commonDir === repository.commonDir,
+      );
+    const initial = records();
+    const listed = new Map((await checkouts(repository.repo)).map((item) => [item.path, item]));
+    const scans = new Map<string, Awaited<ReturnType<WorkspaceView["changedPaths"]>>>();
+    let next = 0;
+    const worker = async () => {
+      while (next < initial.length) {
+        const record = initial[next++]!;
+        if (record.phase !== "ready" || record.pendingRemoval || record.clearing) continue;
+        try {
+          const checkout = listed.get(record.path);
+          if (checkout?.branch !== record.branch) continue;
+          await this.identity(record, [checkout]);
+          scans.set(record.id, await new WorkspaceView(record.path).changedPaths(record.base));
+        } catch {
+          // 缺失、切走分支或无法读取的目录不应影响其余任务线，也不能当作没有改动。
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, initial.length) }, worker));
+    const latest = new Map((await checkouts(repository.repo)).map((item) => [item.path, item]));
+    await this.manualContext(room, context, origin);
+    const current = new Map(records().map((item) => [item.id, item]));
+    const byPath = new Map<string, WorktreeOverlap["files"][number]["worktrees"]>();
+    let checked = 0;
+    let truncated = false;
+    for (const record of initial) {
+      const scan = scans.get(record.id);
+      const checkout = latest.get(record.path);
+      if (
+        !scan ||
+        !isDeepStrictEqual(current.get(record.id), record) ||
+        checkout?.branch !== record.branch ||
+        checkout.head !== listed.get(record.path)?.head
+      )
+        continue;
+      checked++;
+      truncated ||= scan.truncated;
+      const line = { id: record.id, branch: record.branch };
+      for (const name of scan.paths) {
+        const lines = byPath.get(name);
+        if (lines) lines.push(line);
+        else byPath.set(name, [line]);
+      }
+    }
+    const files: WorktreeOverlap["files"] = [];
+    for (const [path, worktrees] of byPath) {
+      if (worktrees.length < 2) continue;
+      if (files.length >= WORKSPACE_LIMITS.changes) {
+        truncated = true;
+        break;
+      }
+      files.push({ path, worktrees });
+    }
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    return { checked, skipped: current.size - checked, truncated, files };
   }
 
   async manualList(

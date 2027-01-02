@@ -303,6 +303,10 @@ describe("git 状态与 diff", () => {
     git(root, "commit", "-qm", "main moves on");
     const view = new WorkspaceView(realpathSync(tree));
     const compared = await view.compare("main");
+    expect(await view.changedPaths("main")).toEqual({
+      paths: new Set(compared.changes.map((item) => item.path)),
+      truncated: false,
+    });
     expect(compared.commits?.map((item) => item.subject)).toEqual(["feature work"]);
     expect(compared.changes.map((item) => [item.path, item.status])).toEqual([
       ["a.txt", "M"],

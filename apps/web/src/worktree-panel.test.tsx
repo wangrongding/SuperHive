@@ -97,6 +97,7 @@ const api = (canManage = true) => {
   const preferences = new Map<string, boolean>();
   return {
     canManage,
+    worktreeOverlap: vi.fn<import("./local-agents").LocalAgentsState["worktreeOverlap"]>(),
     worktrees: vi.fn<
       (
         roomId: string,
@@ -143,6 +144,66 @@ const api = (canManage = true) => {
 };
 
 describe("WorktreePanel", () => {
+  it("仅手动检查共同修改，可分别查看、刷新，换房间后丢弃旧响应", async () => {
+    const client = api();
+    const onViewOverlap = vi.fn();
+    const roomCreatedAt = "2026-01-01T00:00:00.000Z";
+    const panel = (roomId: string) => (
+      <WorktreePanel
+        roomId={roomId}
+        roomCreatedAt={roomCreatedAt}
+        roomWorkspace="/repo"
+        api={client}
+        onClose={vi.fn()}
+        onViewOverlap={onViewOverlap}
+      />
+    );
+    const { rerender } = render(panel("general"));
+    const result = {
+      checked: 2,
+      skipped: 1,
+      truncated: false,
+      files: [
+        {
+          path: "shared.ts",
+          worktrees: [
+            { id: "1", branch: "one" },
+            { id: "2", branch: "two" },
+          ],
+        },
+      ],
+    };
+    client.worktreeOverlap.mockResolvedValueOnce(result);
+    expect(client.worktreeOverlap).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText("检查重叠"));
+    expect(client.worktreeOverlap).toHaveBeenCalledWith("general", {
+      roomCreatedAt,
+      workspace: "/repo",
+    });
+    expect(await screen.findByText(/1 条任务线未能检查/)).toBeTruthy();
+    for (const line of result.files[0]!.worktrees) {
+      fireEvent.click(
+        screen.getByRole("button", { name: "查看 " + line.branch + " 中 shared.ts 的差异" }),
+      );
+      expect(onViewOverlap).toHaveBeenLastCalledWith(line.id, "shared.ts", result);
+    }
+    client.worktreeOverlap.mockResolvedValueOnce({ ...result, skipped: 0, files: [] });
+    fireEvent.click(screen.getByText("刷新检查"));
+    expect(await screen.findByText(/发现 0 个共同修改的文件/)).toBeTruthy();
+    expect(screen.queryByText("shared.ts")).toBeNull();
+    let finish!: (value: typeof result) => void;
+    client.worktreeOverlap.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByText("刷新检查"));
+    rerender(panel("other"));
+    await act(async () => finish(result));
+    expect(screen.queryByText("shared.ts")).toBeNull();
+    expect(client.worktreeOverlap).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["zh-CN", "en"] as const)(
     "explains incomplete history and database groups in %s",
     (locale) => {
